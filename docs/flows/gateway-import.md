@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/569585d4-3df7-4e43-ad84-e1b26f4b8d7b
+last_updated_session: authoring-run/9759cc83-2306-4e64-9b70-29cbbfc39592
 ---
 
 # Gateway backup check and credential preparation flow
@@ -244,9 +244,11 @@ The helper catches errors and validates release syntax before writing its
 termination message. It emits no exception diagnostics. Settlement authorizes
 against the Namespace and work record on its existing database transaction.
 After read-only preflight, the worker reauthorizes and records intent immediately
-before CREATE. Authentication rejection and canonical Kubernetes Forbidden or
-Invalid responses establish non-creation. Other lost replies do not. Compute records confirmed
-non-creation or the created Job's UID under the lease. A known pre-create refusal
+before CREATE. HTTP 401 establishes non-creation. For HTTP 403 or 422, Compute
+requires a Kubernetes failure Status with the same code and the corresponding
+reason (`Forbidden` or `Invalid`). It parses at most 64 KiB of response text.
+Malformed or conflicting responses do not establish non-creation. Compute records
+confirmed non-creation or the created Job's UID under the lease. A known pre-create refusal
 releases the slot. An uncertain CREATE retains reconciliation responsibility:
 one absent read cannot establish its outcome. There is no automatic Job TTL
 that could remove this evidence before the worker observes it. Recovery of
@@ -278,6 +280,8 @@ can produce a CLI match. No Agent, Configuration or Source is created.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 11:23: Distinguish Kubernetes rejection from uncertain Job creation (authoring-run/9759cc83-2306-4e64-9b70-29cbbfc39592 - 70daada9eb059092abd688e625b751787f77c737)
 
 - 2026-12-27 10:42: Trace the metadata-only target package check and lease-owned cleanup (authoring-run/569585d4-3df7-4e43-ad84-e1b26f4b8d7b - 31cbf1e39404383f3b8c61638feae375cc49020e)
 

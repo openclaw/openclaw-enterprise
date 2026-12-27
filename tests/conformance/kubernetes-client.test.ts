@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { copyFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { copyFile, readFile } from "node:fs/promises";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
+
+import { measureGatewayVersion } from "../../apps/controller/src/drivers/compute/kubernetes/gateway-version.ts";
 
 import {
   readPrivateStatusProxy,
@@ -198,6 +202,102 @@ const requestFailures = {
   timedOut: () => new Error("request timed out"),
   deadlineElapsed: () => new Error("request lifetime elapsed before dispatch"),
 } satisfies KubernetesRequestFailures;
+
+test("Gateway version inspection records non-creation only for definitive Job rejections", async (t) => {
+  const directory = await temporaryDirectory(t, "occ-inspection-");
+  const manifest = JSON.stringify({
+    schemaVersion: 2,
+    mediaType: "application/vnd.oci.image.manifest.v1+json",
+    config: {
+      mediaType: "application/vnd.oci.image.config.v1+json",
+      digest: "sha256:" + createHash("sha256").update("{}").digest("hex"),
+      size: 2,
+    },
+    layers: [],
+  });
+  const digest = "sha256:" + createHash("sha256").update(manifest).digest("hex");
+  const failure = (code: number, reason?: string) =>
+    JSON.stringify({ apiVersion: "v1", kind: "Status", status: "Failure", code, reason });
+  const jobs = "/apis/batch/v1/namespaces/tenant/jobs";
+  let code = 0;
+  let responseBody = "";
+  let creates = 0;
+  // Exercise the SDK's actual error decoding, including its special 401 handling.
+  const api = await recordingApiServer(t, directory, (request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/v2/runtime/manifests/" + digest) {
+      response.end(manifest);
+    } else if (request.url === "/apis/networking.k8s.io/v1/namespaces/tenant/networkpolicies") {
+      response.end(
+        JSON.stringify({
+          apiVersion: "networking.k8s.io/v1",
+          kind: "NetworkPolicyList",
+          items: [{ spec: { podSelector: {}, policyTypes: ["Ingress", "Egress"] } }],
+        }),
+      );
+    } else if (request.method === "GET" && request.url?.startsWith(jobs + "/")) {
+      response.writeHead(404).end(failure(404, "NotFound"));
+    } else if (request.method === "POST" && request.url === jobs) {
+      creates++;
+      request.resume();
+      response.writeHead(code).end(responseBody);
+    } else {
+      response.writeHead(400).end();
+    }
+  });
+  const original = getCACertificates();
+  t.after(() => setDefaultCACertificates(original));
+  setDefaultCACertificates([...original, await readFile(api.caPath, "utf8")]);
+  const { sdk, clientConfiguration } = await createKubernetesClientConfiguration(
+    await writeKubeconfig(directory, api, "fixture-token"),
+    (message) => new Error(message),
+  );
+  const image = new URL(api.url).host + "/runtime@" + digest;
+  const forbidden = failure(403, "Forbidden");
+  for (const [label, status, body, rejected] of [
+    ["forbidden", 403, forbidden, true],
+    ["invalid", 422, failure(422, "Invalid"), true],
+    ["unauthorized", 401, "", true],
+    ["ambiguous", 500, failure(500), false],
+    ["wrong reason", 422, failure(422, "Forbidden"), false],
+    ["wrong status", 403, failure(422, "Invalid"), false],
+    ["truncated", 403, forbidden.slice(0, -1), false],
+    ["oversized", 403, forbidden + " ".repeat(65_536), false],
+  ] as const) {
+    await t.test(label, async () => {
+      code = status;
+      responseBody = body;
+      creates = 0;
+      const receipts: (string | null)[] = [];
+      await assert.rejects(
+        measureGatewayVersion(
+          {
+            batch: new sdk.BatchV1Api(clientConfiguration),
+            core: new sdk.CoreV1Api(clientConfiguration),
+            networking: new sdk.NetworkingV1Api(clientConfiguration),
+            namespace: "tenant",
+            namespaceId: "tenant",
+            checkId: "ivc_" + "a".repeat(64),
+            signal: AbortSignal.timeout(10_000),
+            request: (operation, options) => kubernetesRequest(operation, requestFailures, options),
+            beginCreation: async () => {},
+            recordCreation: async (receipt) => {
+              receipts.push(receipt);
+            },
+            releaseGate: async () => assert.fail("a rejected Job cannot run"),
+          },
+          image,
+          digest,
+          {},
+        ),
+        { code: status },
+      );
+      assert.equal(creates, 1);
+      // A null receipt releases the slot. No receipt keeps reconciliation responsible.
+      assert.deepEqual(receipts, rejected ? [null] : []);
+    });
+  }
+});
 
 async function statusReadback(
   authentication: KubernetesAuthentication,

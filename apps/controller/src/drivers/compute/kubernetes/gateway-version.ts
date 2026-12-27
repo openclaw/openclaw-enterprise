@@ -51,18 +51,29 @@ function rejectedCreate(error: unknown): boolean {
   if (status === 401) {
     return true;
   }
-  const body = asRecord(asRecord(error)?.body);
-  const reasons = new Map([
-    [403, "Forbidden"],
-    [422, "Invalid"],
-  ]);
+  if (status !== 403 && status !== 422) {
+    return false;
+  }
+  // client-node returns text for undocumented errors. Never log the response or
+  // treat a proxy error, truncated body or ambiguous write as proof of rejection.
+  let value = asRecord(error)?.body;
+  if (typeof value === "string") {
+    if (Buffer.byteLength(value) > 64 * 1024) {
+      return false;
+    }
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return false;
+    }
+  }
+  const body = asRecord(value);
   return (
-    status !== undefined &&
     body?.apiVersion === "v1" &&
     body.kind === "Status" &&
     body.status === "Failure" &&
     body.code === status &&
-    reasons.get(status) === body.reason
+    body.reason === (status === 403 ? "Forbidden" : "Invalid")
   );
 }
 
