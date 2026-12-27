@@ -33,14 +33,15 @@ Attach is not part of this plan.
   check. Under the Namespace lock, return the same handle on an exact replay,
   conflict on changed input and enforce one execution and at most two unsettled
   checks per Namespace in persistence. Under the current lease and Namespace
-  lock, make recovered started work cleanup-only and invalidate the old claim.
-  Forbid redispatch, gate release and a successful comparison. Free its execution
-  slot early only if no UID was recorded before takeover. A known UID retains
-  the slot until verified cleanup because a gate update can be in flight.
-  Late UID discovery never restores execution rights. Retain reconciliation
-  after result expiry at 15 minutes. Refuse admission at the bound without
-  exposing another request. Replay returns cleanup pending or expiry, never
-  another execution or provisioning.
+  lock, atomically make recovered started work cleanup-only, invalidate the old
+  claim and save its permanent slot disposition. Forbid redispatch and gate
+  release. Free the slot early only if no UID was recorded before first takeover.
+  A known UID retains the slot until verified cleanup because a gate update can
+  be in flight. Late UID discovery and another crash cannot reclaim a freed slot.
+  Retain reconciliation after result expiry at 15 minutes. Two unsent CREATEs
+  can block admission indefinitely: advise operator investigation without exposing
+  another request or suggesting expiry clears it. Replay returns cleanup pending,
+  a terminal interrupted refusal after cleanup, or expiry. Never execute again.
 - Add optional [Compute](../../packages/contracts/src/drivers/compute/index.ts)
   measurement and cleanup. The [worker](../../apps/controller/src/worker.ts)
   owns the lease. Kubernetes Compute uses the configured Dedicated Gateway digest,
@@ -48,6 +49,10 @@ Attach is not part of this plan.
   OpenClaw package version, not archived files. Use a read-only root, no network,
   no service account token and no credential mounts. Bound time, retries and
   output. Accept only a successful result from the owned Job and exact Pod.
+  Before CREATE, require admission that preserves scheduling gates and persist
+  opaque cleanup evidence bound to the original physical placement. Compute
+  must verify that placement on every cleanup attempt; absence on a different
+  target cannot settle work. Refuse placements without these guarantees.
   Verify the observed image identity. Reject missing, mutable or changed images
   at dispatch and before reporting. Never expose helper logs.
 - For a local k3d import, read the exact platform manifest from containerd by
@@ -65,8 +70,11 @@ Attach is not part of this plan.
   UID-based deletion and Pod removal. Never retry CREATE during cleanup. Test
   interruption before send, late CREATE after takeover, second-check progress,
   old replay, the two-unsettled bound, and known-UID retention during a delayed
-  gate update. Use queue retry delays and fair claim order.
-  Do not publish a match before verified cleanup. Test the CLI on a disposable
+  gate update. Crash again after recording a late UID while another request owns
+  the execution slot; recovery must not reclaim that slot. Verify placement
+  drift cannot produce false cleanup. Use queue retry delays and fair claim order.
+  Publish no terminal comparison or refusal before verified cleanup or confirmed
+  non-creation. Test the CLI on a disposable
   stack before creating an Agent. Use real equal and older releases. Check refusal
   with both versions and a remedy, a revoked grant, wrong actor, changed image,
   lost reply, expired handle and cleanup after interruption. Verify unchanged

@@ -22,9 +22,9 @@ are unavailable. These are recommendations for review, not maintainer decisions.
 
 ## Motivation
 
-[Provisioning](../../docs/flows/agent-provisioning.md) omits existing sessions.
-Copying the Gateway home would transfer sign-ins and grants.
-[SSH Compute](../../docs/reference/drivers/ssh-compute.md) refuses foreign units.
+[Provisioning](../../docs/flows/agent-provisioning.md) omits sessions. Copying the
+Gateway home imports sign-ins and grants. [SSH Compute](../../docs/reference/drivers/ssh-compute.md)
+refuses foreign units.
 
 ## Goals and limits
 
@@ -38,9 +38,9 @@ Agent or run both copies.
 
 ### Check versions without uploading
 
-Propose `occ agent import --check-target-version --archive FILE` before preview.
-The CLI verifies a full backup locally. Only its version and a request ID go to
-OCC. A match does not authorize restore. Keep `--check` read-only.
+Before preview, `occ agent import --check-target-version --archive FILE`
+verifies a full backup locally and sends only its version and request ID.
+A match cannot authorize restore. `--check` remains read-only.
 
 ### Migrate: preview before creating an Agent
 
@@ -98,18 +98,16 @@ Exclude other startup files, nested instructions, automatic memory inputs,
 Skills and unclassified active content. Report omissions before apply. Never
 place excluded files in the live workspace, even in a hidden directory.
 
-For ordinary documents, require explicit selection and a destination path that
-the pinned runtime does not auto-load. For example, offer `memory/project.md`
-as `imported/project.md` outside the memory tree. Report any relocation. Do
-not infer that text is safe because it ends in `.md`. Treat files and imported
+Explicitly select documents and destinations the pinned runtime does not
+auto-load. Offer `memory/project.md` as `imported/project.md`, outside memory.
+Report relocation. A `.md` suffix does not establish safety. Treat files and imported
 history as untrusted content, never as authority to grant access or run tools.
 
 ### Apply the reviewed result
 
-For each supported provider or channel, let the operator choose an existing
-[Credential Source](../../docs/reference/credential-sources.md) or explicitly
-enroll a static key through TokenService before repeating preview with its
-Source ID. Supply new keys only to the Source enrollment API. Require fresh
+For supported providers and channels, select a [Credential Source](../../docs/reference/credential-sources.md)
+or explicitly enroll a static key through TokenService. Repeat preview with
+its Source ID. Send new keys only to the Source enrollment API. Require fresh
 OAuth login and Gateway credentials.
 Do not infer a destination from an archived endpoint. Use `harnessAuth` for
 models and [SecretRefs and bindings](../../docs/reference/configuration/secrets.md)
@@ -123,10 +121,10 @@ and match the archive and file digests against OCC's response. Confirm final
 paths, digests, omissions, activations and deployment mode. Only explicit
 `--development` sets `development: true`. Preserve normal deployment checks.
 
-Before sending, save the actor, OCC origin, Installation, Namespace and complete
-request body in a new private receipt. No file paths, contents or credentials.
-After a lost reply, `occ agent import --resume FILE` resends that body to the
-same destination without fetching the inventory or generating another ID.
+Save actor, OCC origin, Installation, Namespace and the complete request in a
+new private receipt before sending. Exclude file paths, contents and credentials.
+After a lost reply, `occ agent import --resume FILE` resends it to the same
+destination without rereading inventory or changing IDs.
 
 Dashed arrows show proposed steps. The solid arrow shows existing provisioning.
 
@@ -191,20 +189,20 @@ without Gateway enrollment or Harness execution. Record durable receipts bound
 to Agent, archive digest, workspace manifest and storage identities. Verify both,
 start the Gateway, then issue node setup to the same instance. Recheck the workspace
 receipt before starting the Harness. Allow user access only after node enrollment.
-Hold partial writes or identity changes for recovery. Never overwrite later work. Recover lost replies from the provisioning job. Report retained
-resources, including enrolled Sources. Never delete shared Sources. Isolate and
-stop a failed target before restarting the source.
+Hold partial writes or identity changes for recovery; never overwrite later
+work. Recover lost replies from provisioning status. Report retained resources,
+including enrolled Sources; never delete shared Sources. Stop and isolate failed
+targets before restarting the source.
 
 ### Attach: design only
 
-Propose an enrolled-host Compute Driver. A short-lived challenge and local
-confirmation bind one Gateway to one Agent. The host service authenticates
-outbound, proves instance identity and reports supervision and capabilities
-(launchd on macOS, systemd on Linux). The host retains files and service.
-Authorize configuration, restart and health checks only for that instance.
-Refuse unsupported policy or credential delivery. Disconnect means unknown
-health and no new operations. Detach revokes access without deletion. Neither
-a URL nor SSH establishes ownership.
+Propose an enrolled-host Compute Driver with outbound authentication, instance
+identity and supervision: launchd on macOS, systemd on Linux. Bind one Gateway
+to one Agent with a short-lived challenge and local confirmation. Retain host
+files and service. Scope configuration, restart and health checks to that
+instance and its reported capabilities. Refuse unsupported policy or credential
+delivery. Disconnection prevents new operations; health becomes unknown. Detach
+revokes access without deletion. URLs and SSH are not ownership.
 
 ## Interface changes
 
@@ -249,27 +247,29 @@ before effects. Audit actor, destination, result and denials without content.
 
 Queue checks by Installation, Namespace, actor and request ID. Bind results to
 the image digest; expire them after 15 minutes, not cleanup. Recommend one
-execution and at most two unsettled checks per Namespace. On takeover of started work, persist
-cleanup-only state under the current lease and Namespace lock; invalidate the
-old claim. Recovery cannot dispatch, release gates or report a match. Replay
-returns cleanup pending or expiry.
+execution and at most two unsettled checks per Namespace. On first takeover
+of started work, atomically save cleanup-only state and slot disposition and
+invalidate the old claim under the current lease and Namespace lock. Later
+UID discovery or takeover cannot reclaim a freed slot. Recovery cannot dispatch
+or release gates. Replay returns cleanup pending, interrupted after cleanup,
+or expiry.
 
 Free the execution slot early only if no Job UID was recorded before takeover.
 Gate release requires UID recording under a valid lease. Otherwise retain the
 slot until verified cleanup: a gate update can already be in flight. Retain
 late-CREATE cleanup after freeing the slot.
 
-This permits progress after one uncertain submission. At two unsettled checks,
-refuse admission with private wait-for-cleanup advice. Use queue retry delays
-and fair scheduling; never discard cleanup to admit work.
+An unsent CREATE can remain unresolved indefinitely; two block admission.
+Advise operator investigation privately, never expiry as a remedy. Use queue
+retry delays and fair scheduling; never discard cleanup to admit work.
 
-Persist preview ownership, expiry and opaque staging references in PostgreSQL.
-Bind the confirmed selection digest to one request. Keep the manifest and all
-imported file contents, including approved instructions, in protected staging.
-Never populate `initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields,
-`workspace_setups` or the bootstrap Secret with these bytes. The Sandbox reads
-approved files through the protected handoff. Only the live destination keeps
-the approved copy after cleanup. Retain restore status and volume identities.
+Persist preview owner, expiry and opaque staging references in PostgreSQL; bind
+the confirmed selection digest to one request. Keep manifests and imported
+contents, including approved instructions, in protected staging, never
+`initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields,
+`workspace_setups` or the bootstrap Secret. Sandbox reads approved files through
+the protected handoff. Only the live destination retains approved copies after
+cleanup. Retain restore status and volume identities.
 
 ### Driver contracts
 
@@ -278,18 +278,20 @@ the installed package in an isolated, time-limited Job. Verify platform manifest
 bytes against the configured digest. Kubernetes Compute can take optional
 `images.gatewayManifestBase64` from the Installation for offline k3d.
 Reject indexes, unverified results and changed images. Persist CREATE intent
-before sending. Confirmed rejection proves non-creation; expiry and absent
-readback do not. For late creation, verify ownership, record the UID under the
-current lease, and delete that UID and its Pods without releasing gates. Never
-retry CREATE as a cleanup fence. Report a match only after verified cleanup.
-No archive storage is needed.
+before sending. Compute must bind cleanup to the original physical placement
+and require admission that preserves scheduling gates. Refuse unsupported
+placements; OCC stores opaque evidence. Changed placement cannot prove cleanup.
+Confirmed rejection proves non-creation; expiry and absent readback do not.
+For late creation, verify ownership, record the UID under the current lease,
+and delete that UID and its Pods without releasing gates. Never retry CREATE
+as a cleanup fence. Publish no terminal comparison or refusal before verified
+cleanup or confirmed non-creation. No archive storage is needed.
 
-Extend [Compute](../../packages/contracts/src/drivers/compute/index.ts) with
-optional initial-state support: validate placement and capacity, accept an
-Agent-bound restore reference in `prepareRevision`, report completion or
-refusal, and clean up staging. Kubernetes Compute must finish the restore
-before it creates the Gateway Deployment. Other Drivers refuse import unless
-they advertise equivalent support.
+Add optional [Compute](../../packages/contracts/src/drivers/compute/index.ts)
+initial state: validate placement and capacity; accept an Agent-bound restore
+reference in `prepareRevision`; report completion or refusal; clean staging.
+Kubernetes Compute completes restore before creating the Gateway Deployment.
+Drivers without equivalent support refuse import.
 
 Extend [Sandbox](../../packages/contracts/src/drivers/sandbox/index.ts) with
 optional workspace validation, pre-enrollment staging and reserved-instance
@@ -306,35 +308,37 @@ without destruction. Keep SSH ownership checks unchanged.
 
 ## Simplifications
 
-Reuse provisioning, Credential Sources and deployment status. Image tags
-cannot establish the installed package version.
+Reuse provisioning, Credential Sources and deployment status. Image tags cannot
+prove package versions.
 
 ## Acceptance Criteria
 
-Use disposable local k3d with `occ dev up`, real PostgreSQL, IAM, TokenService,
-Kubernetes Compute and a matching runtime. No criteria have been verified yet.
+Use disposable k3d with `occ dev up`, PostgreSQL, IAM, TokenService, Kubernetes
+Compute and a matching runtime. No acceptance criterion is complete.
 
 - **AC-1:** Create several sessions, workspace files, a non-default setting
   and a disposable credential on a real Gateway. Run
   `openclaw backup create --verify`. Preview and apply with authorization.
   Compare the report with the saved Configuration. Verify the Source binding
   and credential absence from Configuration and restored sign-ins. Observe
-  restore before first start. Verify histories and workspace across Pod
+  restore completion before first start. Verify histories and workspace across Pod
   replacement. With a test credential, continue an imported conversation and
   verify the model reply. Record missing model proof separately.
 - **AC-2:** Before upload, verify a matching version and refuse an older backup
   with both versions and a remedy. Verify Job cleanup. Repeat at preview.
   Interrupt before CREATE; separately delay CREATE beyond takeover. A second
   check must finish without redispatching the old request. Remove late Pods by
-  UID without releasing gates. Verify the two-unsettled limit. With a recorded
-  UID, retain the slot until cleanup, including during an in-flight gate update.
+  UID without releasing gates. Crash again after recording the late UID; do not
+  reclaim the freed slot. Verify the two-unsettled limit and changed-placement
+  refusal. With a recorded UID, retain the slot through in-flight gate updates
+  until cleanup.
   Try corruption, unsupported layouts, a wrong Namespace and grant revocation. Check
   errors, audited denials, no unauthorized writes and no Gateway start.
 - **AC-3:** Apply from a fresh CLI. Lose the reply; replay after cleanup.
   Expect one handle and Agent. Refuse changed choices and expired unused
   previews. Interrupt restore; verify no start on partial state.
-- **AC-5:** Verify a nested document and explicitly approved startup file in
-  the real Harness. Keep unapproved instructions and hooks absent. Reject
+- **AC-5:** Verify file bytes for a nested document and approved startup file
+  in the real Harness. Keep unapproved instructions and hooks absent. Reject
   changed approval digests; preserve later edits on retry. Refuse unsupported
   Sandboxes before upload and changed destinations before queuing. Verify an
   instruction marker stays absent from PostgreSQL work and setup rows, backups
