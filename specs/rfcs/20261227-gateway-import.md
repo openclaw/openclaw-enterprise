@@ -14,9 +14,9 @@ author: roboclaw-bot
 
 ## Summary
 
-Recommend **Migrate** first: bring conversations and reviewed settings from a
+Recommend **Migrate** first: restore conversations and reviewed settings from a
 verified backup into a new OpenClaw Enterprise (OCE) Agent. **Attach** would
-manage the existing host, including macOS. Neither path is available or approved.
+manage the original Gateway, including on macOS. Both remain proposals.
 
 ## Motivation
 
@@ -242,18 +242,18 @@ before effects. Audit actor, destination, result and denials without content.
 
 ### Database entities
 
-Key checks by Installation, Namespace, actor and request ID. Digest-bound results
-expire after 15 minutes; cleanup does not. Limit each Namespace to one execution
-and two unsettled checks. At first takeover of started work, atomically invalidate the old claim
-and persist cleanup-only state and permanent slot disposition under lease and
-Namespace lock.
+Key checks by Installation, Namespace, actor and request ID. Bind results to the
+image digest. Results expire after 15 minutes; cleanup does not. Allow one
+execution and two unsettled checks per Namespace. At first takeover of started
+work, atomically invalidate the claim and save cleanup-only state and permanent
+slot disposition under lease and Namespace lock.
 
-Release the slot early only without a recorded UID; otherwise retain it until verified
-cleanup because gate updates may be in flight. Reconcile late CREATEs. Neither
-late UIDs nor subsequent takeovers reclaim freed slots. Recovery never dispatches
-or releases gates. Replay returns cleanup pending, interrupted after cleanup, or expiry.
-Two unsent CREATEs can block admission indefinitely. Advise private investigation,
-not expiry. Retry fairly with queue delays; never discard cleanup.
+Release early only without a recorded Job UID. Otherwise retain the slot through
+verified cleanup: gate updates may be in flight. Reconcile late CREATEs. Neither
+late UIDs nor takeovers reclaim freed slots. Recovery cannot dispatch or release
+gates. Replay returns cleanup pending, interrupted after cleanup, or expiry.
+Two unsent CREATEs can block admission indefinitely. Recommend private
+investigation, not expiry. Retry fairly with delays; never discard cleanup.
 
 Persist preview owner, expiry and opaque staging references in PostgreSQL; bind
 the confirmed selection digest to one request. Keep manifests and imported
@@ -273,10 +273,10 @@ and unverified results. Before CREATE, persist intent and opaque evidence pinnin
 cluster and Namespace UIDs. Drift cannot prove cleanup.
 
 Recommend commissioning one managed Restricted tenant. Reserve Jobs for the
-authenticated worker's version checks. Enforce the fixed, gated template. Require
-a scheduling gate on every Pod CREATE by the verified, distinct Job controller there. Match request Namespace
-and authenticated creator, not labels or object names. Leave ordinary Deployment
-Pods and other Namespaces unaffected. No new worker/API grants. Without independent
+authenticated worker's version checks. Enforce the fixed, gated template. Gate
+every Pod the verified, distinct Job controller creates there. Match request
+Namespace and authenticated creator, not labels or names. Leave Deployment Pods
+and other Namespaces unaffected. No new worker/API grants. Without independent
 commissioning evidence, refuse before CREATE. Exclude preview and restore Jobs.
 
 Protect updates, deletes and both binding endpoints. Only the worker releases a gate after
@@ -307,7 +307,8 @@ without destruction. Keep SSH ownership checks unchanged.
 
 ## Simplifications
 
-Reuse provisioning, Credential Sources and deployment status. Tags cannot prove package versions.
+Reuse provisioning, Credential Sources and deployment status. Image tags cannot
+verify package versions.
 
 ## Acceptance Criteria
 
@@ -324,8 +325,8 @@ Compute and a matching runtime. No acceptance criterion is complete.
   verify the model reply. Record missing model proof separately.
 - **AC-2:** Before upload, verify a match and refuse an older backup with both
   versions and a remedy. Verify Job cleanup; repeat comparison at preview.
-  Interrupt before CREATE and delay CREATE past takeover. A second check must
-  finish without redispatch. Delete late Pods by UID without gate release;
+  Interrupt before CREATE; separately delay CREATE past takeover. A second check
+  must finish without redispatch. Delete late Pods by UID without gate release;
   crash after recording the late UID without reclaiming the slot. Verify the
   two-unsettled limit, placement-drift refusal and known-UID retention through
   in-flight gate updates and cleanup. Test corruption, unsupported layouts,
@@ -363,5 +364,5 @@ Compute and a matching runtime. No acceptance criterion is complete.
 
 ## Delivery and verification
 
-Before enabling apply, prove conversion. Record commands, redacted results and
-gaps per change. Qualify Attach separately.
+Prove conversion before apply. Record commands, redacted results and gaps per
+change. Qualify Attach separately.

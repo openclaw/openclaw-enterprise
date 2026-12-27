@@ -47,7 +47,7 @@ Attach is not part of this plan.
   not an image tag or controller pin. The fixed command reads the installed
   OpenClaw package version, not archived files. Use a read-only root, no network,
   no service account token and no credential mounts. Bound time, retries and
-  output. Accept only a successful result from the owned Job and exact Pod.
+  output. Require success from the owned Job and exact Pod.
   Before CREATE, persist intent and opaque Compute evidence for the original
   cluster and Namespace UID. Recheck physical placement on every cleanup attempt;
   absence elsewhere proves nothing. Verify image identity at dispatch and before
@@ -55,34 +55,34 @@ Attach is not part of this plan.
 - For commissioning, follow the [stock tenant precedent](../../docs/reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant),
   not its Box setting or Baseline exception. An independent security administrator
   pins the Installation, cluster, managed Namespace name and UID under Restricted.
-  Fence writers and drain preexisting Jobs, their Pods and controllers that can
-  recreate Jobs. Reserve all Jobs there for version inspection. Verify authenticated worker, scheduler and Job-controller identities.
-  Reject a Job-controller credential shared with another controller.
+  Fence writers; drain Jobs, their Pods and controllers that recreate Jobs.
+  Reserve Jobs for version inspection. Verify the worker, scheduler and Job
+  controller identities. Reject a shared Job controller identity.
 - Match the request Namespace before checking its UID: reject drift rather than
-  skipping a replacement. Admit only the authenticated worker's fixed, gated inspection Job template;
-  require every Pod created there by the genuine Job controller to retain the
-  scheduling gate with no preassigned node. Do not select by labels or generated
-  names. Protect Job and Pod updates, subresources and deletion; allow gate
-  removal only by the lease owner after UID recording. Restrict `bindings` and `pods/binding`
-  to the verified scheduler. Protect the Namespace and the last
-  effective Deny policy and binding from OCE and release writers.
-- Before dispatch, Compute requires trusted commissioning evidence for every
-  serving API server. On each server, require an audit record naming the policy and binding
-  that denied an ungated Pod CREATE from the real Job controller. Worker dry-run, impersonation or generic RBAC denial cannot substitute. Prove a
-  valid inspection stays gated until release, ordinary Deployment Pods run and
-  Jobs outside the tenant are unaffected. Refuse missing or stale evidence.
-  Keep protection through replacement and unresolved CREATEs. Fence new and
-  in-flight writes; keep UID-based cleanup available until verified settlement.
-  Only then decommission. Preview and restore
-  Jobs need a separate design.
+  skipping a replacement. Admit only the authenticated worker's fixed, gated
+  inspection Job template. Require a gate and no preassigned node on every Pod
+  the Job controller creates there. Do not select by labels or generated names.
+  Protect Job and Pod updates, subresources and deletion. Admission permits only
+  the worker to remove gates. The worker checks the lease when recording the UID
+  before release. Restrict `bindings` and `pods/binding` to the verified scheduler.
+  Protect the Namespace and last effective Deny policy and binding from OCE and
+  release writers.
+- Before dispatch, Compute requires trusted commissioning evidence from each
+  serving API server. Require audit records naming the policy and binding that
+  denied an ungated Pod CREATE from the real Job controller. Worker dry runs,
+  impersonation and generic RBAC denials cannot substitute. Verify gated inspection,
+  ordinary Deployment startup and unaffected Jobs outside the tenant. Refuse
+  missing or stale evidence. Protect replacements and unresolved CREATEs. Fence
+  new and in-flight writes. Keep UID-based cleanup available until verified
+  settlement. Only then decommission. Design preview and restore Jobs separately.
 - For registry-less k3d aliases, read the platform manifest from containerd
   by digest before writing the Installation. Optionally supply at
   most 64 KiB of raw bytes as canonical Base64 in `images.gatewayManifestBase64`,
   never from the archive or API. Compute verifies SHA-256, format and observed
   image as for anonymous HTTPS metadata. Test offline success and stale inline
   evidence; refuse invalid evidence without registry fallback.
-- Reconcile by identity on success, failure, expiry or restart. Record UID under
-  lease before gate release. Absence proves nothing.
+- Reconcile by identity on success, failure, expiry or restart. Absence alone
+  cannot prove non-creation.
   Retire cleanup and publish a terminal comparison or refusal only after
   confirmed non-creation or verified UID-based deletion and Pod removal. Never
   retry CREATE during cleanup. Use queue retry delays and fair claim order.
