@@ -1,20 +1,18 @@
 // Registry-only input to the existing verifier fixture. Import image data, not
 // a workload filesystem. Never attach a network or change an engine registry setting.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { registryImage } from "../../scripts/ci/fixture-support-images.ts";
 
 const execute = promisify(execFile);
 const digest = /^sha256:[a-f0-9]{64}$/u;
-const part = "[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*";
-const localRef = new RegExp(
-  `^127[.]0[.]0[.]1:([1-9][0-9]{0,4})/${part}(?:/${part})*@(sha256:[a-f0-9]{64})$`,
-  "u",
-);
+const localRef = /^127[.]0[.]0[.]1:([1-9][0-9]{0,4})\/[^:@\s]+@(sha256:[a-f0-9]{64})$/u;
+const cacheMissPrerequisite =
+  "A registry-only verifier needs Skopeo on PATH and space for image archives in the test temp directory and layers in the selected engine.";
 
 export async function inspectVerifierImage(engine, ref) {
   try {
@@ -49,61 +47,49 @@ export async function withRegistryVerifierImage(
 ) {
   const match = localRef.exec(image);
   const registry = environment.OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER;
-  const owner = environment.GITHUB_RUN_ID + "-" + environment.GITHUB_RUN_ATTEMPT;
   assert.ok(
     match &&
       Number(match[1]) <= 65535 &&
       typeof registry === "string" &&
-      /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(registry) &&
-      /^[1-9][0-9]*-[1-9][0-9]*$/u.test(owner),
-    "Missing a run-owned registry and a digest-pinned loopback runtime",
+      /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(registry),
+    "Select a running loopback registry container and its digest-pinned runtime",
   );
-  const { stdout: identity } = await engine(
+  // The explicit name or ID selects the container on this run's engine. As in
+  // selectDevelopmentImageRegistry, unpublished ports do not count.
+  const { stdout } = await engine(
     "container",
     "inspect",
     "--format",
-    '{{.State.Running}} {{.Name}} {{index .Config.Labels "openclaw.dev/quickstart-image-owner"}} {{.Config.Image}}',
+    "{{.State.Running}} {{json .NetworkSettings.Ports}}",
     registry,
   );
-  const [running, name, label, source] = identity.trim().split(" ");
-  assert.ok(
-    running === "true" &&
-      name.replace(/^\//u, "") === "oce-quickstart-images-" + owner &&
-      label === owner &&
-      source === registryImage,
-    "The selected registry must be the running fixture registry",
-  );
-  const ports = JSON.parse(
-    (await engine("container", "inspect", "--format", "{{json .NetworkSettings.Ports}}", registry))
-      .stdout,
-  );
-  assert.deepEqual(
-    Object.values(ports).flatMap((bindings) => bindings ?? []),
-    [{ HostIp: "127.0.0.1", HostPort: match[1] }],
-  );
-  assert.deepEqual(ports["5000/tcp"], [{ HostIp: "127.0.0.1", HostPort: match[1] }]);
+  assert.ok(stdout.startsWith("true "), "The selected registry must be running");
+  let matchedPort = false;
+  for (const [port, bindings] of Object.entries(JSON.parse(stdout.slice(5)))) {
+    for (const binding of bindings ?? []) {
+      assert.equal(binding.HostIp, "127.0.0.1", "All published ports must be IPv4 loopback-only");
+      const tcp = /^([1-9][0-9]{0,4})\/tcp$/u.exec(port);
+      if (tcp && Number(tcp[1]) <= 65535 && binding.HostPort === match[1]) {
+        matchedPort = true;
+      }
+    }
+  }
+  assert.ok(matchedPort, "The selected registry must publish the runtime's TCP port");
 
-  // Local Setup has already pulled and tagged the exact manifest on this node.
-  // The two content reads are bounded, immutable metadata reads, not a mount or a new pull.
-  const node = "k3d-" + state.cluster + "-server-0";
+  // dev up already pulled and tagged this exact reference on its own node.
   const { stdout: nodeOwner } = await engine(
     "container",
     "inspect",
     "--format",
-    '{{.State.Running}} {{index .Config.Labels "k3d.cluster"}}',
-    node,
+    '{{.Id}} {{.State.Running}} {{index .Config.Labels "k3d.cluster"}}',
+    "k3d-" + state.cluster + "-server-0",
   );
-  assert.equal(nodeOwner.trim(), "true " + state.cluster);
-  const { stdout: listing } = await engine(
-    "exec",
-    node,
-    "ctr",
-    "-n",
-    "k8s.io",
-    "images",
-    "list",
-    "name==" + image,
-  );
+  const [node, running, cluster] = nodeOwner.trim().split(" ");
+  assert.match(node, /^[a-f0-9]{64}$/u);
+  assert.equal(running, "true");
+  assert.equal(cluster, state.cluster);
+  const ctr = ["exec", node, "ctr", "-n", "k8s.io"];
+  const { stdout: listing } = await engine(...ctr, "images", "list", "name==" + image);
   const targets = listing
     .trim()
     .split("\n")
@@ -113,9 +99,7 @@ export async function withRegistryVerifierImage(
     targets.length === 1 && targets[0][2] === match[2],
     "The owned node must retain the selected platform manifest",
   );
-  const manifestBytes = (
-    await engine("exec", node, "ctr", "-n", "k8s.io", "content", "get", match[2])
-  ).stdout;
+  const manifestBytes = (await engine(...ctr, "content", "get", match[2])).stdout;
   assert.equal("sha256:" + createHash("sha256").update(manifestBytes).digest("hex"), match[2]);
   const manifest = JSON.parse(manifestBytes);
   assert.ok(
@@ -130,11 +114,14 @@ export async function withRegistryVerifierImage(
       digest.test(manifest.config?.digest),
   );
   const config = manifest.config.digest;
-  const configBytes = (await engine("exec", node, "ctr", "-n", "k8s.io", "content", "get", config))
-    .stdout;
+  const configBytes = (await engine(...ctr, "content", "get", config)).stdout;
   assert.equal("sha256:" + createHash("sha256").update(configBytes).digest("hex"), config);
   const record = JSON.parse(configBytes);
   assert.equal(record.os, "linux");
+  assert.match(record.architecture ?? "", /^[a-z0-9_]+$/u);
+  if (record.variant) {
+    assert.match(record.variant, /^[a-z0-9_.-]+$/u);
+  }
   assert.equal(record.config?.Labels?.["org.openclaw.image.revision"], revision);
 
   // Never rebind a tag or remove someone else's image. Use the verified config
@@ -148,38 +135,67 @@ export async function withRegistryVerifierImage(
   const tmp = await mkdtemp(join(root, "verifier-image-"));
   const tag = "localhost/oce-fixture-verifier:" + randomUUID();
   const archive = join(tmp, "image.tar");
-  const auth = join(tmp, "auth.json");
+  const sourceArchive = join(tmp, "source.tar");
   let loading = false;
   try {
     assert.equal(await inspectVerifierImage(engine, tag), undefined);
-    await writeFile(auth, '{"auths":{}}', { flag: "wx", mode: 0o600 });
-    // skopeo verifies the source manifest/layers by digest. Only this loopback
-    // source uses HTTP. The archive contains exactly one new fixture tag.
-    await execute(
-      "skopeo",
-      [
-        "copy",
-        "--src-no-creds",
-        "--src-tls-verify=false",
-        "--authfile",
-        auth,
-        "docker://" + image,
-        "docker-archive:" + archive + ":" + tag,
-      ],
-      {
-        env: {
-          PATH: environment.PATH,
-          HOME: tmp,
-          TMPDIR: tmp,
-          DOCKER_CONFIG: tmp,
-          XDG_CONFIG_HOME: tmp,
-          XDG_RUNTIME_DIR: tmp,
-          REGISTRY_AUTH_FILE: auth,
+    const env = { PATH: environment.PATH, HOME: tmp, TMPDIR: tmp, XDG_CONFIG_HOME: tmp };
+    try {
+      await execute("skopeo", ["--version"], { env, timeout: 5000 });
+    } catch {
+      throw new Error(cacheMissPrerequisite);
+    }
+    // Export the node's bytes without changing its tags or reconnecting the
+    // registry. Never load its OCI names into the host engine.
+    const output = await open(sourceArchive, "wx", 0o600);
+    try {
+      const platform = [record.os, record.architecture, record.variant].filter(Boolean).join("/");
+      const child = spawn(
+        state.containerEngine,
+        [
+          ...ctr,
+          "images",
+          "export",
+          "--local",
+          "--skip-manifest-json",
+          "--platform",
+          platform,
+          "-",
+          image,
+        ],
+        {
+          env: environment,
+          stdio: ["ignore", output.fd, "ignore"],
+          timeout: 240000,
+          killSignal: "SIGKILL",
         },
-        timeout: 240000,
-        maxBuffer: 4 << 20,
-      },
+      );
+      const [code] = await once(child, "close");
+      assert.equal(code, 0, "Failed to export the selected node image. " + cacheMissPrerequisite);
+    } finally {
+      await output.close();
+    }
+    const { stdout: index } = await execute("tar", ["-xOf", sourceArchive, "index.json"], {
+      env,
+      timeout: 120000,
+      maxBuffer: 4 << 20,
+    });
+    assert.deepEqual(
+      JSON.parse(index).manifests.map((descriptor) => descriptor.digest),
+      [match[2]],
     );
+    // Local transports only. Do not permit descriptor URLs to supply missing layers.
+    assert.ok([manifest.config, ...manifest.layers].every((entry) => !entry.urls?.length));
+    try {
+      await execute(
+        "skopeo",
+        ["copy", "oci-archive:" + sourceArchive, "docker-archive:" + archive + ":" + tag],
+        { env, timeout: 240000, maxBuffer: 4 << 20 },
+      );
+    } catch {
+      throw new Error("Failed to convert the selected node image. " + cacheMissPrerequisite);
+    }
+    await rm(sourceArchive);
     // Inspect the load plan before giving it to the engine. Never let an archive
     // introduce the selected reference or replace a preexisting host tag.
     const { stdout: plan } = await execute("tar", ["-xOf", archive, "manifest.json"], {

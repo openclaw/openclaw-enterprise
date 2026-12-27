@@ -150,9 +150,10 @@ function developmentEngineEnvironment(environment, state) {
 // Use the runtime already selected by dev up. A missing verifier must fail this
 // named case, not silently skip import coverage or use a different host CLI.
 async function gatewayVerifierPath(root, environment, state) {
+  const engineEnvironment = developmentEngineEnvironment(environment, state);
   const engine = (...args) =>
     execute(state.containerEngine, args, {
-      env: developmentEngineEnvironment(environment, state),
+      env: engineEnvironment,
       timeout: 120_000,
     });
   const image =
@@ -170,7 +171,7 @@ async function gatewayVerifierPath(root, environment, state) {
     return extract(local.id);
   }
   return withRegistryVerifierImage(
-    { engine, root, environment, state, image, revision: pin.commit },
+    { engine, root, environment: engineEnvironment, state, image, revision: pin.commit },
     extract,
   );
   async function extract(id) {
