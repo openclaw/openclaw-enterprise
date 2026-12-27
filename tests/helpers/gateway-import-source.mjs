@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile, rm, stat, writeFile } from "node:fs/promises";
+import { constants, open, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -57,6 +57,19 @@ finally:
     child.wait()
 `;
 
+async function readEnrollmentReceipt(path) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    assert.ok(info.isFile());
+    assert.equal(info.uid, process.geteuid());
+    assert.equal(info.mode & 0o077, 0);
+    return await file.readFile("utf8");
+  } finally {
+    await file.close();
+  }
+}
+
 export async function verifyGatewayImportSource({ occ, root, archive, namespaceId, url, keyPath }) {
   // This proof creates disposable IAM and Source records only on the k3d port-forward.
   assert.equal(new URL(url).hostname, "127.0.0.1");
@@ -67,7 +80,8 @@ export async function verifyGatewayImportSource({ occ, root, archive, namespaceI
   const json = async (...args) => JSON.parse((await run(...args)).stdout);
   const prepare = ["agent", "import", "--archive", archive];
   const name = `gateway-model-${randomUUID()}`;
-  const receipt = join(root, name + ".jsonl");
+  const receiptName = name + ".jsonl";
+  const receipt = join(root, receiptName);
   const enroll = [...prepare, "--enroll-openai", name, "--enrollment-receipt", receipt];
   const terminal = (mode) =>
     execute("python3", ["-c", terminalProof, mode, occ, ...target, ...enroll], { env });
@@ -124,7 +138,8 @@ export async function verifyGatewayImportSource({ occ, root, archive, namespaceI
     await rm(deniedFile, { force: true });
     // Namespace cleanup owns this grant-free principal. OCC has no separate delete operation.
   }
-  await assert.rejects(stat(receipt), { code: "ENOENT" });
+  // A denied enrollment must leave no receipt entry, not even a dangling symlink.
+  assert.equal((await readdir(root)).includes(receiptName), false);
   assert.deepEqual(await inventory(), before);
 
   const { stdout } = await terminal("enroll");
@@ -136,8 +151,7 @@ export async function verifyGatewayImportSource({ occ, root, archive, namespaceI
     assert.equal(report.created, true);
     assert.equal(report.imported, false);
     const metadata = await json("credential-source", "get", id);
-    const ledger = await readFile(receipt, "utf8");
-    assert.equal((await stat(receipt)).mode & 0o077, 0);
+    const ledger = await readEnrollmentReceipt(receipt);
     assert.equal(ledger.includes("sk-proj-"), false);
     assert.deepEqual(
       ledger
