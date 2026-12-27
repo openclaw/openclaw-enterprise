@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-27"
-last_updated_session: "authoring-run/6bbb8e6f-11b6-4ba3-bd56-bbc48df23bc2"
+last_updated_session: "authoring-run/d75e30ef-8f31-4bb0-b614-d0a9bd2c0034"
 ---
 
 # Agent runtime logs flow
@@ -211,10 +211,9 @@ take `-previous.log` from the request.
 `runtimeLogPageAtLevel` filters after signing, preserving unknown levels, gaps and withheld counts.
 
 `apps/controller/src/console/agents/logs.mts:download` saves only HTTP 200 plain
-text for the original selection. It preserves visible errors that `readLogs`
-reports after Download starts. A pending refresh or an older error’s timer
-cannot suppress download guidance. Downloads never retry automatically.
-`403` disables log text. `401` ends the session. Both prevent file delivery.
+text for the original selection. Visible errors take precedence only if `readLogs`
+started the request after Download. Retry hints retain that order. Downloads never
+retry automatically. `403` disables log text; `401` ends the session. Both block delivery.
 
 `console/agents/logs.mts` clears output on source, Pod or instance changes;
 only readable replacements start fresh tails. Status denial preserves log access;
@@ -280,6 +279,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 14:50: Order errors by request start. (authoring-run/d75e30ef-8f31-4bb0-b614-d0a9bd2c0034 - 30e9bd2a22dc0b6d44465b21bdf257b2272a01a8)
 
 - 2026-12-27 14:42: Distinguish new errors from retry updates. (authoring-run/6bbb8e6f-11b6-4ba3-bd56-bbc48df23bc2 - a2fb70cebfd7ecb4e81363fb2964833bd21aa9bf)
 

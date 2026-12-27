@@ -2993,7 +2993,14 @@ test("rate-limited manual log reads explain when to retry without reading again"
 test("rate limits keep Follow and status automatic, but not a download made while following", async (t) => {
   const page = await logsBeforeRateLimit(t);
   const counts = { follow: 0, status: 0, download: 0 };
-  await page.route(/\/runtime(?:\/logs\?|$)/, (route) => {
+  const poll = Promise.withResolvers<void>();
+  const download = Promise.withResolvers<void>();
+  const downloadId = `req_${randomUUID()}`;
+  t.after(() => {
+    poll.resolve();
+    download.resolve();
+  });
+  await page.route(/\/runtime(?:\/logs\?|$)/, async (route) => {
     const url = new URL(route.request().url());
     const read = url.searchParams.has("download")
       ? "download"
@@ -3001,27 +3008,42 @@ test("rate limits keep Follow and status automatic, but not a download made whil
         ? "follow"
         : "status";
     counts[read]++;
+    if (read === "follow" && counts.follow === 1) {
+      await poll.promise;
+    }
+    if (read === "download") {
+      await download.promise;
+      return route.fulfill(rateLimitedResponse(13, downloadId));
+    }
     return route.fulfill(rateLimitedResponse(read === "follow" ? 1 : 13));
   });
   const logError = page.locator(".log-error");
   const waiting = `Too many requests. Waiting before the next read. Request ID: ${rateLimitRequestId}`;
   await page.getByRole("button", { name: "Follow", exact: true }).click();
   await page.clock.runFor(2_000);
-  await waitForIdleFetches(page);
+  await waitForCondition(() => counts.follow === 1, "the first poll is held");
+  await page.getByRole("button", { name: "Download" }).click();
+  await waitForCondition(() => counts.download === 1, "Download starts during the poll");
+
+  // The poll reports its error after Download starts, but the manual request is newer.
+  poll.resolve();
+  await logError.filter({ hasText: waiting }).waitFor();
   assert.equal(await logError.textContent(), waiting);
+  download.resolve();
+  await waitForIdleFetches(page);
+  assert.equal(await logError.isVisible(), true);
+  assert.equal(
+    await logError.textContent(),
+    `Too many requests. Try again in 13 seconds. Request ID: ${downloadId}`,
+  );
+
   // A one-second Retry-After does not shorten Follow's two-second minimum.
   await page.clock.runFor(1_999);
   assert.equal(counts.follow, 1);
   await page.clock.runFor(1);
   await waitForIdleFetches(page);
   assert.equal(counts.follow, 2);
-
-  await page.getByRole("button", { name: "Download" }).click();
-  await waitForIdleFetches(page);
-  assert.match(
-    (await logError.textContent()) ?? "",
-    /Too many requests\. Try again in 13 seconds\./,
-  );
+  assert.equal(await logError.textContent(), waiting, "the next poll can replace the notice");
 
   // Status has its own ten-second poll. Neither automatic read repeats the download.
   await page.clock.runFor(6_000);
