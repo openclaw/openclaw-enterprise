@@ -56,13 +56,22 @@ Attach is not part of this plan.
   bindings. Verify that the report and provisioning data contain no test key.
 - Apply the [workspace file rules](../rfcs/20261227-gateway-import.md#review-the-workspace-separately).
   Show separate decisions for document placement and instruction activation.
-  Recompute each digest in staging. Refuse changed inputs and paths. Only
-  approved bootstrap files go through `normalizeInitialWorkspaceFiles`.
-- Store the review result and expiry with the authenticated principal, archive
-  digest and image digest. Extend [PostgreSQL provisioning](../../packages/occ/src/state/postgres-provisioning.ts)
-  and its schema constraints. Recheck authorization and the reviewed choices
-  inside [provisioning admission](../../packages/occ/src/agent-provisioning-requests.ts).
-  Reject stale choices and cross-tenant requests. Show the report before apply.
+  Recompute each digest in staging. Reuse the [bootstrap validation limits](../../packages/contracts/src/workspace-setup.ts)
+  there, then discard the temporary text. Never pass imported bytes through
+  `initialWorkspaceFiles`. Ordinary admission saves that input in the work plan,
+  and the [worker](../../packages/occ/src/agent-provisioning-worker.ts) copies it into
+  `workspace_setups`. Import must skip both copies and the bootstrap Secret.
+- Keep the inventory and allowed destinations in protected staging. Bind its
+  digest, expiry and opaque reference to the principal, Namespace, archive and
+  image. Show the final source paths, destinations, digests and actions in the
+  CLI before confirmation. Submit those choices, the inventory digest, preview
+  ID and request ID through [provisioning admission](../../packages/occ/src/agent-provisioning-requests.ts).
+  In one [PostgreSQL transaction](../../packages/occ/src/state/postgres-provisioning.ts),
+  lock the preview, recheck grants and expiry, validate the complete selection
+  against the displayed inventory and bind its digest before queuing. Save
+  only the protected reference and digests for file delivery. Reject stale,
+  duplicate, unknown or missing decisions. Return the existing handle for an
+  identical retry; reject a changed selection under the same request ID.
 
 ### 3. Restore once and start through normal provisioning
 
@@ -80,15 +89,20 @@ Attach is not part of this plan.
   before upload. In [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts),
   bind the approved stream to the exact setup and Sandbox. Extend the
   [OpenShell initializer](../../apps/controller/src/drivers/sandbox/openshell/driver.ts)
-  to receive only approved regular files over authenticated standard input.
-  Require an instance-bound channel, not a name-only lookup. If unavailable,
-  refuse the transfer. Recheck paths, sizes and digests under the workspace
+  to receive approved documents and instructions directly from protected
+  staging. Require an authenticated, instance-bound channel before upload.
+  [OpenShell exec](../../apps/controller/src/backends/openshell/proto/gateway.proto)
+  selects by name. Do not use it for import without [instance binding](https://github.com/ai-openshell/openshell/issues/5872). Recheck paths, sizes and digests under the workspace
   lock. Write to a fresh workspace, verify contents, then persist a receipt.
   A replacement Sandbox or missing marker must not trigger a blind replay.
 - Restore the converted state to the fresh Gateway claim. Hold both execution
   and Gateway Deployment creation until Compute verifies both storage receipts.
   Never send the backup or the Gateway claim to the Sandbox. For AC-5 check
   nested documents, denied startup files, changed digests and a lost reply.
+  Test a changed destination and concurrent confirmations. Check an approved
+  instruction marker in the destination only. Check its absence from the work
+  plan, setup rows, database backup, Secrets, audit and logs before and after
+  cleanup. Verify that expiry or a failed transfer leaves no readable copy.
 - Recover a lost reply by reading the provisioning work handle. On worker
   restart, compare the durable receipt with the exact Agent, volume and digest.
   Never repeat a completed restore or overwrite an ambiguous volume. Prove
@@ -145,6 +159,7 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 
 ## Changelog
 
+- 2026-12-27 05:23 UTC: Bind confirmed file choices at admission and keep imported instructions out of ordinary setup storage after review of `979436a49773`.
 - 2026-12-27 05:12 UTC: Record separate OpenAI Source preparation against `49e7f44df091`.
 - 2026-12-27 05:01 UTC: Record unsaved settings validation against `d5b7e0dfaa1e`.
 - 2026-12-27 04:31 UTC: Specify protected scratch, Sandbox handoff and native First Agent proof after review of `2d705977258a`.
