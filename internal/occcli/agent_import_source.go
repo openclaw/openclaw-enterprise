@@ -182,6 +182,11 @@ func (app *application) enrollImportOpenAI(cmd *cobra.Command, client *occclient
 		return "", errors.New("cannot save the enrollment receipt; no credential sent")
 	}
 	record, err := client.CreateCredentialSource(namespace, body)
+	return finishImportEnrollment(attempt, namespace, name, record, err)
+}
+
+// Record only the confirmed outcome of the single registration request.
+func finishImportEnrollment(attempt *os.File, namespace, name string, record any, err error) (string, error) {
 	// The owner can take custody before OCC finishes recording the operation.
 	// Never relay the response body or interpret a conflict as a safe retry.
 	unknown := errors.New("Source enrollment was not confirmed. Do not repeat the POST. Inspect occ credential-source list in this Namespace; if the Source is absent, have the TokenService operator reconcile custody first")

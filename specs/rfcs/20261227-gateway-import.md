@@ -14,10 +14,9 @@ author: roboclaw-bot
 
 ## Summary
 
-Recommend **Migrate** first. An operator previews a verified OpenClaw backup,
-then creates a new Agent in OpenClaw Enterprise (OCE). The first Gateway start
-uses the imported conversations and the settings that OCE admits. The source
-remains under the operator's control.
+Recommend **Migrate** first. A verified OpenClaw backup supplies conversations
+and reviewed settings to a new OpenClaw Enterprise (OCE) Agent. The operator
+retains the source.
 
 **Attach** is a separate design for managing a Gateway on its current host,
 including macOS. The [local check and settings preview](../../docs/guides/cli.md#check-a-gateway-backup)
@@ -113,10 +112,6 @@ the pinned runtime does not auto-load. For example, offer `memory/project.md`
 as `imported/project.md` outside the memory tree. Report any relocation. Do
 not infer that text is safe because it ends in `.md`. Treat files and imported
 history as untrusted content, never as authority to grant access or run tools.
-Before Apply, the CLI shows the final source and destination paths, digests,
-omissions and instruction activations. Require explicit confirmation of that
-list. Send the preview ID, inventory digest and choices with the provisioning
-request. Never send file bytes there. A changed selection requires a new review.
 
 ### Apply the reviewed result
 
@@ -130,10 +125,17 @@ models and [SecretRefs and bindings](../../docs/reference/configuration/secrets.
 for Gateway settings. No credential values enter Configuration, revisions,
 work records, reports, logs or audit events.
 
-The proposed `occ agent import --apply PREVIEW_ID` submits the confirmed list
-to OpenClaw Control Plane (OCC). Require another preview if the archive digest,
-caller, Namespace, name, image, Source selections or policy changed. Preserve
-normal deployment checks, including explicit development mode where required.
+`occ agent import --apply PREVIEW_ID --receipt FILE` fetches the preview
+from OpenClaw Control Plane (OCC). Prompt for each file and destination.
+Default to omission. Before showing instructions locally, require `--archive FILE`
+and match the archive and file digests against OCC's response. Confirm final
+paths, digests, omissions, activations and deployment mode. Only explicit
+`--development` sets `development: true`. Preserve normal deployment checks.
+
+Before sending, save the actor, OCC origin, Installation, Namespace and complete
+request body in a new private receipt. No file paths, contents or credentials.
+After a lost reply, `occ agent import --resume FILE` resends that body to the
+same destination without fetching the inventory or generating another ID.
 
 Dashed arrows show proposed steps. The solid arrow shows existing provisioning.
 
@@ -220,15 +222,25 @@ service and data intact. A URL or SSH login alone proves no ownership.
 
 ### APIs
 
-Propose `POST /namespaces/:namespaceId/agents/import-preview` for the archive
-and Source IDs. Return the private inventory, redacted report, expiry and
-preview ID. Return an inventory digest covering every offered destination and
-permitted action. In one [provisioning](../../packages/contracts/src/api/routes.ts)
-transaction, lock the unexpired preview, recheck authority and validate each
-choice against that inventory. Reject missing, duplicate, changed or unknown
-choices. Bind the exact selection to the preview and request ID before queuing
-work. A matching retry returns the same handle. A different selection conflicts.
-No Attach API in Migrate.
+`POST /namespaces/:namespaceId/agents/import-preview` accepts the archive,
+name, model and Source IDs. Return the preview ID, expiry, redacted report,
+Compute's SHA-256 of the staged archive, private inventory and inventory digest
+covering files, option IDs, destinations and actions. `GET` on that route plus
+`/:previewId` returns the same unexpired response only to the original actor
+on the same Installation and Namespace after reauthorization. Never return file contents.
+
+Add a distinct body to `POST /namespaces/:namespaceId/agents/provision`:
+`{kind: "gatewayImport", requestId, previewId, inventoryDigest, optionIds, development}`.
+Fingerprint this entire body. Reject extra fields. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts),
+authorize and look up Namespace, actor and request ID first. Reauthorize saved
+work. Matching fingerprints return the same handle even after cleanup. Changed
+input conflicts. Neither case reads staging or queues work.
+
+Only new requests lock an unused, unexpired preview. Resolve its frozen name,
+Configuration, Dedicated mode and `harnessAuth` server-side. Recheck owner,
+grants, archive digest, image, Sources and policy. Reject changed inputs and
+incomplete, duplicate or unknown choices. Bind the selection and consume the
+preview atomically with queuing. Job cleanup has a separate deadline.
 
 ### IAM
 
@@ -273,10 +285,8 @@ without destruction. Keep SSH ownership checks unchanged.
 
 ## Simplifications
 
-Reuse provisioning, Credential Sources and deployment status instead of a
-second Agent lifecycle. Configuration-only import is simpler but loses history.
-In-place adoption also requires remote control and revocation before it can
-protect existing data. No infrastructure simplifications.
+Reuse provisioning, Credential Sources and deployment status. Settings alone
+lose history. In-place adoption needs remote control and revocation.
 
 ## Acceptance Criteria
 
@@ -296,8 +306,9 @@ Kubernetes Compute and a matching runtime. No criteria have been verified yet.
   refusal names both versions and the remedy. Also try corruption, an unsupported
   layout, a wrong Namespace and a grant revoked after preview. Verify actionable
   errors, audited denials, no unauthorized writes and no Gateway start.
-- **AC-3:** Interrupt restore, repeat apply and lose a completion reply. Observe
-  one Agent, no start on partial state, no duplicate imports and staging cleanup.
+- **AC-3:** Apply from a fresh CLI. Lose the admission reply and replay after
+  cleanup. Expect one handle and one Agent. Refuse changed choices and expired
+  unused previews. Interrupt restore and verify no start on partial state.
 - **AC-5:** Restore a nested document and one explicitly approved startup file.
   Verify their bytes in the real Harness. Confirm that an unapproved instruction
   and a hook stay absent, changed approval digests fail and a retry preserves

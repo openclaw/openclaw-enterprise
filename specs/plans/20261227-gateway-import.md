@@ -40,7 +40,10 @@ Attach is not part of this plan.
   Count the archive, expanded snapshots, journals and outputs together. Test
   quota exhaustion, cleanup after a killed Job and expired unclaimed previews.
   The worker must reconcile abandoned volumes and keys (AC-6).
-- Verify and inspect the same immutable bytes with the target runtime. Return
+- Compute hashes the immutable upload with SHA-256. Return that digest, distinct
+  from the inventory digest, on both authorized preview creation and retrieval.
+  Freeze the name, reviewed Configuration, execution mode, model, Source bindings,
+  image and policy with the preview. Verify with the target runtime. Return
   a report for incompatible versions, incomplete inventories and unsupported
   layouts. Expire private staging even if the caller disconnects. Prove AC-2
   through the CLI and real API. Keep apply unavailable.
@@ -63,15 +66,35 @@ Attach is not part of this plan.
   `workspace_setups`. Import must skip both copies and the bootstrap Secret.
 - Keep the inventory and allowed destinations in protected staging. Bind its
   digest, expiry and opaque reference to the principal, Namespace, archive and
-  image. Show the final source paths, destinations, digests and actions in the
-  CLI before confirmation. Submit those choices, the inventory digest, preview
-  ID and request ID through [provisioning admission](../../packages/occ/src/agent-provisioning-requests.ts).
-  In one [PostgreSQL transaction](../../packages/occ/src/state/postgres-provisioning.ts),
-  lock the preview, recheck grants and expiry, validate the complete selection
-  against the displayed inventory and bind its digest before queuing. Save
-  only the protected reference and digests for file delivery. Reject stale,
-  duplicate, unknown or missing decisions. Return the existing handle for an
-  identical retry; reject a changed selection under the same request ID.
+  image. Implement the [preview read](../rfcs/20261227-gateway-import.md#apis)
+  for a new CLI process. Reauthorize the owner and destination. Resolve each
+  opaque option to one source digest, action and destination, including omission.
+  Show the final list before confirmation. For instruction activation, accept
+  the local archive again, verify its digest and the file digest, and escape
+  control characters when displaying the text. Do not send file contents.
+  Flush the private receipt and its directory before submitting. Refuse a reused
+  receipt path or failed write.
+  Resume only with the authenticated actor and selected OCC origin, Installation
+  and Namespace matching the receipt. Never take a connection or credential from it.
+- Extend [provisioning admission](../../packages/occ/src/agent-provisioning-requests.ts)
+  with a separate `gatewayImport` variant of [ProvisionAgentBody](../../packages/contracts/src/api/common.ts).
+  Accept exactly the six [RFC fields](../rfcs/20261227-gateway-import.md#apis).
+  Require a Boolean `development`, false unless explicitly selected. Store the
+  complete body in the local receipt. Fingerprint its canonical JSON, including
+  the discriminator and deployment choice, without resolving the preview.
+  Under the Namespace lock in the [PostgreSQL transaction](../../packages/occ/src/state/postgres-provisioning.ts),
+  call `findByRequest` before checking preview expiry. Reauthorize a saved record.
+  Return its handle on an exact match or a conflict on changed input without
+  touching staging. Otherwise lock the unused preview, recheck owner, grants,
+  expiry and destination, and validate each choice against the displayed inventory.
+  For new admission only, resolve the frozen inputs from protected staging, add the
+  explicit development choice and repeat normal provisioning and binding checks.
+  Refuse inline Configuration or authentication overrides. Reject stale, duplicate,
+  unknown or missing decisions. Consume the preview
+  and bind the selection before queuing in that transaction. Save only the
+  protected reference and digests for file delivery. Transfer cleanup to the
+  job with a fixed retention limit. Its expiry must stop restore and clean up,
+  not extend the preview or permit a second admission.
 
 ### 3. Restore once and start through normal provisioning
 
@@ -103,7 +126,12 @@ Attach is not part of this plan.
   instruction marker in the destination only. Check its absence from the work
   plan, setup rows, database backup, Secrets, audit and logs before and after
   cleanup. Verify that expiry or a failed transfer leaves no readable copy.
-- Recover a lost reply by reading the provisioning work handle. On worker
+- After a lost admission reply, resend the receipt to recover the work handle.
+  Check fresh-process Apply, denied inventory reads by another actor or Namespace,
+  revoked grants, an expired unused preview, and replay after cleanup with
+  matching and changed choices. Replace the local archive and require refusal
+  before showing instructions. Replay with a changed development flag and expect
+  conflict. Assert one queue entry. On worker
   restart, compare the durable receipt with the exact Agent, volume and digest.
   Never repeat a completed restore or overwrite an ambiguous volume. Prove
   AC-1 and AC-3, then enable apply. Verify ordinary provisioning still works.
@@ -142,7 +170,7 @@ not a compilation error or skipped case.
 
 ## Delivery record
 
-[Read-only check](../../internal/occcli/agent_import.go): the [CLI](../../docs/guides/cli.md#check-a-gateway-backup) verifies a local archive and reads target capabilities. It does not authorize upload, verify the target version or satisfy AC-1 through AC-3. The [flow](../../docs/flows/gateway-import.md) stops before preview. Target verification, credential enrollment, provisioning and restoration remain open.
+[Read-only check](../../internal/occcli/agent_import.go): the [CLI](../../docs/guides/cli.md#check-a-gateway-backup) verifies a local archive and reads target capabilities. The [check and settings preview](../../docs/flows/gateway-import.md) do not authorize upload, verify the target version or satisfy AC-1 through AC-3. Provisioning and restoration remain open.
 
 [Settings preview](../../docs/guides/cli.md#preview-agent-settings) submits an unsaved draft for validation. It supports a single JSON configuration, not includes. It does not persist a preview or authorize apply. The target must still verify the archive and runtime before provisioning.
 
@@ -159,6 +187,9 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 
 ## Changelog
 
+- 2026-12-27 05:58 UTC: Specify the archive digest and complete import request after review of `ec958d9d9490`.
+
+- 2026-12-27 05:45 UTC: Define authorized preview retrieval and recovery after expiry following review of `14c313ea2124`.
 - 2026-12-27 05:23 UTC: Bind confirmed file choices at admission and keep imported instructions out of ordinary setup storage after review of `979436a49773`.
 - 2026-12-27 05:12 UTC: Record separate OpenAI Source preparation against `49e7f44df091`.
 - 2026-12-27 05:01 UTC: Record unsaved settings validation against `d5b7e0dfaa1e`.

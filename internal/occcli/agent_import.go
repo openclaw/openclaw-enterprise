@@ -9,11 +9,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
 	"github.com/spf13/cobra"
@@ -76,10 +76,23 @@ func (app *application) agentImportCommand() *cobra.Command {
 			}
 			data, _ := installation.(map[string]any)
 			capabilities, _ := data["capabilities"].(map[string]any)
+			openclaw, _ := capabilities["openclaw"].(map[string]any)
+			if openclaw["sandboxDriverUnavailable"] == true {
+				return errors.New("the selected Sandbox Driver is temporarily unavailable; restore the Sandbox, check occ installation get and retry")
+			}
 			for _, name := range []string{"openclaw", "agentProvisioning"} {
 				capability, _ := capabilities[name].(map[string]any)
 				modes, _ := capability["executionModes"].([]any)
 				if !slices.Contains(modes, any("dedicated")) {
+					if name == "openclaw" {
+						refusals, _ := openclaw["settingRefusals"].(map[string]any)
+						reason, _ := refusals["dedicated"].(string)
+						// OCC supplies an operator-facing admission reason. Never render
+						// terminal control sequences or multiline Driver diagnostics.
+						if strings.TrimSpace(reason) != "" && strings.IndexFunc(reason, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
+							return fmt.Errorf("Dedicated OpenClaw refused: %s Select a compatible Installation", reason)
+						}
+					}
 					return errors.New("the Installation does not advertise Dedicated OpenClaw provisioning; check the Sandbox and Compute Drivers")
 				}
 			}
@@ -91,7 +104,7 @@ func (app *application) agentImportCommand() *cobra.Command {
 			if !check {
 				return app.importOpenAISource(ctx, cmd, client, capabilities, archive, namespace, sourceName, sourceID, receipt)
 			}
-			version, err := verifyLocalGatewayBackup(ctx, archive)
+			version, _, err := verifyImportSnapshot(ctx, archive, false)
 			if err != nil {
 				return err
 			}
@@ -131,28 +144,6 @@ func (r *backupReport) Write(p []byte) (int, error) {
 		return 0, io.ErrShortBuffer
 	}
 	return r.data.Write(p)
-}
-
-func verifyLocalGatewayBackup(ctx context.Context, archive string) (version string, err error) {
-	path, err := filepath.Abs(archive)
-	if err != nil || strings.TrimSpace(archive) == "" {
-		return "", errors.New("--archive must name a local backup file")
-	}
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		return "", errors.New("--archive must name a regular file")
-	}
-	// Do not read the operator's live OpenClaw configuration or pass OCC credentials.
-	home, err := os.MkdirTemp("", "occ-backup-check-*")
-	if err != nil {
-		return "", errors.New("cannot create a private directory for backup verification")
-	}
-	defer func() {
-		if os.RemoveAll(home) != nil {
-			version = ""
-			err = errors.New("cannot remove private backup scratch; check the local temporary directory")
-		}
-	}()
-	return verifyGatewayBackupIn(ctx, path, home)
 }
 
 func verifyGatewayBackupIn(ctx context.Context, path, home string) (string, error) {

@@ -1,12 +1,23 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { access, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
+import {
+  access,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { verifyPreloadedAgentSandbox } from "../../scripts/ci/agent-sandbox.ts";
@@ -120,13 +131,73 @@ async function waitForNamespaceReady(environment, apiPort, keyPath, namespaceId)
   throw new Error(`OCC Namespace ${namespaceId} did not become ready.`);
 }
 
-async function verifyDevelopmentAgentSandbox(kubectl, environment, output, state) {
-  const imports = [
-    ...output.matchAll(
-      /^OpenShell agent-sandbox-controller image: source=(\S+) containerd=(\S+)$/gm,
-    ),
-  ];
-  assert.equal(imports.length, 1, "startup must report the exact Agent Sandbox import");
+// Forward only the CLI's three calls to this test's real OCC. The report alone
+// cannot prove which optional values were in the draft that OCC accepted.
+async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run) {
+  const namespace = "/namespaces/" + namespaceId;
+  const allowed = new Set([
+    "GET /installation",
+    "GET " + namespace,
+    "POST " + namespace + "/agents/validate",
+  ]);
+  const observations = [];
+  const server = createServer((req, res) => {
+    if (!allowed.has(req.method + " " + req.url)) {
+      res.destroy();
+      return;
+    }
+    const target = httpRequest(
+      {
+        hostname: "127.0.0.1",
+        port: apiPort,
+        path: req.url,
+        method: req.method,
+        headers: { ...req.headers, host: "127.0.0.1:" + apiPort },
+      },
+      (upstream) => {
+        res.writeHead(upstream.statusCode, upstream.headers);
+        upstream.pipe(res);
+      },
+    );
+    target.on("error", () => res.destroy());
+    req.on("error", () => target.destroy());
+    if (req.method === "POST") {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        try {
+          const defaults = JSON.parse(text).configuration.values.agents.defaults;
+          observations.push(
+            defaults.verboseDefault === verbosity &&
+              defaults.model === "openai/gpt-5.1" &&
+              !text.includes(marker) &&
+              !text.includes("IMPORT_MARKER"),
+          );
+        } catch {
+          observations.push(false);
+        }
+      });
+    }
+    req.pipe(target);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const result = await run("http://127.0.0.1:" + server.address().port);
+    assert.deepEqual(
+      observations,
+      [true],
+      "OCC must receive the effective preferences and no private marker",
+    );
+    return result;
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
+function developmentEngineEnvironment(environment, state) {
   // Match the launcher's recorded endpoint, including Podman's selectors.
   const engineEnvironment = { ...environment, DOCKER_HOST: state.dockerHost };
   delete engineEnvironment.DOCKER_CONTEXT;
@@ -137,6 +208,65 @@ async function verifyDevelopmentAgentSandbox(kubectl, environment, output, state
     engineEnvironment.CONTAINER_CONNECTION = "";
     engineEnvironment.OCC_CONTAINER_ENGINE_SOCKET = state.dockerHost.replace(/^unix:\/\//, "");
   }
+  return engineEnvironment;
+}
+
+// Use the runtime already selected by dev up. A missing verifier must fail this
+// named case, not silently skip import coverage or use a different host CLI.
+async function gatewayVerifierPath(root, environment, state) {
+  const engine = (...args) =>
+    execute(state.containerEngine, args, {
+      env: developmentEngineEnvironment(environment, state),
+      timeout: 120_000,
+    });
+  const image =
+    environment.OCC_KUBERNETES_RUNTIME_IMAGE || "openclaw-enterprise-runtime:kubernetes-quickstart";
+  const { stdout } = await engine(
+    "image",
+    "inspect",
+    "--format",
+    '{{.Id}} {{index .Config.Labels "org.openclaw.image.revision"}}',
+    image,
+  );
+  const [id, revision] = stdout.trim().split(" ");
+  const pin = JSON.parse(
+    await readFile(join(repository, "deploy/runtime/openclaw-source.json"), "utf8"),
+  );
+  assert.equal(revision, pin.commit, "The backup verifier must match the pinned OpenClaw source");
+  assert.match(id, /^(?:sha256:)?[a-f0-9]{64}$/u);
+  const bin = await mkdtemp(join(root, "gateway-verifier-"));
+  const { stdout: created } = await engine(
+    "create",
+    "--pull=never",
+    "--network=none",
+    id,
+    "node",
+    "--version",
+  );
+  const container = created.trim();
+  assert.match(container, /^[a-f0-9]{64}$/u);
+  try {
+    await engine("cp", container + ":/app/node_modules/openclaw", join(bin, "package"));
+    await symlink(join(bin, "package/openclaw.mjs"), join(bin, "openclaw"));
+    await access(join(bin, "openclaw"), 1);
+  } catch {
+    throw new Error(
+      "The selected runtime does not provide an executable OpenClaw backup verifier.",
+    );
+  } finally {
+    await engine("rm", "-v", container);
+  }
+  return bin + ":" + process.env.PATH;
+}
+
+async function verifyDevelopmentAgentSandbox(kubectl, environment, output, state) {
+  const imports = [
+    ...output.matchAll(
+      /^OpenShell agent-sandbox-controller image: source=(\S+) containerd=(\S+)$/gm,
+    ),
+  ];
+  assert.equal(imports.length, 1, "startup must report the exact Agent Sandbox import");
+  const engineEnvironment = developmentEngineEnvironment(environment, state);
   await verifyPreloadedAgentSandbox({
     execFile: (file, args) =>
       execute(file, args, {
@@ -289,6 +419,401 @@ async function verifyManagedDevelopmentInstallation(
   return installation;
 }
 
+// Both top-level cases must work under the runner's exact-name filter. Share
+// the setup promise (including a startup failure), never an earlier inventory.
+let profile;
+let stopProfile;
+function kubernetesProfile() {
+  profile ??= startKubernetesProfile();
+  return profile;
+}
+
+// The Compose case owns a separate stack. Release Kubernetes before that case
+// starts, or at file exit when either Kubernetes case runs by itself.
+async function releaseKubernetesProfile() {
+  const stop = stopProfile;
+  stopProfile = undefined;
+  await stop?.();
+}
+after(releaseKubernetesProfile);
+
+async function startKubernetesProfile() {
+  assertStockOpenShellImages();
+  assertOpenShellOwnerModelSelection(process.env);
+  await access(occ);
+  // LocalSetup requires a canonical parent; macOS temporary roots may be symlinks.
+  const root = await mkdtemp(join(await realpath(tmpdir()), "oce-dev-up-openshell-real-"));
+  const stateDirectory = join(root, "state");
+  const suffix = randomUUID().slice(0, 8);
+  const cluster = `occ-dev-openshell-${suffix}`;
+  const ports = new Set();
+  while (ports.size < 3) {
+    ports.add(await availablePort());
+  }
+  const [apiPort, kubernetesPort, browserPort] = ports;
+  const environment = {
+    ...process.env,
+    OCC_DEVELOPMENT_BROWSER_PORT: String(browserPort),
+    OPENCLAW_DEV_PORT: String(apiPort),
+    OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
+    OCC_DEVELOPMENT_CONTROL_PLANE: "kubernetes",
+    OCC_DEVELOPMENT_SANDBOX_DRIVER: "openshell",
+    OCC_DEVELOPMENT_CONTAINER_ENGINE: process.env.OCC_TEST_DEV_UP_CONTAINER_ENGINE ?? "docker",
+    OCC_DEVELOPMENT_STATE_DIRECTORY: stateDirectory,
+    OCC_DEVELOPMENT_KUBERNETES_CLUSTER: cluster,
+    OCC_DEVELOPMENT_KUBERNETES_API_PORT: String(kubernetesPort),
+    OCC_DEVELOPMENT_KUBERNETES_DISK_THRESHOLD_PERCENT:
+      process.env.OCC_DEVELOPMENT_KUBERNETES_DISK_THRESHOLD_PERCENT ?? "1",
+    OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS: "600",
+  };
+  // This workflow must work without selecting static-inference enforcement.
+  delete environment.OCC_DEVELOPMENT_PROTECTED_EGRESS;
+  delete environment.OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP;
+  delete environment.OCC_DEVELOPMENT_OPENSHELL_HELM_CHART;
+  delete environment.OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST;
+  // Cleanup reuses the state and engine endpoint recorded by this invocation;
+  // it must not discover or remove an unrelated cluster.
+  stopProfile = async () => {
+    if (!existsSync(stateDirectory)) {
+      await rm(root, { recursive: true, force: true });
+      return;
+    }
+    try {
+      await execute(devDown, [], {
+        cwd: repository,
+        env: environment,
+        timeout: 300_000,
+        maxBuffer: 8 * 1024 * 1024,
+      });
+    } catch (error) {
+      throw new Error(
+        `OpenShell development cleanup failed; recovery state preserved at ${stateDirectory}.`,
+        { cause: error },
+      );
+    }
+    await rm(root, { recursive: true, force: true });
+  };
+
+  await preflightOpenShellOwnerBrowser(root, cluster);
+  const result = await startDevelopment(environment);
+  assert.match(result.stdout, /Sandbox Driver: openshell/);
+  assert.match(result.stdout, /OpenClaw Enterprise development stack is ready/);
+
+  // Observe the real resources created through the supported OCC lifecycle,
+  // without substituting the test-only OpenShell projection bridge.
+  const state = JSON.parse(await readFile(join(stateDirectory, "state.json"), "utf8"));
+  assert.equal(state.cluster, cluster);
+  assert.equal(state.sandboxDriver, "openshell");
+  assert.equal(state.deploymentMode, "k3d");
+  assert.equal(state.platformNamespace, "oce-system");
+  assert.equal(existsSync(join(stateDirectory, "compose.yaml")), false);
+  assert.equal(state.browserOrigin, `https://console.${cluster}.oce.localhost:${browserPort}`);
+  const kubectl = [
+    "--kubeconfig",
+    join(stateDirectory, "kubeconfig"),
+    "--context",
+    `k3d-${cluster}`,
+  ];
+  await verifyDevelopmentAgentSandbox(kubectl, environment, result.stdout, state);
+  await verifyManagedDevelopmentInstallation(kubectl, environment, stateDirectory, "oce-system");
+  const { stdout: helmList } = await execute(
+    "helm",
+    [
+      "list",
+      "--kubeconfig",
+      join(stateDirectory, "kubeconfig"),
+      "--kube-context",
+      `k3d-${cluster}`,
+      "--namespace",
+      "oce-system",
+      "--output",
+      "json",
+    ],
+    { cwd: repository, env: environment, maxBuffer: 4 * 1024 * 1024 },
+  );
+  const stockChartVersion = "0.1.11";
+  const chartMetadataError = `Unexpected chart package or metadata for openshell-gateway. Check for openshell-${stockChartVersion}.`;
+  let releases;
+  try {
+    releases = JSON.parse(helmList);
+  } catch {
+    assert.fail(chartMetadataError);
+  }
+  assert.ok(Array.isArray(releases), chartMetadataError);
+  const release = releases.find((entry) => entry?.name === "openshell-gateway");
+  if (!release) {
+    assert.ok(
+      releases.every((entry) => typeof entry?.name === "string" && entry.name !== ""),
+      chartMetadataError,
+    );
+    assert.fail(
+      "The openshell-gateway Helm release is missing. Check the default profile install in oce-system.",
+    );
+  }
+  // Only a bounded numeric stock version can enter the failure message.
+  const version =
+    typeof release.chart === "string"
+      ? /^openshell-((?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2})$/u.exec(release.chart)?.[1]
+      : undefined;
+  assert.ok(version, chartMetadataError);
+  assert.ok(
+    version === stockChartVersion,
+    `Stock OpenShell chart version ${version} does not match ${stockChartVersion}. Compare the release with the expected chart pin.`,
+  );
+  const namespaceList = JSON.parse(
+    (
+      await execute(
+        "kubectl",
+        [...kubectl, "get", "namespaces", "--selector", "openclaw.dev/namespace", "-o", "json"],
+        {
+          cwd: repository,
+          env: environment,
+          maxBuffer: 4 * 1024 * 1024,
+        },
+      )
+    ).stdout,
+  );
+  assert.equal(namespaceList.items.length, 1);
+  const namespace = namespaceList.items[0].metadata.name;
+  const listResourceIds = async (resource) => {
+    const items = JSON.parse(
+      (
+        await execute(
+          occ,
+          [
+            "--namespace",
+            namespaceList.items[0].metadata.labels["openclaw.dev/namespace"],
+            resource,
+            "list",
+            "--output",
+            "json",
+          ],
+          {
+            cwd: repository,
+            env: {
+              ...environment,
+              OCC_URL: `http://127.0.0.1:${apiPort}`,
+              OCC_SERVICE_KEY_FILE: state.keyPath,
+            },
+          },
+        )
+      ).stdout,
+    );
+    assert.ok(Array.isArray(items));
+    return items.map((item) => item.id).sort();
+  };
+  const inventory = () => Promise.all(["agent", "credential-source"].map(listResourceIds));
+  return {
+    root,
+    stateDirectory,
+    suffix,
+    cluster,
+    apiPort,
+    browserPort,
+    environment,
+    state,
+    kubectl,
+    namespaceList,
+    namespace,
+    inventory,
+  };
+}
+
+// Both focused invocations prepare their own backup. In the complete file,
+// share the same immutable archive and verifier on the installation we own.
+let backupFixture;
+function gatewayBackup() {
+  backupFixture ??= prepareGatewayBackup();
+  return backupFixture;
+}
+
+async function prepareGatewayBackup() {
+  const { root, environment, state, namespaceList } = await kubernetesProfile();
+  const verifierPath = await gatewayVerifierPath(root, environment, state);
+  // The operator's verifier must see only disposable state, not the credentials
+  // used by the subsequent browser and model workflow.
+  const home = await mkdtemp(join(root, "backup-source-"));
+  const source = {
+    cwd: home,
+    env: { PATH: verifierPath, HOME: home, OPENCLAW_HOME: home },
+  };
+  const archive = join(root, "private-source.tar.gz");
+  await execute("openclaw", ["setup", "--baseline"], source);
+  // Use the standalone CLI to persist a non-default preference and a private
+  // environment value that must not become an Agent setting or report field.
+  const privateMarker = randomUUID();
+  await execute("openclaw", ["config", "set", "agents.defaults.verboseDefault", "full"], source);
+  await execute("openclaw", ["config", "set", "gateway.bind", "loopback"], source);
+  await execute("openclaw", ["config", "set", "env.vars.IMPORT_MARKER", privateMarker], source);
+  await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
+  const verified = await execute("openclaw", ["backup", "verify", archive, "--json"], source);
+  const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
+  return { verifierPath, source, archive, privateMarker, verified, namespaceId };
+}
+
+test(
+  "Gateway import checks full and config-only backups without creating resources",
+  {
+    skip: selected
+      ? false
+      : "Set OCC_TEST_DEV_UP_OPENSHELL_REAL=1 to run the real development profile.",
+    timeout: 1_200_000,
+  },
+  async () => {
+    const { root, state, apiPort, inventory } = await kubernetesProfile();
+    const resourcesBefore = await inventory();
+    const { verifierPath, source, archive, privateMarker, verified, namespaceId } =
+      await gatewayBackup();
+    const importBackup = (url, ...args) =>
+      execute(occ, ["agent", "import", ...args, "-o", "json"], {
+        cwd: repository,
+        env: {
+          PATH: verifierPath,
+          OCC_NAMESPACE: namespaceId,
+          OCC_URL: url,
+          OCC_SERVICE_KEY_FILE: state.keyPath,
+        },
+      });
+    const direct = `http://127.0.0.1:${apiPort}`;
+    const check = (file) => importBackup(direct, "--check", "--archive", file);
+    const report = await check(archive);
+    assert.deepEqual(JSON.parse(report.stdout), {
+      namespaceId,
+      archiveVerified: true,
+      backupRuntimeVersion: JSON.parse(verified.stdout).runtimeVersion,
+      dedicatedOpenClaw: true,
+      versionMatch: "unchecked",
+      imported: false,
+    });
+    assert.equal(report.stderr, "");
+    const preview = (url, file, ...extra) =>
+      importBackup(
+        url,
+        "--preview-settings",
+        "--archive",
+        file,
+        "--name",
+        "migration-preview",
+        "--model",
+        "openai/gpt-5.1",
+        ...extra,
+      );
+    const result = await observeGatewayDraft(apiPort, namespaceId, privateMarker, "full", (url) =>
+      preview(url, archive),
+    );
+    assert.equal(result.stderr, "");
+    assert.ok(!result.stdout.includes(privateMarker) && !result.stdout.includes("IMPORT_MARKER"));
+    const draft = JSON.parse(result.stdout);
+    assert.equal(draft.draftValidated, true);
+    assert.equal(draft.imported, false);
+    assert.equal(draft.sourceAccessChecked, false);
+    const decisions = new Map(draft.settings.map(({ path, disposition }) => [path, disposition]));
+    assert.equal(decisions.get("agents.defaults.verboseDefault"), "kept");
+    assert.equal(decisions.get("gateway.bind"), "replaced");
+    assert.equal(decisions.get("env"), "omitted");
+    // A well-formed but absent Source must reach OCC. A local-only projection
+    // cannot establish the caller's right to use it in this Namespace.
+    await assert.rejects(preview(direct, archive, "--source-id", `cs_${randomUUID()}`), (error) => {
+      assert.equal(error.stdout, "");
+      assert.match(error.stderr, /not authorized|FORBIDDEN|requires a ready TokenService Source/u);
+      assert.ok(!error.stderr.includes(privateMarker));
+      return true;
+    });
+    // A fallback-only override does not replace the inherited primary.
+    // Verbosity is independent and must come from main in this archive.
+    // Verify the standalone settings without a provider lookup. Read them
+    // back with the stock CLI before using the same config for the backup.
+    const config = join(await mkdtemp(join(root, "authored-")), "openclaw.json");
+    const defaultModel = "openai/gpt-5.1";
+    const mainModel = { fallbacks: ["openai/gpt-5.2"] };
+    await writeFile(
+      config,
+      JSON.stringify({
+        agents: {
+          defaults: { verboseDefault: "full", model: defaultModel },
+          entries: { main: { verboseDefault: "off", model: mainModel } },
+        },
+        gateway: { mode: "local", bind: "loopback" },
+        env: { vars: { IMPORT_MARKER: privateMarker } },
+      }),
+      { mode: 0o600, flag: "wx" },
+    );
+    const authored = (...args) =>
+      execute("openclaw", args, {
+        ...source,
+        env: { ...source.env, OPENCLAW_CONFIG_PATH: config },
+      });
+    assert.equal(JSON.parse((await authored("config", "file", "--json")).stdout).path, config);
+    await authored("config", "validate");
+    const setting = async (name) =>
+      JSON.parse((await authored("config", "get", name, "--json")).stdout);
+    assert.equal(await setting("agents.defaults.verboseDefault"), "full");
+    assert.equal(await setting("agents.defaults.model"), defaultModel);
+    assert.equal(await setting("agents.entries.main.verboseDefault"), "off");
+    assert.deepEqual(await setting("agents.entries.main.model"), mainModel);
+    const overridden = join(root, "main-preferences.tar.gz");
+    await authored("backup", "create", "--verify", "--output", overridden);
+    const changed = await observeGatewayDraft(apiPort, namespaceId, privateMarker, "off", (url) =>
+      preview(url, overridden),
+    );
+    const effective = new Map(
+      JSON.parse(changed.stdout).settings.map(({ path, disposition }) => [path, disposition]),
+    );
+    assert.equal(effective.get("agents.defaults.model"), "kept");
+    assert.equal(effective.get("agents.entries.main.model.fallbacks"), "omitted");
+    assert.equal(effective.get("agents.defaults.verboseDefault"), "replaced");
+    assert.equal(effective.get("agents.entries.main.verboseDefault"), "kept");
+    // A verified config-only archive has an empty SQLite inventory. It cannot
+    // supply the Gateway state needed for migration.
+    const settings = join(root, "private-config-only.tar.gz");
+    await execute(
+      "openclaw",
+      ["backup", "create", "--only-config", "--verify", "--output", settings],
+      source,
+    );
+    await assert.rejects(check(settings), (error) => {
+      assert.match(error.stderr, /full OpenClaw backup/u);
+      assert.doesNotMatch(error.stderr, /private-config-only/u);
+      assert.equal(error.stdout, "");
+      return true;
+    });
+    // Truncation must reach the real verifier, not disclose its archive path or
+    // leave a partial import behind.
+    const damaged = join(root, "damaged-private-source.tar.gz");
+    await writeFile(damaged, (await readFile(archive)).subarray(0, 32));
+    await assert.rejects(check(damaged), (error) => {
+      assert.match(error.stderr, /OpenClaw could not verify the backup/u);
+      assert.doesNotMatch(error.stderr, /damaged-private-source/u);
+      assert.equal(error.stdout, "");
+      return true;
+    });
+    assert.deepEqual(await inventory(), resourcesBefore);
+  },
+);
+
+test(
+  "Gateway Source enrollment checks access, consent and replay",
+  {
+    skip: selected
+      ? false
+      : "Set OCC_TEST_DEV_UP_OPENSHELL_REAL=1 to run the real development profile.",
+    timeout: 1_200_000,
+  },
+  async () => {
+    const { root, state, apiPort } = await kubernetesProfile();
+    const { verifierPath, archive, namespaceId } = await gatewayBackup();
+    await verifyGatewayImportSource({
+      occ,
+      root,
+      archive,
+      namespaceId,
+      url: `http://127.0.0.1:${apiPort}`,
+      keyPath: state.keyPath,
+      verifierPath,
+    });
+  },
+);
+
 test(
   "dev-up installs the pinned OpenShell profile in its owned k3d cluster",
   {
@@ -298,272 +823,24 @@ test(
     timeout: 1_200_000,
   },
   async (t) => {
-    assertStockOpenShellImages();
-    assertOpenShellOwnerModelSelection(process.env);
-    await access(occ);
-    // LocalSetup requires a canonical parent; macOS temporary roots may be symlinks.
-    const root = await mkdtemp(join(await realpath(tmpdir()), "oce-dev-up-openshell-real-"));
-    const stateDirectory = join(root, "state");
-    const suffix = randomUUID().slice(0, 8);
-    const cluster = `occ-dev-openshell-${suffix}`;
-    const ports = new Set();
-    while (ports.size < 3) {
-      ports.add(await availablePort());
-    }
-    const [apiPort, kubernetesPort, browserPort] = ports;
-    const environment = {
-      ...process.env,
-      OCC_DEVELOPMENT_BROWSER_PORT: String(browserPort),
-      OPENCLAW_DEV_PORT: String(apiPort),
-      OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
-      OCC_DEVELOPMENT_CONTROL_PLANE: "kubernetes",
-      OCC_DEVELOPMENT_SANDBOX_DRIVER: "openshell",
-      OCC_DEVELOPMENT_CONTAINER_ENGINE: process.env.OCC_TEST_DEV_UP_CONTAINER_ENGINE ?? "docker",
-      OCC_DEVELOPMENT_STATE_DIRECTORY: stateDirectory,
-      OCC_DEVELOPMENT_KUBERNETES_CLUSTER: cluster,
-      OCC_DEVELOPMENT_KUBERNETES_API_PORT: String(kubernetesPort),
-      OCC_DEVELOPMENT_KUBERNETES_DISK_THRESHOLD_PERCENT:
-        process.env.OCC_DEVELOPMENT_KUBERNETES_DISK_THRESHOLD_PERCENT ?? "1",
-      OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS: "600",
-    };
-    // This workflow must work without selecting static-inference enforcement.
-    delete environment.OCC_DEVELOPMENT_PROTECTED_EGRESS;
-    delete environment.OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP;
-    delete environment.OCC_DEVELOPMENT_OPENSHELL_HELM_CHART;
-    delete environment.OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST;
-    // Cleanup reuses the state and engine endpoint recorded by this invocation;
-    // it must not discover or remove an unrelated cluster.
-    t.after(async () => {
-      if (!existsSync(stateDirectory)) {
-        await rm(root, { recursive: true, force: true });
-        return;
-      }
-      try {
-        await execute(devDown, [], {
-          cwd: repository,
-          env: environment,
-          timeout: 300_000,
-          maxBuffer: 8 * 1024 * 1024,
-        });
-      } catch (error) {
-        throw new Error(
-          `OpenShell development cleanup failed; recovery state preserved at ${stateDirectory}.`,
-          { cause: error },
-        );
-      }
-      await rm(root, { recursive: true, force: true });
-    });
-
-    await preflightOpenShellOwnerBrowser(root, cluster);
-    const result = await startDevelopment(environment);
-    assert.match(result.stdout, /Sandbox Driver: openshell/);
-    assert.match(result.stdout, /OpenClaw Enterprise development stack is ready/);
-
-    // Observe the real resources created through the supported OCC lifecycle,
-    // without substituting the test-only OpenShell projection bridge.
-    const state = JSON.parse(await readFile(join(stateDirectory, "state.json"), "utf8"));
-    assert.equal(state.cluster, cluster);
-    assert.equal(state.sandboxDriver, "openshell");
-    assert.equal(state.deploymentMode, "k3d");
-    assert.equal(state.platformNamespace, "oce-system");
-    assert.equal(existsSync(join(stateDirectory, "compose.yaml")), false);
-    assert.equal(state.browserOrigin, `https://console.${cluster}.oce.localhost:${browserPort}`);
-    const kubectl = [
-      "--kubeconfig",
-      join(stateDirectory, "kubeconfig"),
-      "--context",
-      `k3d-${cluster}`,
-    ];
-    await verifyDevelopmentAgentSandbox(kubectl, environment, result.stdout, state);
-    await verifyManagedDevelopmentInstallation(kubectl, environment, stateDirectory, "oce-system");
-    const { stdout: helmList } = await execute(
-      "helm",
-      [
-        "list",
-        "--kubeconfig",
-        join(stateDirectory, "kubeconfig"),
-        "--kube-context",
-        `k3d-${cluster}`,
-        "--namespace",
-        "oce-system",
-        "--output",
-        "json",
-      ],
-      { cwd: repository, env: environment, maxBuffer: 4 * 1024 * 1024 },
-    );
-    const stockChartVersion = "0.1.11";
-    const chartMetadataError = `Unexpected chart package or metadata for openshell-gateway. Check for openshell-${stockChartVersion}.`;
-    let releases;
-    try {
-      releases = JSON.parse(helmList);
-    } catch {
-      assert.fail(chartMetadataError);
-    }
-    assert.ok(Array.isArray(releases), chartMetadataError);
-    const release = releases.find((entry) => entry?.name === "openshell-gateway");
-    if (!release) {
-      assert.ok(
-        releases.every((entry) => typeof entry?.name === "string" && entry.name !== ""),
-        chartMetadataError,
-      );
-      assert.fail(
-        "The openshell-gateway Helm release is missing. Check the default profile install in oce-system.",
-      );
-    }
-    // Only a bounded numeric stock version can enter the failure message.
-    const version =
-      typeof release.chart === "string"
-        ? /^openshell-((?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2})$/u.exec(release.chart)?.[1]
-        : undefined;
-    assert.ok(version, chartMetadataError);
-    assert.ok(
-      version === stockChartVersion,
-      `Stock OpenShell chart version ${version} does not match ${stockChartVersion}. Compare the release with the expected chart pin.`,
-    );
-    const namespaceList = JSON.parse(
-      (
-        await execute(
-          "kubectl",
-          [...kubectl, "get", "namespaces", "--selector", "openclaw.dev/namespace", "-o", "json"],
-          {
-            cwd: repository,
-            env: environment,
-            maxBuffer: 4 * 1024 * 1024,
-          },
-        )
-      ).stdout,
-    );
-    assert.equal(namespaceList.items.length, 1);
-    const namespace = namespaceList.items[0].metadata.name;
+    const {
+      root,
+      stateDirectory,
+      suffix,
+      cluster,
+      apiPort,
+      browserPort,
+      environment,
+      state,
+      kubectl,
+      namespaceList,
+      namespace,
+      inventory,
+    } = await kubernetesProfile();
     // The controller can disappear after Local Setup has reported success. Exercise
     // first-agent's real preflight before any credential or Agent write, then restore
     // only this test-owned Deployment and continue the normal managed workflow.
-    const listResourceIds = async (resource) => {
-      const items = JSON.parse(
-        (
-          await execute(
-            occ,
-            [
-              "--namespace",
-              namespaceList.items[0].metadata.labels["openclaw.dev/namespace"],
-              resource,
-              "list",
-              "--output",
-              "json",
-            ],
-            {
-              cwd: repository,
-              env: {
-                ...environment,
-                OCC_URL: `http://127.0.0.1:${apiPort}`,
-                OCC_SERVICE_KEY_FILE: state.keyPath,
-              },
-            },
-          )
-        ).stdout,
-      );
-      assert.ok(Array.isArray(items));
-      return items.map((item) => item.id).sort();
-    };
-    const inventory = () => Promise.all(["agent", "credential-source"].map(listResourceIds));
     const resourcesBefore = await inventory();
-    if (process.env.OCC_TEST_GATEWAY_IMPORT_CHECK === "1") {
-      // The operator's verifier must see only disposable state, not the credentials
-      // used by the subsequent browser and model workflow.
-      const home = await mkdtemp(join(root, "backup-source-"));
-      const source = {
-        cwd: home,
-        env: { PATH: process.env.PATH, HOME: home, OPENCLAW_HOME: home },
-      };
-      const archive = join(root, "private-source.tar.gz");
-      await execute("openclaw", ["setup", "--baseline"], source);
-      // Use the standalone CLI to persist a non-default preference and a private
-      // environment value that must not become an Agent setting or report field.
-      const privateMarker = randomUUID();
-      await execute(
-        "openclaw",
-        ["config", "set", "agents.defaults.verboseDefault", "full"],
-        source,
-      );
-      await execute("openclaw", ["config", "set", "gateway.bind", "loopback"], source);
-      await execute("openclaw", ["config", "set", "env.vars.IMPORT_MARKER", privateMarker], source);
-      await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
-      const verified = await execute("openclaw", ["backup", "verify", archive, "--json"], source);
-      const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
-      const importBackup = (...args) =>
-        execute(occ, ["agent", "import", ...args, "-o", "json"], {
-          cwd: repository,
-          env: {
-            PATH: process.env.PATH,
-            OCC_NAMESPACE: namespaceId,
-            OCC_URL: `http://127.0.0.1:${apiPort}`,
-            OCC_SERVICE_KEY_FILE: state.keyPath,
-          },
-        });
-      const check = (file) => importBackup("--check", "--archive", file);
-      const report = await check(archive);
-      assert.deepEqual(JSON.parse(report.stdout), {
-        namespaceId,
-        archiveVerified: true,
-        backupRuntimeVersion: JSON.parse(verified.stdout).runtimeVersion,
-        dedicatedOpenClaw: true,
-        versionMatch: "unchecked",
-        imported: false,
-      });
-      assert.equal(report.stderr, "");
-      const preview = (...extra) =>
-        importBackup(
-          "--preview-settings",
-          "--archive",
-          archive,
-          "--name",
-          "migration-preview",
-          "--model",
-          "openai/gpt-5.1",
-          ...extra,
-        );
-      const result = await preview();
-      assert.equal(result.stderr, "");
-      assert.ok(!result.stdout.includes(privateMarker) && !result.stdout.includes("IMPORT_MARKER"));
-      const draft = JSON.parse(result.stdout);
-      assert.equal(draft.draftValidated, true);
-      assert.equal(draft.imported, false);
-      assert.equal(draft.sourceChecked, false);
-      const decisions = new Map(draft.settings.map(({ path, disposition }) => [path, disposition]));
-      assert.equal(decisions.get("agents.defaults.verboseDefault"), "kept");
-      assert.equal(decisions.get("gateway.bind"), "replaced");
-      assert.equal(decisions.get("env"), "omitted");
-      // A well-formed but absent Source must reach OCC. A local-only projection
-      // cannot establish the caller's right to use it in this Namespace.
-      await assert.rejects(preview("--source-id", `cs_${randomUUID()}`), (error) => {
-        assert.equal(error.stdout, "");
-        assert.match(
-          error.stderr,
-          /not authorized|FORBIDDEN|requires a ready TokenService Source/u,
-        );
-        assert.ok(!error.stderr.includes(privateMarker));
-        return true;
-      });
-      // Truncation must reach the real verifier, not disclose its archive path or
-      // leave a partial import behind.
-      const damaged = join(root, "damaged-private-source.tar.gz");
-      await writeFile(damaged, (await readFile(archive)).subarray(0, 32));
-      await assert.rejects(check(damaged), (error) => {
-        assert.match(error.stderr, /OpenClaw could not verify the backup/u);
-        assert.doesNotMatch(error.stderr, /damaged-private-source/u);
-        assert.equal(error.stdout, "");
-        return true;
-      });
-      assert.deepEqual(await inventory(), resourcesBefore);
-      await verifyGatewayImportSource({
-        occ,
-        root,
-        archive,
-        namespaceId,
-        url: `http://127.0.0.1:${apiPort}`,
-        keyPath: state.keyPath,
-      });
-    }
     const controllerArgs = ["-n", "agent-sandbox-system", "deployment/agent-sandbox-controller"];
     const controller = JSON.parse(
       (
@@ -1100,6 +1377,7 @@ test(
     timeout: 1_200_000,
   },
   async (t) => {
+    await releaseKubernetesProfile();
     assertStockOpenShellImages();
     await access(occ);
     const root = await mkdtemp(

@@ -183,13 +183,13 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-`OCC_TEST_GATEWAY_IMPORT_CHECK=1`: Kubernetes [backup, settings and Source checks](../guides/cli.md#check-a-gateway-backup) require `openclaw` and Python 3.
+Gateway checks require Python 3 and the runtime verifier. They test preflight,
+consent, receipts and replay, not mid-prompt revocation.
 
-Each command skips the other case. Both check setup, Workspace reconciliation,
-and cleanup. Kubernetes adds browser access and a real Agent reply using an OIDC
-fixture and `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`; PATs are excluded. Compose
-needs no model credential or call. Docker is default; set
-`OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman` for Podman.
+Both cases check setup, Workspace reconciliation and cleanup. Kubernetes adds
+browser access and an Agent reply with OIDC and `OPENAI_API_KEY` or
+`OPENAI_API_KEY_FILE`, never a PAT. Compose needs no model. Each skips the
+other case. Set `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman` to replace Docker.
 
 For prepared Docker Compose images, set `OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE`
 to an immutable development-controller reference under

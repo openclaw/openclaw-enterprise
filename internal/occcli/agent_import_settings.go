@@ -30,7 +30,7 @@ func (options *gatewaySettingsPreview) flags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&options.enabled, "preview-settings", false, "Send only the proposed Agent settings to OCC for validation, without saving them")
 	cmd.Flags().StringVar(&options.name, "name", "", "Proposed Agent name for settings preview")
 	cmd.Flags().StringVar(&options.model, "model", "", "Destination OpenAI model, including the openai/ prefix")
-	cmd.Flags().StringVar(&options.sourceID, "source-id", "", "Validate this existing model Credential Source with the draft")
+	cmd.Flags().StringVar(&options.sourceID, "source-id", "", "Check Source readiness and operate access, not model compatibility")
 	cmd.MarkFlagsRequiredTogether("preview-settings", "name", "model")
 }
 
@@ -77,12 +77,15 @@ func (app *application) previewGatewaySettings(cmd *cobra.Command, options gatew
 		return err
 	}
 	if app.output == "table" {
+		if options.sourceID != "" {
+			decisions = append(decisions, map[string]any{"path": "harnessAuth.sourceId", "disposition": "checked", "reason": "Source readiness and operate access only; model compatibility was not checked."})
+		}
 		return app.printItems(decisions, true, []column{
 			{title: "SETTING", key: "path"}, {title: "DISPOSITION", key: "disposition"}, {title: "REASON AND NEXT STEP", key: "reason"},
 		})
 	}
 	return app.printStructured(map[string]any{
-		"namespaceId": namespace, "settings": decisions, "draftValidated": true, "sourceChecked": options.sourceID != "", "imported": false,
+		"namespaceId": namespace, "settings": decisions, "draftValidated": true, "sourceAccessChecked": options.sourceID != "", "imported": false,
 	})
 }
 
@@ -100,19 +103,25 @@ func projectGatewaySettings(config map[string]any, model string) (map[string]any
 	report := func(path, disposition, reason string) {
 		decisions = append(decisions, map[string]any{"path": path, "disposition": disposition, "reason": reason})
 	}
-	primary := defaults["model"]
-	modelPath := "agents.defaults.model"
-	if override, ok := main["model"]; ok {
-		primary = override
-		modelPath = "agents.entries.main.model"
-		report("agents.defaults.model", "replaced", "Use the main Agent's primary model selection instead of its default.")
-	}
-	selected, _ := primary.(string)
-	if selection, ok := primary.(map[string]any); ok {
-		selected, _ = selection["primary"].(string)
-		if _, exists := selection["fallbacks"]; exists {
-			report(modelPath+".fallbacks", "omitted", "Review fallback models separately before deployment.")
+	// A main model with only fallbacks still inherits the default primary.
+	primary := func(raw any, field string) string {
+		if selection, ok := raw.(map[string]any); ok {
+			if _, exists := selection["fallbacks"]; exists {
+				report(field+".fallbacks", "omitted", "Review fallback models separately before deployment.")
+			}
+			raw = selection["primary"]
 		}
+		value, _ := raw.(string)
+		return strings.TrimSpace(value)
+	}
+	modelPath := "agents.defaults.model"
+	selected := primary(defaults["model"], modelPath)
+	if override := primary(main["model"], "agents.entries.main.model"); override != "" {
+		if selected != "" {
+			report(modelPath, "replaced", "The main Agent overrides the default primary model.")
+		}
+		selected = override
+		modelPath = "agents.entries.main.model"
 	}
 	if selected == model {
 		report(modelPath, "kept", "The primary model matches the operator selection.")
@@ -130,16 +139,24 @@ func projectGatewaySettings(config map[string]any, model string) (map[string]any
 		{"thinkingDefault", []string{"off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra", "persistent"}},
 		{"verboseDefault", []string{"off", "on", "full"}},
 	} {
+		field := "agents.defaults." + rule.key
 		raw, exists := defaults[rule.key]
+		if override, provided := main[rule.key]; provided {
+			if exists {
+				report(field, "replaced", "The main Agent overrides this default.")
+			}
+			raw, exists = override, true
+			field = "agents.entries.main." + rule.key
+		}
 		if !exists {
 			continue
 		}
 		value, ok := raw.(string)
 		if !ok || !slices.Contains(rule.allowed, value) {
-			return nil, nil, errors.New("unsupported agents.defaults." + rule.key + "; choose a supported preference before preview")
+			return nil, nil, errors.New("unsupported " + field + "; choose a supported preference before preview")
 		}
 		target[rule.key] = value
-		report("agents.defaults."+rule.key, "kept", "Supported native Agent preference.")
+		report(field, "kept", "Supported native Agent preference.")
 	}
 	gateway, _ := config["gateway"].(map[string]any)
 	for _, field := range []string{"auth", "bind", "mode", "port"} {

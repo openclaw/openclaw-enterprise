@@ -30,6 +30,14 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 	if err := stageGatewayArchive(ctx, archive, staged); err != nil {
 		return "", nil, err
 	}
+	// Check mode keeps the stock verifier's refusal for a damaged archive.
+	// Preview first bounds extraction because it will also read the payload.
+	if !readConfig {
+		version, err = verifyGatewayBackupIn(ctx, staged, dir)
+		if err != nil {
+			return "", nil, err
+		}
+	}
 	// OpenClaw stores the manifest separately from its payload. Do not rely on
 	// their order, or select an unrelated workspace file also named openclaw.json.
 	var manifest struct {
@@ -39,7 +47,7 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 			Source string `json:"configSourcePath"`
 		} `json:"paths"`
 		Options struct {
-			OnlyConfig bool `json:"onlyConfig"`
+			OnlyConfig *bool `json:"onlyConfig"`
 		} `json:"options"`
 	}
 	manifestName, data, err := readGatewayEntry(ctx, staged, func(name string) bool {
@@ -48,14 +56,14 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 	if err != nil {
 		return "", nil, err
 	}
-	// Bound the entire expanded tar stream before the verifier can spool any
-	// SQLite snapshots. Interpret the manifest only after verification succeeds.
-	version, err = verifyGatewayBackupIn(ctx, staged, dir)
-	if err != nil {
-		return "", nil, err
+	if readConfig {
+		version, err = verifyGatewayBackupIn(ctx, staged, dir)
+		if err != nil {
+			return "", nil, err
+		}
 	}
-	if json.Unmarshal(data, &manifest) != nil || manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
-		return "", nil, errors.New("use a full OpenClaw backup with a manifest")
+	if json.Unmarshal(data, &manifest) != nil || manifest.Options.OnlyConfig == nil || *manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
+		return "", nil, errors.New("create a full OpenClaw backup with openclaw backup create --verify, without --only-config")
 	}
 	if !readConfig {
 		return version, nil, nil
@@ -138,7 +146,7 @@ func readGatewayEntry(ctx context.Context, staged string, matches func(string) b
 	defer stop()
 	stream, err := gzip.NewReader(file)
 	if err != nil {
-		return "", nil, errors.New("select a gzip backup")
+		return "", nil, errors.New("select a complete gzip backup")
 	}
 	defer stream.Close()
 	const maxScanBytes = 4 << 30
@@ -158,7 +166,7 @@ func readGatewayEntry(ctx context.Context, staged string, matches func(string) b
 			break
 		}
 		if err != nil {
-			return "", nil, errors.New("cannot scan the verified archive")
+			return "", nil, errors.New("cannot scan the backup archive")
 		}
 		if !matches(header.Name) {
 			continue

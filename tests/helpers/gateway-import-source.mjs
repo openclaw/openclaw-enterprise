@@ -70,11 +70,19 @@ async function readEnrollmentReceipt(path) {
   }
 }
 
-export async function verifyGatewayImportSource({ occ, root, archive, namespaceId, url, keyPath }) {
+export async function verifyGatewayImportSource({
+  occ,
+  root,
+  archive,
+  namespaceId,
+  url,
+  keyPath,
+  verifierPath = process.env.PATH,
+}) {
   // This proof creates disposable IAM and Source records only on the k3d port-forward.
   assert.equal(new URL(url).hostname, "127.0.0.1");
   assert.equal(new URL(url).origin, url);
-  const env = { PATH: process.env.PATH, OCC_SERVICE_KEY_FILE: keyPath };
+  const env = { PATH: verifierPath, OCC_SERVICE_KEY_FILE: keyPath };
   const target = ["--namespace", namespaceId, "--url", url, "--output", "json"];
   const run = (...args) => execute(occ, [...target, ...args], { env });
   const json = async (...args) => JSON.parse((await run(...args)).stdout);
@@ -191,7 +199,7 @@ export async function verifyGatewayImportSource({ occ, root, archive, namespaceI
       "--source-id",
       id,
     );
-    assert.equal(draft.sourceChecked, true);
+    assert.equal(draft.sourceAccessChecked, true);
     assert.equal(draft.draftValidated, true);
     assert.equal(draft.imported, false);
     assert.equal(JSON.stringify(draft).includes("sk-proj-"), false);
