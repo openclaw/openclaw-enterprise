@@ -19,6 +19,7 @@ import {
 } from "../helpers/openshell-owner-session.mjs";
 import { firstAgentComposeImages } from "../helpers/local-first-agent-stack.mjs";
 import { localOpenShellGatewayOptions } from "../helpers/local-openshell-gateway.mjs";
+import { verifyGatewayImportSource } from "../helpers/gateway-import-source.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
 import { waitForKubectlForwardPort } from "../helpers/kubectl-forward-port.ts";
@@ -554,6 +555,14 @@ test(
         return true;
       });
       assert.deepEqual(await inventory(), resourcesBefore);
+      await verifyGatewayImportSource({
+        occ,
+        root,
+        archive,
+        namespaceId,
+        url: `http://127.0.0.1:${apiPort}`,
+        keyPath: state.keyPath,
+      });
     }
     const controllerArgs = ["-n", "agent-sandbox-system", "deployment/agent-sandbox-controller"];
     const controller = JSON.parse(

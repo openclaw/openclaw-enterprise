@@ -57,6 +57,46 @@ omits archived credentials, endpoints, plugins and other settings. The report
 lists decisions without copying values. Review unlisted settings locally.
 A valid draft does not prove deployment, version compatibility or state transfer.
 
+### Prepare one OpenAI Credential Source
+
+For Dedicated OpenClaw on Kubernetes with OpenShell, verify a fresh OpenAI project
+key through your OpenAI account, then enroll it in OCC. The backup verifier
+checks archive structure and database snapshots. It does not authenticate the
+provider or owner of a value in an archived config file. Do not paste an old
+sign-in or a value copied from the archive.
+
+Use a regular file, not a link. The same archive and scratch limits apply as
+for settings preview. Choose the OCC origin, Namespace and Source name. Use a key with
+Installation and Namespace read access and Credential Source create permission:
+
+```sh
+occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import \
+  --archive "$ARCHIVE" --enroll-openai "Gateway model" \
+  --enrollment-receipt ./gateway-model-receipt.jsonl
+```
+
+Choose a new receipt file in a private directory. Keep it for recovery. It contains
+metadata, not the key. The command will not overwrite it.
+
+Check the destination in the terminal prompt. Enter the new key to authorize
+transfer to TokenService, or press Enter to cancel. Use one line with fewer than
+4,096 characters and at most 8,192 UTF-8 bytes. OCC returns the Source ID,
+not the key. No Agent or binding is created. Use HTTPS except for a local
+development endpoint on a loopback IP.
+
+To check an existing Source instead, use its ID with Source read access:
+
+```sh
+occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import \
+  --archive "$ARCHIVE" --openai-source "$SOURCE_ID"
+```
+
+This checks readable metadata without changing the Source or testing the key
+against OpenAI. Use `--preview-settings` with `--source-id` to check Agent use. If enrollment
+is not confirmed, **do not repeat it**. List Sources in the same Namespace. Check
+the ID and provider of any matching Source; if none is visible, ask the
+TokenService operator to reconcile custody first.
+
 ## Install the CLI and start a local stack
 
 `install.sh` installs a SHA-256-verified `occ` release binary along with pinned

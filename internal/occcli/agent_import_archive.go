@@ -15,20 +15,20 @@ import (
 
 // The verifier reopens a pathname. Stage once so a replacement at the original
 // path cannot change the settings between verification and projection.
-func readVerifiedGatewayConfig(ctx context.Context, archive string) (config map[string]any, err error) {
-	dir, err := os.MkdirTemp("", "occ-settings-*")
+func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) (version string, config map[string]any, err error) {
+	dir, err := os.MkdirTemp("", "occ-import-*")
 	if err != nil {
-		return nil, errors.New("cannot create private backup staging")
+		return "", nil, errors.New("cannot create private backup staging")
 	}
 	defer func() {
 		if os.RemoveAll(dir) != nil {
-			config = nil
+			version, config = "", nil
 			err = errors.New("private backup cleanup failed; inspect the local temporary directory before retrying")
 		}
 	}()
 	staged := filepath.Join(dir, "backup.tar.gz")
 	if err := stageGatewayArchive(ctx, archive, staged); err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	// OpenClaw stores the manifest separately from its payload. Do not rely on
 	// their order, or select an unrelated workspace file also named openclaw.json.
@@ -46,32 +46,36 @@ func readVerifiedGatewayConfig(ctx context.Context, archive string) (config map[
 		return strings.Count(name, "/") == 1 && path.Base(name) == "manifest.json"
 	})
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	// Bound the entire expanded tar stream before the verifier can spool any
 	// SQLite snapshots. Interpret the manifest only after verification succeeds.
-	if _, err := verifyGatewayBackupIn(ctx, staged, dir); err != nil {
-		return nil, err
+	version, err = verifyGatewayBackupIn(ctx, staged, dir)
+	if err != nil {
+		return "", nil, err
 	}
 	if json.Unmarshal(data, &manifest) != nil || manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
-		return nil, errors.New("settings preview requires a full OpenClaw backup manifest")
+		return "", nil, errors.New("use a full OpenClaw backup with a manifest")
+	}
+	if !readConfig {
+		return version, nil, nil
 	}
 	source := manifest.Paths.Source
 	if source == "" {
 		source = manifest.Paths.Config
 	}
 	if !path.IsAbs(source) || path.Clean(source) != source || strings.Contains(source, "\\") {
-		return nil, errors.New("settings preview requires a backup with an absolute POSIX configuration path")
+		return "", nil, errors.New("settings preview requires a backup with an absolute POSIX configuration path")
 	}
 	target := manifest.Root + "/payload/posix" + source
 	_, data, err = readGatewayEntry(ctx, staged, func(name string) bool { return name == target })
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if json.Unmarshal(data, &config) != nil || config == nil || hasConfigInclude(config) {
-		return nil, errors.New("settings preview requires one JSON object without includes; consolidate the configuration before capture")
+		return "", nil, errors.New("settings preview requires one JSON object without includes; consolidate the configuration before capture")
 	}
-	return config, nil
+	return version, config, nil
 }
 
 func hasConfigInclude(value any) bool {
@@ -94,9 +98,9 @@ func hasConfigInclude(value any) bool {
 
 func stageGatewayArchive(ctx context.Context, archive, staged string) error {
 	const maxArchiveBytes = 1 << 30
-	info, err := os.Stat(archive)
+	info, err := os.Lstat(archive)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxArchiveBytes {
-		return errors.New("settings preview requires a regular backup file of at most 1 GiB")
+		return errors.New("select a regular backup file of at most 1 GiB, not a link")
 	}
 	in, err := os.Open(archive)
 	if err != nil {
@@ -134,7 +138,7 @@ func readGatewayEntry(ctx context.Context, staged string, matches func(string) b
 	defer stop()
 	stream, err := gzip.NewReader(file)
 	if err != nil {
-		return "", nil, errors.New("settings preview requires a gzip backup")
+		return "", nil, errors.New("select a gzip backup")
 	}
 	defer stream.Close()
 	const maxScanBytes = 4 << 30
@@ -148,7 +152,7 @@ func readGatewayEntry(ctx context.Context, staged string, matches func(string) b
 			return "", nil, ctx.Err()
 		}
 		if scan.N == 0 {
-			return "", nil, errors.New("settings preview exceeds the 4 GiB archive scan limit")
+			return "", nil, errors.New("backup exceeds the 4 GiB archive scan limit")
 		}
 		if err == io.EOF {
 			break

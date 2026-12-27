@@ -1,0 +1,200 @@
+package occcli
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/openclaw/openclaw-enterprise/internal/occclient"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+)
+
+func validImportSourceName(name string) bool {
+	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= 200 &&
+		strings.TrimSpace(name) == name && !strings.ContainsFunc(name, unicode.IsControl)
+}
+
+func checkImportOrigin(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Hostname() == "" || (u.Path != "" && u.Path != "/") || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("select the OCC origin, without credentials, path, query or fragment")
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()) {
+		return errors.New("credential enrollment needs HTTPS or an explicit loopback IP for local development")
+	}
+	return nil
+}
+
+func preflightImportEnrollment(client *occclient.Client, namespace, receipt string) error {
+	if _, err := os.Lstat(receipt); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("enrollment receipt already exists or cannot be checked; do not retry until the original attempt is reconciled")
+	}
+	// This read requires create authority on the exact Source collection.
+	// Discard its metadata: no Template chooses a destination or provider.
+	_, err := client.ListUsableConnectionTemplates(namespace)
+	return err
+}
+
+func (app *application) importOpenAISource(ctx context.Context, cmd *cobra.Command, client *occclient.Client, capabilities map[string]any, archive, namespace, name, id, receipt string) error {
+	presets, _ := capabilities["modelCredentialSourcePresets"].([]any)
+	if capabilities["dedicatedModelDelivery"] != "proxy" || !slices.Contains(presets, any("openai")) {
+		return errors.New("the Installation must advertise Dedicated Proxy model delivery and the OpenAI Source preset")
+	}
+	if name != "" {
+		sources, err := client.ListCredentialSources(namespace)
+		if err != nil {
+			return err
+		}
+		items, ok := sources.([]any)
+		if !ok {
+			return errors.New("OCC did not return a Source inventory")
+		}
+		for _, item := range items {
+			source, _ := item.(map[string]any)
+			if source["name"] == name {
+				return errors.New("a readable Source already has this name; check it with occ credential-source get and pass its ID with --openai-source, not --enroll-openai")
+			}
+		}
+	}
+	version, _, err := verifyImportSnapshot(ctx, archive, false)
+	if err != nil {
+		return err
+	}
+
+	if name == "" {
+		record, err := client.GetCredentialSource(namespace, id)
+		if err != nil {
+			return err
+		}
+		if observed, ok := readyImportOpenAISource(record, namespace); !ok || observed != id {
+			return errors.New("select a ready static Source with the built-in OpenAI preset in this Namespace")
+		}
+	} else {
+		id, err = app.enrollImportOpenAI(cmd, client, namespace, name, receipt)
+		if err != nil {
+			return err
+		}
+	}
+	fields := map[string]any{
+		"namespaceId": namespace, "credentialSourceId": id, "created": name != "",
+		"backupRuntimeVersion": version, "archiveVerified": true, "versionMatch": "unchecked", "imported": false,
+	}
+	if err := app.printItems(fields, false, []column{
+		{title: "NAMESPACE", key: "namespaceId"}, {title: "SOURCE ID", key: "credentialSourceId"},
+		{title: "CREATED", key: "created"}, {title: "IMPORTED", key: "imported"},
+	}); err != nil {
+		if name != "" {
+			return fmt.Errorf("OCC created Source %s but the report could not be written; do not repeat enrollment", id)
+		}
+		return err
+	}
+	return nil
+}
+
+func readyImportOpenAISource(value any, namespace string) (string, bool) {
+	source, _ := value.(map[string]any)
+	id, _ := source["id"].(string)
+	config, _ := source["config"].(map[string]any)
+	return id, occclient.IsTypedID(id, "cs_") && source["namespaceId"] == namespace &&
+		source["type"] == "static" && source["state"] == "ready" && source["connectionTemplateId"] == nil &&
+		len(config) == 1 && config["provider_preset"] == "openai"
+}
+
+func promptFreshOpenAIKey(cmd *cobra.Command, origin, namespace, name string) (string, error) {
+	input, ok := cmd.InOrStdin().(*os.File)
+	output, outputOK := cmd.ErrOrStderr().(*os.File)
+	if !ok || !outputOK || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(output.Fd())) {
+		return "", errors.New("enter a fresh key in an interactive terminal; files, pipes and environment variables are not accepted")
+	}
+	// Disable terminal echo before showing the prompt. Do not restore terminal
+	// settings until the complete key has been consumed.
+	state, err := term.MakeRaw(int(input.Fd()))
+	if err != nil {
+		return "", errors.New("cannot disable terminal echo")
+	}
+	device := struct {
+		io.Reader
+		io.Writer
+	}{input, output}
+	_, noticeErr := fmt.Fprintf(output, "Transfer one fresh OpenAI project key to TokenService at %s, Namespace %s, Source %q. No archive credential is sent.\r\n", origin, namespace, name)
+	var key string
+	if noticeErr == nil {
+		key, err = term.NewTerminal(device, "").ReadPassword("Enter the key to consent, or press Enter to cancel: ")
+	} else {
+		err = noticeErr
+	}
+	if term.Restore(int(input.Fd()), state) != nil {
+		return "", errors.New("cannot restore terminal settings; no credential sent")
+	}
+	if err != nil || key == "" {
+		return "", errors.New("enrollment canceled; no credential sent")
+	}
+	// x/term stops appending at 4096 runes. At the boundary we cannot tell
+	// complete input from a truncated key. Do not infer validity from a prefix.
+	if utf8.RuneCountInString(key) >= 4096 || len(key) > 8192 || !utf8.ValidString(key) ||
+		strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\x00\r\n") {
+		return "", errors.New("enter one complete project key under 4096 characters and at most 8192 bytes; no credential sent")
+	}
+	return key, nil
+}
+
+func (app *application) enrollImportOpenAI(cmd *cobra.Command, client *occclient.Client, namespace, name, receipt string) (string, error) {
+	key, err := promptFreshOpenAIKey(cmd, app.url, namespace, name)
+	if err != nil {
+		return "", err
+	}
+	body, err := json.Marshal(map[string]any{
+		"name": name, "type": "static", "config": map[string]string{"provider_preset": "openai"}, "secret": key,
+	})
+	if err != nil {
+		return "", errors.New("could not prepare Source registration")
+	}
+	defer clear(body)
+	if err := cmd.Context().Err(); err != nil {
+		return "", err
+	}
+	// Fence the one POST before dispatch. A lost reply or a crash must not
+	// turn another invocation with this receipt into a second custody attempt.
+	attempt, err := os.OpenFile(receipt, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", errors.New("cannot create a new enrollment receipt; no credential sent")
+	}
+	defer attempt.Close()
+	recordBytes, err := json.Marshal(map[string]string{
+		"event": "attempt", "origin": app.url, "namespaceId": namespace, "name": name, "provider": "openai",
+	})
+	if err != nil {
+		return "", errors.New("cannot prepare enrollment receipt; no credential sent")
+	}
+	// A synced file alone can lose its new directory entry on power loss.
+	if _, err := attempt.Write(append(recordBytes, '\n')); err != nil || attempt.Sync() != nil || syncBootstrapDirectory(filepath.Dir(receipt)) != nil {
+		return "", errors.New("cannot save the enrollment receipt; no credential sent")
+	}
+	record, err := client.CreateCredentialSource(namespace, body)
+	// The owner can take custody before OCC finishes recording the operation.
+	// Never relay the response body or interpret a conflict as a safe retry.
+	unknown := errors.New("Source enrollment was not confirmed. Do not repeat the POST. Inspect occ credential-source list in this Namespace; if the Source is absent, have the TokenService operator reconcile custody first")
+	if err != nil {
+		return "", unknown
+	}
+	id, ok := readyImportOpenAISource(record, namespace)
+	source, _ := record.(map[string]any)
+	if !ok || source["name"] != name {
+		return "", unknown
+	}
+	if _, err := fmt.Fprintf(attempt, "{\"event\":\"confirmed\",\"credentialSourceId\":\"%s\"}\n", id); err != nil || attempt.Sync() != nil {
+		return "", fmt.Errorf("OCC created Source %s but the receipt could not be completed; do not repeat enrollment", id)
+	}
+	return id, nil
+}

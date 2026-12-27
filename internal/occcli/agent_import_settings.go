@@ -30,7 +30,6 @@ func (options *gatewaySettingsPreview) flags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&options.model, "model", "", "Destination OpenAI model, including the openai/ prefix")
 	cmd.Flags().StringVar(&options.sourceID, "source-id", "", "Validate this existing model Credential Source with the draft")
 	cmd.MarkFlagsRequiredTogether("preview-settings", "name", "model")
-	cmd.MarkFlagsMutuallyExclusive("preview-settings", "check")
 }
 
 func (app *application) previewGatewaySettings(cmd *cobra.Command, options gatewaySettingsPreview, client *occclient.Client, namespace, archive string) error {
@@ -47,7 +46,7 @@ func (app *application) previewGatewaySettings(cmd *cobra.Command, options gatew
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
 	defer cancel()
-	config, err := readVerifiedGatewayConfig(ctx, archive)
+	_, config, err := verifyImportSnapshot(ctx, archive, true)
 	if err != nil {
 		return err
 	}

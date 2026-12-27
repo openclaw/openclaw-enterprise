@@ -183,7 +183,7 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Kubernetes: `OCC_TEST_GATEWAY_IMPORT_CHECK=1` checks backups and settings with `openclaw` on `PATH`, without restore.
+`OCC_TEST_GATEWAY_IMPORT_CHECK=1`: Kubernetes [backup, settings and Source checks](../guides/cli.md#check-a-gateway-backup) require `openclaw` and Python 3.
 
 Each command skips the other case. Both check setup, Workspace reconciliation,
 and cleanup. Kubernetes adds browser access and a real Agent reply using an OIDC

@@ -132,6 +132,8 @@ not a compilation error or skipped case.
 
 [Settings preview](../../docs/guides/cli.md#preview-agent-settings) submits an unsaved draft for validation. It supports a single JSON configuration, not includes. It does not persist a preview or authorize apply. The target must still verify the archive and runtime before provisioning.
 
+[Prepare a Source](../../docs/guides/cli.md#prepare-one-openai-credential-source) with a fresh project key or check a ready OpenAI Source. Enrollment does not recover archived sign-ins, save a Configuration or bind the Source. Only settings preview checks proposed Agent use.
+
 No migration proof yet. With each implementation change, update the affected
 [CLI](../../docs/reference/cli.md), [Compute](../../docs/reference/drivers/compute.md),
 [provisioning flow](../../docs/flows/agent-provisioning.md), operator guide,
@@ -143,6 +145,7 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 
 ## Changelog
 
+- 2026-12-27 05:12 UTC: Record separate OpenAI Source preparation against `49e7f44df091`.
 - 2026-12-27 05:01 UTC: Record unsaved settings validation against `d5b7e0dfaa1e`.
 - 2026-12-27 04:31 UTC: Specify protected scratch, Sandbox handoff and native First Agent proof after review of `2d705977258a`.
 - 2026-12-27 04:24 UTC: Recorded the local prerequisite check against `2d705977258a`.

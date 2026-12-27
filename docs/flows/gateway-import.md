@@ -1,17 +1,17 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/f5a1d0ec-6fe7-43ca-9a89-9bdc91f63863
+last_updated_session: authoring-run/69d666a6-983a-42d9-8184-4754ec0510f1
 ---
 
-# Gateway backup check flow
+# Gateway backup check and credential preparation flow
 
 ## Overview
 
 An operator checks a local Gateway archive against the selected Installation's
-provisioning prerequisites. The local check makes two OCC reads. Settings
-preview also submits an unsaved draft to OCC. Neither uploads the archive,
-imports an Agent or approves a restore.
+provisioning prerequisites. The CLI can also validate an unsaved Agent draft,
+enroll a fresh key or check a Source. It never uploads the backup, binds a
+Source or creates an Agent.
 
 ## Entry Points
 
@@ -23,12 +23,29 @@ imports an Agent or approves a restore.
 
 ```mermaid
 graph TD
-  A["Read selected Namespace"] --> B{"Ready?"}
+  Enroll{"Fresh enrollment?"} -->|Yes| Access["Refuse a used receipt and check Source create access"]
+  Enroll -->|No| A["Read selected Namespace"]
+  Access -->|Allowed| A
+  Access -->|Refused| C
+  A --> B{"Ready?"}
   B -->|No| C["Stop before reading the archive"]
   B -->|Yes| D["Read Installation capabilities"]
   D --> E{"Dedicated OpenClaw and provisioning?"}
   E -->|No| C
-  E -->|Yes| F["Run local backup verification"]
+  E -->|Yes| Prepare{"Credential preparation?"}
+  Prepare -->|No| F["Run local backup verification"]
+  Prepare -->|Yes| P["Check model delivery and OpenAI preset"]
+  P --> S["Verify private archive snapshot and remove it"]
+  S --> Fresh{"Fresh key?"}
+  Fresh -->|No| R["Read and check Source metadata"]
+  Fresh -->|Yes| T["Show destination and request a fresh key"]
+  T -->|Consent| Receipt["Save exclusive attempt receipt"]
+  Receipt -->|Saved| U["Register Source with TokenService"]
+  Receipt -->|Failed| H
+  T -->|Cancel| H
+  U -->|Confirmed| Y["Report Source ID without binding it"]
+  R -->|Ready OpenAI Source| Y
+  U -->|Unknown outcome| X["Stop and reconcile custody"]
   F --> G{"Supported report?"}
   G -->|No| H["Refuse without printing archive details"]
   G -->|Yes| I{"Preview settings?"}
@@ -42,6 +59,10 @@ graph TD
 ## Execution Trace
 
 ### 1. Check the destination
+
+Fresh enrollment first calls `internal/occcli/agent_import_source.go:preflightImportEnrollment`.
+It rejects a used receipt, then checks Source create permission by listing usable
+Connection Templates. It does not use any Template from the response.
 
 `internal/occclient/client.go:GetNamespace` reads the requested Namespace.
 The CLI checks its ID and status. `internal/occclient/client.go:GetInstallation`
@@ -65,7 +86,7 @@ unchecked. No provisioning request follows.
 
 ### 3. Validate an unsaved Agent
 
-`internal/occcli/agent_import_archive.go:readVerifiedGatewayConfig` stages a
+`internal/occcli/agent_import_archive.go:verifyImportSnapshot` stages a
 private copy. It checks the expanded stream limit, verifies the copy with
 scratch in the same directory and reads the declared configuration. It removes
 the directory before returning. A cleanup error stops validation.
@@ -79,6 +100,31 @@ Namespace's `agents/validate` route. In `packages/occ/src/agent-drafts.ts:valida
 OCC checks Agent create access, the name, Configuration and topology. With a
 Source ID, OCC also checks operate access and Source readiness. Only an empty
 HTTP 204 response permits the CLI to print the report. No deployment follows.
+
+### 4. Prepare credentials without restoring old settings
+
+`internal/occcli/agent_import_source.go:importOpenAISource` requires an explicit
+OCC origin and Namespace, Dedicated Proxy model delivery and the OpenAI preset.
+Enrollment refuses an existing readable Source name. The Source API checks
+create permission again on the write.
+
+The CLI uses the same private snapshot as settings preview but reads only the
+manifest, not configuration or archived sign-ins. Cleanup must finish before
+the CLI prompts for a key or returns a Source ID.
+
+`internal/occcli/agent_import_source.go:enrollImportOpenAI` takes input from a
+terminal with echo disabled. It sends one fresh key through
+`internal/occclient/client.go:CreateCredentialSource`, with the built-in OpenAI
+preset and no Connection Template. The client does not follow redirects.
+Before the POST, it creates the private attempt receipt without replacing a file.
+It syncs both the receipt and its parent directory. A later invocation cannot
+overwrite the receipt. A confirmed response must identify a ready static OpenAI Source with the
+requested name in the selected Namespace. A failed or unexpected response
+does not establish whether custody began. The CLI does not retry.
+
+For an existing ID, `internal/occclient/client.go:GetCredentialSource` reads
+metadata without requesting key material. Neither path authorizes binding,
+checks provider-side validity or compares runtime image versions.
 
 ## Debugging and Verification
 
@@ -100,5 +146,7 @@ HTTP 204 response permits the CLI to print the report. No deployment follows.
 
 ## Changelog
 
+- 2026-12-27 05:11: Integrate Source preparation with the shared archive check (authoring-run/69d666a6-983a-42d9-8184-4754ec0510f1 - 49e7f44df091f1e77f3f26cf1de8b7599c0e76f0)
+- 2026-12-27 05:09: Trace fresh OpenAI Source enrollment and metadata checks (authoring-run/81714a9d-04f4-49a8-8ad6-466769e9957f - d5b7e0dfaa1ed380d25ced475fb48e9de6e8ad84)
 - 2026-12-27 04:59: Trace settings projection and draft validation (authoring-run/f5a1d0ec-6fe7-43ca-9a89-9bdc91f63863 - d5b7e0dfaa1ed380d25ced475fb48e9de6e8ad84)
 - 2026-12-27 04:19: Trace the local backup check and target reads (authoring-run/05ee6c42-c6be-4c19-975c-8b8b0ce542d8 - 2d705977258a58e11b8347e8bdc7e875e94e936a)
