@@ -1532,16 +1532,46 @@ export class PostgresWorkQueue {
     }
   }
 
-  /** Commit dispatch intent before Compute may create the Job. Recovery then owns cleanup. */
-  async startGatewayVersion(claim: WorkClaim): Promise<void> {
+  /** Bind immutable Driver evidence and dispatch intent together under the live claim. */
+  async startGatewayVersion(claim: WorkClaim, placementReceipt: string): Promise<void> {
+    validateClaim(claim);
+    if (
+      typeof placementReceipt !== "string" ||
+      !/^[A-Za-z0-9._:-]{1,128}$/u.test(placementReceipt)
+    ) {
+      throw new ScopeViolationError("Gateway inspection requires a bounded placement receipt.");
+    }
+    const result = await this.client.query(
+      `WITH started AS (
+         UPDATE occ.controller_work SET gateway_version_started=true
+         WHERE idempotency_key=$1 AND claim_token=$2::uuid AND state='claimed'
+           AND lease_expires_at>clock_timestamp() AND work_kind='gateway_version'
+           AND NOT gateway_version_started AND NOT gateway_creation_resolved
+         RETURNING idempotency_key
+       ) INSERT INTO occ.gateway_version_placements(work_id, receipt)
+         SELECT idempotency_key, $3::text FROM started RETURNING work_id`,
+      [claim.idempotencyKey, claim.claimToken, placementReceipt],
+    );
+    if (result.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
+  }
+
+  /** Ordinary work never reads this table. An absent legacy receipt is not proof of placement. */
+  async gatewayVersionPlacement(claim: WorkClaim): Promise<string | undefined> {
     validateClaim(claim);
     const result = await this.client.query(
-      "UPDATE occ.controller_work SET gateway_version_started = true WHERE idempotency_key = $1 AND claim_token = $2::uuid AND state = 'claimed' AND lease_expires_at > clock_timestamp() AND work_kind = 'gateway_version' AND NOT gateway_version_started AND NOT gateway_creation_resolved RETURNING idempotency_key",
+      `SELECT p.receipt FROM occ.controller_work AS w
+       LEFT JOIN occ.gateway_version_placements AS p ON p.work_id=w.idempotency_key
+       WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed'
+         AND w.lease_expires_at>clock_timestamp() AND w.work_kind='gateway_version'`,
       [claim.idempotencyKey, claim.claimToken],
     );
     if (result.rows.length !== 1) {
       throw new WorkClaimLostError();
     }
+    const receipt = (result.rows[0] as { receipt: string | null }).receipt;
+    return receipt ?? undefined;
   }
 
   async complete(

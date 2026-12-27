@@ -339,6 +339,8 @@ export interface ComputeDriver extends Driver {
     readonly namespaceId: string;
     readonly checkId: string;
     readonly signal: AbortSignal;
+    /** Opaque physical placement recorded before submission, never inferred during cleanup. */
+    readonly placementReceipt?: string;
     readonly creationReceipt?: string;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
   }): Promise<void>;
@@ -349,7 +351,7 @@ export interface ComputeDriver extends Driver {
     readonly imageDigest: string;
     readonly signal: AbortSignal;
     /** Reauthorize and persist intent only after read-only preflight, immediately before CREATE. */
-    readonly beginCreation: () => Promise<void>;
+    readonly beginCreation: (placementReceipt: string) => Promise<void>;
     /** Persist before releasing execution. Null proves no creation request was sent. */
     readonly recordCreation: (receipt: string | null) => Promise<void>;
   }): Promise<string>;

@@ -12458,9 +12458,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly namespaceId: string;
     readonly checkId: string;
     readonly signal: AbortSignal;
+    readonly placementReceipt?: string;
     readonly creationReceipt?: string;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
-    readonly beginCreation?: () => Promise<void>;
+    readonly beginCreation?: (placementReceipt: string) => Promise<void>;
   }) {
     const { name, external } = await this.resolveNamespace(input.namespaceId);
     if (external || this.options.executionCluster !== undefined) {
@@ -12474,17 +12475,56 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     this.verifyNamespaceOwnership(namespace, { namespaceId: input.namespaceId }, false);
     const clients = await this.clients(name.plane);
+    const placement = async () => {
+      const cluster = await this.request(() => clients.core.readNamespace({ name: "kube-system" }));
+      const observed = await this.getNamespace(name);
+      if (!observed || observed.metadata.uid !== namespace.metadata.uid) {
+        throw new OwnershipFailure("Gateway inspection placement changed.");
+      }
+      this.verifyNamespaceOwnership(observed, { namespaceId: input.namespaceId }, false);
+      return createHash("sha256")
+        .update(
+          JSON.stringify([
+            "gateway-version-v1",
+            required(cluster.metadata?.uid, "Cluster UID"),
+            name.name,
+            required(observed.metadata.uid, "Namespace UID"),
+          ]),
+        )
+        .digest("hex");
+    };
+    const requirePlacement = async (receipt: string | undefined) => {
+      if (!receipt || (await placement()) !== receipt) {
+        throw new OwnershipFailure("Cannot verify the original Gateway inspection placement.");
+      }
+    };
+    let dispatchPlacement: string | undefined;
     return {
       ...input,
       ...clients,
+      requirePlacement,
+      recordCreation: async (uid: string | null) => {
+        // Recheck after observing the Job: a namesake Namespace could have replaced
+        // the one checked at cleanup entry. DELETE is fenced by this observed Job UID.
+        if (uid !== null) {
+          await requirePlacement(dispatchPlacement ?? input.placementReceipt);
+        }
+        await input.recordCreation(uid);
+      },
       ...(this.options.images.gatewayManifestBase64 === undefined
         ? {}
         : { gatewayManifestBase64: this.options.images.gatewayManifestBase64 }),
-      beginCreation:
-        input.beginCreation ??
-        (() => Promise.reject(new ConfigurationFailure("Cleanup cannot create inspection Jobs."))),
+      beginCreation: async () => {
+        if (!input.beginCreation) {
+          throw new ConfigurationFailure("Cleanup cannot create inspection Jobs.");
+        }
+        const receipt = await placement();
+        await input.beginCreation(receipt);
+        dispatchPlacement = receipt;
+      },
       namespace: name.name,
       releaseGate: async (pod: import("@kubernetes/client-node").V1Pod) => {
+        await requirePlacement(dispatchPlacement);
         await this.request(
           () =>
             clients.core.patchNamespacedPod(
@@ -12516,16 +12556,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly namespaceId: string;
     readonly checkId: string;
     readonly signal: AbortSignal;
+    readonly placementReceipt?: string;
     readonly creationReceipt?: string;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
   }): Promise<void> {
     await withComputeAbortSignal(input.signal, async () => {
       const context = await this.gatewayVersionContext(input);
-      if (context) {
-        await cleanupGatewayVersion(context);
-      } else if (input.creationReceipt === undefined) {
-        throw new DependencyUnavailableError("The Gateway version creation outcome is unknown.");
+      if (!context) {
+        throw new OwnershipFailure("Cannot verify the original Gateway inspection placement.");
       }
+      await context.requirePlacement(input.placementReceipt);
+      await cleanupGatewayVersion(context);
+      // Namespace disappearance or replacement during deletion must not establish absence.
+      await context.requirePlacement(input.placementReceipt);
     });
   }
 
@@ -12535,7 +12578,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly imageDigest: string;
     readonly signal: AbortSignal;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
-    readonly beginCreation: () => Promise<void>;
+    readonly beginCreation: (placementReceipt: string) => Promise<void>;
   }): Promise<string> {
     return withComputeAbortSignal(input.signal, async () => {
       let handedOff = false;

@@ -2004,6 +2004,23 @@ export const controllerWork = occSchema.table(
   ],
 );
 
+export const gatewayVersionPlacements = occSchema.table(
+  "gateway_version_placements",
+  {
+    workId: text("work_id")
+      .primaryKey()
+      .references(() => controllerWork.idempotencyKey, { onDelete: "cascade" }),
+    receipt: text("receipt").notNull(),
+  },
+  (table) => [
+    check("gateway_version_placements_work_valid", sql`${table.workId} ~ '^ivc_[0-9a-f]{64}$'`),
+    check(
+      "gateway_version_placements_receipt_valid",
+      sql`${table.receipt} ~ '^[A-Za-z0-9._:-]{1,128}$'`,
+    ),
+  ],
+);
+
 export const deletedAgents = occSchema.table(
   "deleted_agents",
   {
