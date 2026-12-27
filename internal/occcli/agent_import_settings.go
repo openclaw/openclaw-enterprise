@@ -190,6 +190,12 @@ func projectGatewaySettings(config map[string]any, model string) (map[string]any
 	if _, ok := defaults["workspace"]; ok {
 		report("agents.defaults.workspace", "replaced", "The Sandbox owns the workspace. Review files separately.")
 	}
+	if _, ok := main["workspace"]; ok {
+		report("agents.entries.main.workspace", "replaced", "The Sandbox owns the workspace. Review files separately.")
+	}
+	if _, ok := main["agentDir"]; ok {
+		report("agents.entries.main.agentDir", "replaced", "The destination Gateway manages Agent state. Do not reuse the source directory.")
+	}
 	for _, section := range []string{"auth", "channels", "env", "hooks", "models", "plugins", "secrets", "tools"} {
 		if _, ok := config[section]; ok {
 			report(section, "omitted", "Configure this section separately in OCE. Use Credential Sources for credentials.")

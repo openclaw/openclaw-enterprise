@@ -716,12 +716,17 @@ test(
     const config = join(await mkdtemp(join(root, "authored-")), "openclaw.json");
     const defaultModel = "openai/gpt-5.1";
     const mainModel = { fallbacks: ["openai/gpt-5.2"] };
+    // A main workspace overrides the default. Neither private path nor the
+    // state directory can enter the report or the draft observed above.
+    const defaultWorkspace = await mkdtemp(join(home, privateMarker + "-default-"));
+    const workspace = await mkdtemp(join(home, privateMarker + "-main-"));
+    const agentDir = await mkdtemp(join(home, privateMarker + "-state-"));
     await writeFile(
       config,
       JSON.stringify({
         agents: {
-          defaults: { verboseDefault: "full", model: defaultModel },
-          entries: { main: { verboseDefault: "off", model: mainModel } },
+          defaults: { verboseDefault: "full", model: defaultModel, workspace: defaultWorkspace },
+          entries: { main: { verboseDefault: "off", model: mainModel, workspace, agentDir } },
         },
         gateway: { mode: "local", bind: "loopback" },
         env: { vars: { IMPORT_MARKER: privateMarker } },
@@ -741,11 +746,15 @@ test(
     assert.equal(await setting("agents.defaults.model"), defaultModel);
     assert.equal(await setting("agents.entries.main.verboseDefault"), "off");
     assert.deepEqual(await setting("agents.entries.main.model"), mainModel);
+    assert.ok((await setting("agents.defaults.workspace")) === defaultWorkspace);
+    assert.ok((await setting("agents.entries.main.workspace")) === workspace);
+    assert.ok((await setting("agents.entries.main.agentDir")) === agentDir);
     const overridden = join(root, "main-preferences.tar.gz");
     await authored("backup", "create", "--verify", "--output", overridden);
     const changed = await observeGatewayDraft(apiPort, namespaceId, privateMarker, "off", (url) =>
       preview(url, overridden),
     );
+    assert.ok(!changed.stdout.includes(privateMarker) && changed.stderr === "");
     const effective = new Map(
       JSON.parse(changed.stdout).settings.map(({ path, disposition }) => [path, disposition]),
     );
@@ -753,6 +762,9 @@ test(
     assert.equal(effective.get("agents.entries.main.model.fallbacks"), "omitted");
     assert.equal(effective.get("agents.defaults.verboseDefault"), "replaced");
     assert.equal(effective.get("agents.entries.main.verboseDefault"), "kept");
+    assert.equal(effective.get("agents.defaults.workspace"), "replaced");
+    assert.equal(effective.get("agents.entries.main.workspace"), "replaced");
+    assert.equal(effective.get("agents.entries.main.agentDir"), "replaced");
     // A verified config-only archive has an empty SQLite inventory. It cannot
     // supply the Gateway state needed for migration.
     const settings = join(root, "private-config-only.tar.gz");

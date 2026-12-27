@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/f8195301-d519-490f-acfc-b6b9d56cc97d
+last_updated_session: authoring-run/0be7c84b-5596-412a-b014-0441144a4def
 ---
 
 # Gateway backup check flow
@@ -86,6 +86,8 @@ In preview mode, the same check reads the configuration declared in the verified
 the effective verbosity and thinking preferences into a new document. It accepts
 one entry that normalizes to `main`, including `Main`. Each setting overrides only its own default. A fallback list alone does not replace the default primary. The draft uses the operator's model and
 the native OpenClaw Harness. No archived endpoint or credential is a draft input.
+The report marks each configured workspace and the main Agent directory as
+replaced. Neither the report nor the draft contains the source paths.
 
 `internal/occclient/client.go:ValidateAgentCreate` posts the draft to the
 Namespace's `agents/validate` route. In `packages/occ/src/agent-drafts.ts:validateAgentCreate`,
@@ -114,6 +116,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 08:33: Identify replaced main Agent paths without their values (authoring-run/0be7c84b-5596-412a-b014-0441144a4def - 0708a311d1ea7ac0593c0e62038c72867faea7e7)
 
 - 2026-12-27 07:43: Use Namespace capabilities and normalize the main Agent ID in preview (authoring-run/f8195301-d519-490f-acfc-b6b9d56cc97d - 87e6371531ea25aab7d682c199a265720969e046)
 

@@ -55,6 +55,8 @@ uncompressed database snapshots. Check it after an interruption.
 
 Preview needs Namespace read and Agent create access, not Installation read.
 It accepts a single Agent ID that normalizes to `main`, such as `Main`.
+The report identifies replaced default and main workspaces and the main Agent
+directory by setting name. It does not print or send the source paths.
 Add `--source-id "$SOURCE_ID"` to check Source
 readiness and your permission to operate it in this Namespace. The JSON field
 `sourceAccessChecked` records this check, not compatibility with the model.
