@@ -31,7 +31,10 @@ import {
 } from "../helpers/openshell-owner-session.mjs";
 import { firstAgentComposeImages } from "../helpers/local-first-agent-stack.mjs";
 import { localOpenShellGatewayOptions } from "../helpers/local-openshell-gateway.mjs";
-import { verifyGatewayTargetVersion } from "../helpers/gateway-import-version.ts";
+import {
+  verifyGatewayTargetVersion,
+  verifyGatewayVersionRefusals,
+} from "../helpers/gateway-import-version.ts";
 import { verifyGatewayImportSource } from "../helpers/gateway-import-source.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
@@ -843,7 +846,7 @@ test(
       await readFile(join(verifierPath.split(":")[0], "package/package.json"), "utf8"),
     );
     assert.equal(targetPackage.name, "openclaw");
-    await verifyGatewayTargetVersion({
+    const versionOptions = {
       occ,
       root,
       archive,
@@ -875,6 +878,14 @@ test(
         );
         assert.deepEqual(jobs.items, []);
       },
+    };
+    await verifyGatewayTargetVersion(versionOptions);
+    await verifyGatewayVersionRefusals({
+      ...versionOptions,
+      kubectl: versionProfile.kubectl,
+      environment: versionProfile.environment,
+      tenantNamespace: versionProfile.namespace,
+      platformNamespace: versionProfile.state.platformNamespace,
     });
     await verifyGatewayWorkspace({ root, verifierPath, inventory });
     const preview = (url, file, ...extra) =>

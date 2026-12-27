@@ -27859,6 +27859,16 @@
                         },
                         "checkId": { "pattern": "^ivc_[0-9a-f]{64}$", "type": "string" },
                         "expiresAt": { "format": "date-time", "type": "string" },
+                        "failure": {
+                          "anyOf": [
+                            { "const": "isolation", "type": "string" },
+                            { "const": "image", "type": "string" },
+                            { "const": "package", "type": "string" },
+                            { "const": "authorization", "type": "string" },
+                            { "const": "interrupted", "type": "string" },
+                            { "const": "measurement", "type": "string" }
+                          ]
+                        },
                         "status": {
                           "anyOf": [
                             { "const": "pending", "type": "string" },
@@ -28055,6 +28065,16 @@
                         },
                         "checkId": { "pattern": "^ivc_[0-9a-f]{64}$", "type": "string" },
                         "expiresAt": { "format": "date-time", "type": "string" },
+                        "failure": {
+                          "anyOf": [
+                            { "const": "isolation", "type": "string" },
+                            { "const": "image", "type": "string" },
+                            { "const": "package", "type": "string" },
+                            { "const": "authorization", "type": "string" },
+                            { "const": "interrupted", "type": "string" },
+                            { "const": "measurement", "type": "string" }
+                          ]
+                        },
                         "status": {
                           "anyOf": [
                             { "const": "pending", "type": "string" },

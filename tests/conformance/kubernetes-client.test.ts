@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { copyFile, readFile } from "node:fs/promises";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { lookup } from "node:dns/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -217,6 +219,41 @@ function inspectionManifest() {
   const digest = "sha256:" + createHash("sha256").update(manifest).digest("hex");
   return { manifest, digest };
 }
+
+test("Gateway version inspection reads manifests from uppercase and IPv6 registries", async (t) => {
+  const directory = await temporaryDirectory(t, "occ-registry-");
+  const tls = await selfSignedCertificate(
+    directory,
+    "registry",
+    "DNS:localhost,IP:127.0.0.1,IP:::1",
+  );
+  const original = getCACertificates();
+  t.after(() => setDefaultCACertificates(original));
+  setDefaultCACertificates([...original, tls.cert]);
+  const { manifest, digest } = inspectionManifest();
+  const requests: string[] = [];
+  const localhost = (await lookup("localhost")).address;
+  assert.ok(localhost === "127.0.0.1" || localhost === "::1");
+  for (const [host, bind] of [
+    ["LOCALHOST", localhost],
+    ["[::1]", "::1"],
+  ] as const) {
+    await t.test(host, async (subtest) => {
+      const registry = createHttpsServer({ key: tls.key, cert: tls.cert }, (request, response) => {
+        assert.equal(request.headers.authorization, undefined);
+        requests.push(request.url ?? "");
+        response.end(manifest);
+      });
+      const port = await listen(subtest, registry, bind);
+      const reference = host + ":" + port + "/team/gateway:Test@" + digest;
+      assert.equal(
+        await gatewayPlatformManifest(reference, digest, AbortSignal.timeout(5000)),
+        "sha256:" + createHash("sha256").update("{}").digest("hex"),
+      );
+      assert.deepEqual(requests.splice(0), ["/v2/team/gateway/manifests/" + digest]);
+    });
+  }
+});
 
 test("Gateway version inspection verifies offline manifest bytes without registry fallback", async (t) => {
   const directory = await temporaryDirectory(t, "occ-manifest-");

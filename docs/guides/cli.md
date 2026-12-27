@@ -44,10 +44,9 @@ occ agent import --check-target-version --archive "$ARCHIVE" \
   --url "$OCC_URL" --namespace "$NAMESPACE_ID" --timeout-seconds 240 --output json
 ```
 
-No archive leaves the CLI. Save the printed request ID; recover a lost reply
-with `--version-request-id` and the same destination and archive within 15 minutes.
-A mismatch names both versions and a remedy. A match authorizes no import.
-See [limits and cleanup](../flows/gateway-import.md#6-measure-the-target-without-uploading).
+No upload. Recover within 15 minutes using `--version-request-id`, the printed
+ID, destination and archive. If busy, wait and retry. Follow the reported remedy.
+A match does not authorize import. See [limits and cleanup](../flows/gateway-import.md#6-measure-the-target-without-uploading).
 
 ### Review workspace files locally
 

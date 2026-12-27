@@ -43,9 +43,9 @@ const COMMAND = [
   "node",
   "--input-type=module",
   "-e",
-  'try{const{readFileSync,writeFileSync}=await import("node:fs");const p=JSON.parse(readFileSync("/app/node_modules/openclaw/package.json","utf8"));if(p.name!=="openclaw"||typeof p.version!=="string"||p.version.length>64||!' +
+  'try{const{readFileSync,writeFileSync}=await import("node:fs");let p;try{p=JSON.parse(readFileSync("/app/node_modules/openclaw/package.json","utf8"));}catch{process.exit(2);}if(p===null||typeof p!=="object"||p.name!=="openclaw"||typeof p.version!=="string"||p.version.length>64||!' +
     VERSION +
-    '.test(p.version))process.exitCode=2;else writeFileSync("/dev/termination-log",p.version);}catch{process.exitCode=2;}',
+    '.test(p.version))process.exit(2);try{writeFileSync("/dev/termination-log",p.version);}catch{process.exitCode=3;}}catch{process.exitCode=4;}',
 ];
 function rejectedCreate(error: unknown): boolean {
   const status = numericErrorStatus(error);
@@ -298,7 +298,10 @@ export async function measureGatewayVersion(
       imageDigest,
       ctx.signal,
       ctx.gatewayManifestBase64,
-    );
+    ).catch(() => {
+      ctx.signal.throwIfAborted();
+      throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_MANIFEST");
+    });
     await requireIsolation(ctx, labels);
     let job = await find(ctx);
     if (!job) {
@@ -407,9 +410,18 @@ export async function measureGatewayVersion(
           if (
             status?.length !== 1 ||
             status[0]?.name !== "measure" ||
-            status[0]?.restartCount !== 0 ||
-            terminated.exitCode !== 0
+            status[0]?.restartCount !== 0
           ) {
+            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_EXIT");
+          }
+          const observed = observedManifestDigest(imageID);
+          if (observed !== imageDigest && observed !== configDigest) {
+            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_IMAGE_IDENTITY");
+          }
+          if (terminated.exitCode === 2) {
+            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_PACKAGE");
+          }
+          if (terminated.exitCode !== 0) {
             throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_EXIT");
           }
           // Kubelet can publish termination while the Pod is still Running.
@@ -417,10 +429,6 @@ export async function measureGatewayVersion(
           const phase = pod.status?.phase;
           if (phase !== "Succeeded" && phase !== "Running" && phase !== "Pending") {
             throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_PHASE");
-          }
-          const observed = observedManifestDigest(imageID);
-          if (observed !== imageDigest && observed !== configDigest) {
-            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_IMAGE_IDENTITY");
           }
           if (typeof version !== "string" || version.length > 64 || !VERSION.test(version)) {
             throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_TERMINATION_MESSAGE");

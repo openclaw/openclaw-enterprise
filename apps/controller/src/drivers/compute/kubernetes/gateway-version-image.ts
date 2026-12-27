@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { pinnedImageRepository } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { ConfigurationFailure } from "./failures.ts";
 
@@ -47,18 +48,12 @@ async function registryManifest(
   digest: string,
   signal: AbortSignal,
 ): Promise<Buffer> {
-  const match =
-    /^([a-z0-9.-]+(?::[0-9]+)?)\/([a-z0-9_./-]+)(?::[A-Za-z0-9_.-]+)?@(sha256:[a-f0-9]{64})$/u.exec(
-      image,
-    );
-  if (!match || match[3] !== digest || !DIGEST.test(digest)) {
+  const reference = pinnedImageRepository(image);
+  if (!reference) {
     throw unavailable();
   }
-  const registry = new URL("https://" + match[1]);
-  const repository = match[2]!;
-  if (repository.split("/").some((part) => part === "" || part === "." || part === "..")) {
-    throw unavailable();
-  }
+  const registry = new URL("https://" + reference.domain);
+  const repository = reference.repository;
   const url = new URL("/v2/" + repository + "/manifests/" + digest, registry);
   const bound = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
   const headers: Record<string, string> = { accept: [...MANIFEST_TYPES].join(", ") };

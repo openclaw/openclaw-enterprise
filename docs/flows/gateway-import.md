@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/3d70ad52-a827-4bc0-89ce-08637a74c2df
+last_updated_session: authoring-run/f202d197-68bc-455e-938c-bb2d5b3389ed
 ---
 
 # Gateway backup check and credential preparation flow
@@ -212,43 +212,36 @@ Cleanup precedes output. Review does not select or restore any file.
 
 ### 6. Measure the target without uploading
 
-`internal/occcli/agent_import_version.go:checkGatewayTargetVersion` verifies
-the full local archive before any POST. It prints a reusable request ID and
-sends only that ID and the version to the Namespace version-check route.
+`internal/occcli/agent_import_version.go:checkGatewayTargetVersion` verifies the
+archive locally. POST sends only the version and reusable request ID.
 `packages/occ/src/agent-provisioning-requests.ts:checkGatewayImportVersion`
-requires both create grants, Namespace readiness and Compute support. Under
-the Namespace lock it rejects changed inputs and reuses an exact request.
-The migrator verifies the predecessor catalog before [0166](../../migrations/0166_gateway_version_checks.sql).
-Only version checks use the new queue fields. Existing work can still run before
-migration. PostgreSQL admits one active check per Namespace and freezes both
-version and image digest. GET rechecks actor, grants and 15-minute expiry.
+requires both create grants, Namespace readiness and Compute support. Under the
+Namespace lock, exact replay reuses work; changed input conflicts. A second
+request gets a wait-and-retry conflict without the active request's identity.
+[0166](../../migrations/0166_gateway_version_checks.sql) adds the version fields
+and limits active checks. Ordinary writes do not require those fields. GET
+rechecks actor, grants and 15-minute expiry. The CLI maps fixed failure categories
+to remedies without echoing Driver errors.
 
-`apps/controller/src/worker.ts:processGatewayVersion` cleans up an earlier
-attempt, reauthorizes and invokes Compute under a renewable claim.
+`apps/controller/src/worker.ts:processGatewayVersion` renews the claim and
+reauthorizes dispatch and settlement. Only managed single-cluster Kubernetes
+Compute implements measurement and cleanup.
 `apps/controller/src/drivers/compute/kubernetes/gateway-version.ts:measureGatewayVersion`
-requires deny-all policy for the Pod, a fixed command and an immutable image.
-Compute checks admitted labels, container settings and policy before releasing
-the scheduling gate with UID and resource-version preconditions. Exit zero can
-precede Pod success. Compute waits for the same Pod to succeed and its Job to
-complete within 150 seconds. It verifies the image against an OCI or Docker
-platform manifest, never an index.
+checks the admitted Pod, labels and deny-all policy before releasing its gate
+with UID and resource-version preconditions. The read-only Job has no service
+account token, credentials or retries. It has a 120-second active deadline.
+Its fixed command returns only a validated package version (64 characters maximum).
+Exit zero can precede Pod success. Compute waits up to 150 seconds for that Pod
+to succeed and its Job to complete.
 
-For local k3d, `internal/occdev/kubernetes.go:importRuntime` reads the exact
-manifest from containerd after image import. It checks the digest and includes
-up to 64 KiB in the [Installation](../reference/drivers/kubernetes-compute/configuration.md#images-and-resources).
-Compute checks the bytes again. Invalid supplied evidence stops the check.
-Only if the field is absent can Compute fetch up to 4 MiB of anonymous HTTPS
-registry metadata within 15 seconds. A same-origin token challenge is allowed; pull secrets,
-redirects and cross-origin authentication are not. The Pod must report that
-manifest digest or its verified config digest. Missing evidence refuses dispatch.
-The Job has a 120-second active deadline, no retries, no service-account token
-or credential mounts and a read-only root. The fixed package read returns at
-most 64 characters, not helper logs. Only managed single-cluster placement is
-supported. One check can be active per Namespace. Other Compute Drivers refuse
-without the measurement and cleanup methods.
-The helper catches errors and validates release syntax before writing its
-termination message. It emits no exception diagnostics. Settlement authorizes
-against the Namespace and work record on its existing database transaction.
+`internal/occdev/kubernetes.go:importRuntime` supplies up to 64 KiB of verified
+containerd manifest bytes in the [Installation](../reference/drivers/kubernetes-compute/configuration.md#images-and-resources).
+Only absent evidence permits a registry lookup. Compute uses the admitted image
+syntax, including uppercase hosts and IPv6. Anonymous HTTPS metadata is limited
+to 4 MiB and 15 seconds. A same-origin token challenge is allowed, not redirects,
+pull secrets or cross-origin authentication. Compute checks the OCI or Docker
+platform manifest against the configured digest. Reject indexes and missing
+evidence. The Pod must report the manifest or its verified config digest.
 After read-only preflight, the worker reauthorizes and records intent immediately
 before CREATE. HTTP 401 establishes non-creation. For HTTP 403 or 422, Compute
 requires a Kubernetes failure Status with the same code and the corresponding
@@ -292,6 +285,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 14:03: Report version failures and occupied checks without disclosing other requests (authoring-run/f202d197-68bc-455e-938c-bb2d5b3389ed - 169d6af58a90b80eb23f62b03dbdacac6699d905)
 
 - 2026-12-27 13:54: Isolate version work from ordinary queue writes (authoring-run/3d70ad52-a827-4bc0-89ce-08637a74c2df - 002ce9c5c047b2162553dc1421469d49095c2b54)
 

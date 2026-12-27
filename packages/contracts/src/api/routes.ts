@@ -419,6 +419,16 @@ const gatewayVersionResponse = Type.Object(
         ]),
         expiresAt: Type.String({ format: "date-time" }),
         backupVersion: gatewayPackageVersion,
+        failure: Type.Optional(
+          Type.Union([
+            Type.Literal("isolation"),
+            Type.Literal("image"),
+            Type.Literal("package"),
+            Type.Literal("authorization"),
+            Type.Literal("interrupted"),
+            Type.Literal("measurement"),
+          ]),
+        ),
         targetVersion: Type.Optional(gatewayPackageVersion),
         versionMatch: Type.Optional(Type.Boolean()),
       },

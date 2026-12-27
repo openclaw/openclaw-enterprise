@@ -191,6 +191,27 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     return digest;
   }
 
+  // Only operator-facing categories leave OCC, never arbitrary work or Driver codes.
+  function versionFailure(code: string | undefined) {
+    switch (code) {
+      case "GATEWAY_VERSION_ISOLATION":
+        return "isolation";
+      case "GATEWAY_VERSION_IMAGE_IDENTITY":
+      case "GATEWAY_VERSION_MANIFEST":
+        return "image";
+      case "GATEWAY_VERSION_PACKAGE":
+        return "package";
+      case "GATEWAY_VERSION_DISPATCH_AUTHORIZATION":
+      case "GATEWAY_VERSION_CREATE_AUTHORIZATION":
+      case "GATEWAY_VERSION_SETTLEMENT_AUTHORIZATION":
+        return "authorization";
+      case "GATEWAY_VERSION_CLEANUP_RECOVERY":
+        return "interrupted";
+      default:
+        return "measurement";
+    }
+  }
+
   function versionResult(work: Readonly<ControllerWork>, digest: string) {
     if (work.gatewayImageDigest !== digest) {
       throw new ResourceStateConflictError("The Gateway image changed. Start a new version check.");
@@ -221,7 +242,10 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         versionMatch: targetVersion === work.backupVersion,
       };
     }
-    return { ...response, status: work.state === "failed_permanent" ? "failed" : "pending" };
+    if (work.state === "failed_permanent") {
+      return { ...response, status: "failed", failure: versionFailure(work.reasonCode) };
+    }
+    return { ...response, status: "pending" };
   }
 
   async function checkGatewayImportVersion(

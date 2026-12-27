@@ -13,6 +13,25 @@ import (
 
 var gatewayVersionCheckID = regexp.MustCompile(`^ivc_[0-9a-f]{64}$`)
 
+func gatewayVersionFailure(category string) error {
+	var remedy string
+	switch category {
+	case "isolation":
+		remedy = "Check that the inspection Pod is isolated by deny-all ingress and egress policies and can use a scheduling gate."
+	case "image":
+		remedy = "Check the platform-manifest image pin, matching manifest bytes and observed image identity. Do not use a multi-platform index."
+	case "package":
+		remedy = "Check that the runtime image contains a readable OpenClaw package with a supported release version."
+	case "authorization":
+		remedy = "Check Namespace readiness and both Agent and Configuration create permissions."
+	case "interrupted":
+		remedy = "The previous inspection was interrupted. Start a new check with a new request ID."
+	default:
+		remedy = "Inspect the worker's version-check outcome and Job readiness before trying again."
+	}
+	return fmt.Errorf("the worker could not verify the target Gateway package. %s No archive was uploaded or imported", remedy)
+}
+
 func (app *application) checkGatewayTargetVersion(cmd *cobra.Command, archive, requestID string) error {
 	if !cmd.Flags().Changed("namespace") || !cmd.Flags().Changed("url") {
 		return errors.New("select the version-check destination explicitly with --url and --namespace")
@@ -73,7 +92,8 @@ func (app *application) checkGatewayTargetVersion(cmd *cobra.Command, archive, r
 				{title: "CHECK", key: "checkId"}, {title: "BACKUP VERSION", key: "backupRuntimeVersion"}, {title: "TARGET VERSION", key: "targetRuntimeVersion"}, {title: "VERSION MATCH", key: "versionMatch"}, {title: "IMPORTED", key: "imported"},
 			})
 		case "failed":
-			return errors.New("the worker could not verify the target Gateway package; use a platform-manifest image pin, not a multi-platform index, and inspect the check's audit outcome before retrying. No archive was uploaded or imported")
+			category, _ := result["failure"].(string)
+			return gatewayVersionFailure(category)
 		case "pending":
 		default:
 			return errors.New("OCC returned an unknown Gateway version check status")

@@ -19,7 +19,12 @@ import {
   type ControllerWorkKind,
   type ControllerWorkState,
 } from "../controller-work.ts";
-import { ResourceConflictError, ScopeViolationError, WorkClaimLostError } from "../errors.ts";
+import {
+  ResourceConflictError,
+  ResourceStateConflictError,
+  ScopeViolationError,
+  WorkClaimLostError,
+} from "../errors.ts";
 import { validateFailureData, validateSuccessResultData } from "../controller-work-result.ts";
 import type { ControllerWorkAttempt, ControllerWorkLookup, WorkClaim } from "../controller-work.ts";
 import type {
@@ -1054,6 +1059,11 @@ export class PostgresWorkQueue {
     );
     const row = existing.rows[0];
     if (row === undefined) {
+      if (versionCheck) {
+        throw new ResourceStateConflictError(
+          "A Gateway version check is already active in this Namespace. Wait for it to finish and retry.",
+        );
+      }
       throw new ResourceConflictError("The existing controller work could not be verified.");
     }
     if (
