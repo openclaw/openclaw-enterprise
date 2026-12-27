@@ -188,17 +188,16 @@ is insufficient.
 
 Compute restores the clean stores to a fresh Agent-owned Gateway volume.
 Exclude other writers; a ReadWriteOnce claim alone does not guarantee this.
-The Sandbox initializes the Harness workspace separately. Restrict initial
-access to the importing operator and authorized administrators. If the
-destination policy cannot enforce this, refuse import.
+Restrict initial access to the importing operator and authorized administrators, or refuse.
 
-Record completion against the Agent, archive digest, workspace manifest and
-both storage identities after durable writes and checks. Gate the first Gateway
-start and Harness execution on both receipts. On retry, reuse a matching
-receipt. Never overwrite later work. Hold partial or conflicting state for
-recovery. Inspect the existing provisioning job after a lost reply. Report
-retained resources, including newly enrolled Sources. Never delete shared Sources.
-If cutover fails, stop and isolate the target before restarting the source.
+Before node setup, the Sandbox reserves the instance and initializes its workspace
+without Gateway enrollment or Harness execution. Record durable receipts bound
+to Agent, archive digest, workspace manifest and storage identities. Verify both,
+start the Gateway, then issue node setup to the same instance. Recheck the workspace
+receipt before starting the Harness. Allow user access only after node enrollment.
+Hold partial writes or identity changes for recovery. Never overwrite later work. Recover lost replies from the provisioning job. Report retained
+resources, including enrolled Sources. Never delete shared Sources. Isolate and
+stop a failed target before restarting the source.
 
 ### Attach: design only
 
@@ -280,9 +279,9 @@ before it creates the Gateway Deployment. Other Drivers refuse import unless
 they advertise equivalent support.
 
 Extend [Sandbox](../../packages/contracts/src/drivers/sandbox/index.ts) with
-optional workspace import validation and a pre-start handoff. Today's
-`workspaceSetup.secretKeyRef` carries four bootstrap files. Do not put a tree
-in that Secret. Compute supplies an immutable manifest digest, setup ID and
+optional workspace validation, pre-enrollment staging and activation of the
+reserved instance. Keep the four-file bootstrap Secret separate. Compute
+supplies an immutable manifest digest, setup ID and
 one-use reference to the approved file stream, scoped to Namespace, Agent and
 Sandbox instance. The Sandbox validates storage limits and paths before writes,
 uses its existing setup lock, verifies each file and records completion against
