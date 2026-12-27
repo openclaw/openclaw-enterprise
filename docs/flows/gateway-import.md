@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/69d666a6-983a-42d9-8184-4754ec0510f1
+last_updated_session: authoring-run/fadae319-462a-4a05-8da0-3d9d7f315f39
 ---
 
 # Gateway backup check and credential preparation flow
@@ -129,6 +129,8 @@ checks provider-side validity or compares runtime image versions.
 ## Debugging and Verification
 
 - Inspect `occ installation get -o json` if the target lacks Dedicated support.
+- On `404 NOT_FOUND` with `--source-id`, check the Namespace, Source ID and
+  operate access. OCC does not distinguish a hidden resource from a missing one.
 - Run `openclaw backup verify` privately for archive diagnostics. Do not publish
   raw output. A successful check does not prove a complete workspace or usable
   sessions.
@@ -146,6 +148,7 @@ checks provider-side validity or compares runtime image versions.
 
 ## Changelog
 
+- 2026-12-27 05:16: Explain the same recovery for missing and hidden Sources (authoring-run/fadae319-462a-4a05-8da0-3d9d7f315f39 - 49e7f44df091f1e77f3f26cf1de8b7599c0e76f0)
 - 2026-12-27 05:11: Integrate Source preparation with the shared archive check (authoring-run/69d666a6-983a-42d9-8184-4754ec0510f1 - 49e7f44df091f1e77f3f26cf1de8b7599c0e76f0)
 - 2026-12-27 05:09: Trace fresh OpenAI Source enrollment and metadata checks (authoring-run/81714a9d-04f4-49a8-8ad6-466769e9957f - d5b7e0dfaa1ed380d25ced475fb48e9de6e8ad84)
 - 2026-12-27 04:59: Trace settings projection and draft validation (authoring-run/f5a1d0ec-6fe7-43ca-9a89-9bdc91f63863 - d5b7e0dfaa1ed380d25ced475fb48e9de6e8ad84)
