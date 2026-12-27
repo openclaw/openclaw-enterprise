@@ -3,7 +3,11 @@ import {
   gatewayExtensionConflict,
   EXTENSION_ROOT,
 } from "./gateway-extension-policy.ts";
-import { measureGatewayVersion, cleanupGatewayVersion } from "./gateway-version.ts";
+import {
+  measureGatewayVersion,
+  cleanupGatewayVersion,
+  observeReleasedGatewayVersion,
+} from "./gateway-version.ts";
 import { GATEWAY_MANIFEST_BASE64_LIMIT } from "./gateway-version-image.ts";
 import { gatewaySystemPromptDocument, SYSTEM_PROMPT_FILE } from "./gateway-system-prompt.ts";
 import { GatewayPlatformPolicy, platformResource } from "../../platform/gateway-policy.ts";
@@ -193,6 +197,7 @@ import type {
   AgentRuntimeCredentialStatus,
   ComputeAgentProvisioningInput,
   ComputeDriver,
+  ReleasedGatewayInspection,
   AgentChatCompletionsResolution,
   ComputeAgentBinding,
   ComputeAgentRevisionBinding,
@@ -12462,6 +12467,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly creationReceipt?: string;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
     readonly observeOnce?: true;
+    readonly released?: ReleasedGatewayInspection;
     readonly beginCreation?: (placementReceipt: string) => Promise<void>;
   }) {
     const { name, external } = await this.resolveNamespace(input.namespaceId);
@@ -12560,6 +12566,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly placementReceipt?: string;
     readonly creationReceipt?: string;
     readonly observeOnce?: true;
+    readonly released?: ReleasedGatewayInspection;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
   }): Promise<void | "pending"> {
     return withComputeAbortSignal(input.signal, async () => {
@@ -12575,14 +12582,45 @@ export class KubernetesComputeDriver implements ComputeDriver {
     });
   }
 
+  async observeReleasedGatewayVersion(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly signal: AbortSignal;
+    readonly placementReceipt: string;
+    readonly released: ReleasedGatewayInspection;
+  }): Promise<string | "pending"> {
+    return withComputeAbortSignal(input.signal, async () => {
+      if (this.gatewayVersionImageDigest() !== input.released.imageDigest) {
+        throw new OwnershipFailure("The inspection image changed.");
+      }
+      const context = await this.gatewayVersionContext({
+        ...input,
+        recordCreation: () =>
+          Promise.reject(new OwnershipFailure("Observation cannot record a CREATE.")),
+      });
+      if (!context) {
+        throw new OwnershipFailure("Cannot verify the original Gateway inspection placement.");
+      }
+      await context.requirePlacement(input.placementReceipt);
+      const observed = await observeReleasedGatewayVersion(
+        context,
+        this.options.images.gateway,
+        input.released,
+      );
+      await context.requirePlacement(input.placementReceipt);
+      return observed;
+    });
+  }
+
   async measureGatewayVersion(input: {
     readonly namespaceId: string;
     readonly checkId: string;
     readonly imageDigest: string;
+    readonly prepareReleaseForDeferral?: (released: ReleasedGatewayInspection) => Promise<void>;
     readonly signal: AbortSignal;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
     readonly beginCreation: (placementReceipt: string) => Promise<void>;
-  }): Promise<string> {
+  }): Promise<string | ReleasedGatewayInspection> {
     return withComputeAbortSignal(input.signal, async () => {
       let handedOff = false;
       try {
@@ -12599,6 +12637,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           this.options.images.gateway,
           input.imageDigest,
           this.options.runtime?.gatewayNodeSelector ?? {},
+          input.prepareReleaseForDeferral,
         );
         if (this.gatewayVersionImageDigest() !== input.imageDigest) {
           throw new ConfigurationFailure("The Gateway image changed during inspection.");

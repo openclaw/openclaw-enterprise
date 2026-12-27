@@ -4472,7 +4472,7 @@ export class ControllerWorker {
     let started = claim.gatewayVersionStarted === true;
     const report = (
       code: string,
-      outcome: "success" | "failure" | "retry",
+      outcome: "success" | "failure" | "retry" | "pending",
       reasonCode?: string,
     ) => {
       this.emit({
@@ -4495,6 +4495,30 @@ export class ControllerWorker {
       }
       return;
     }
+    // The claim transaction alone can bind an intentional handoff. No handoff
+    // (including a crash immediately after claiming) means cleanup only.
+    const resumed = started ? await this.queue.takeGatewayContinuation(claim) : undefined;
+    let released =
+      resumed?.released ?? (started ? await this.queue.gatewayReleasedIdentity(claim) : undefined);
+    const recoveryOnly = started && !resumed;
+    const refusal = released ? await this.queue.gatewaySavedRefusal(claim) : undefined;
+    const deferReleased = async (privateVersion?: string) => {
+      await this.state.transactWithQueue(async (_unit, queue) => {
+        requireClaimRenewal(await queue.heartbeat(claim));
+        await queue.saveGatewayContinuation(claim, privateVersion);
+        await queue.defer(
+          claim,
+          {
+            code:
+              privateVersion === undefined
+                ? "GATEWAY_VERSION_OBSERVATION_DEFERRED"
+                : "GATEWAY_VERSION_RESULT_CLEANUP_DEFERRED",
+          },
+          { delayMs: 1000 },
+        );
+      }, this.queueOptions);
+      this.passOutcome = "pending";
+    };
     const recordCreation = (receipt: string | null) =>
       this.queue.recordGatewayVersionCreation(claim, receipt);
     const cleanup = (creationReceipt?: string) =>
@@ -4505,9 +4529,8 @@ export class ControllerWorker {
           checkId: claim.idempotencyKey,
           signal,
           recordCreation,
-          // A recovered claim has no authority to resume measurement and no
-          // unpublished result to carry. Its durable started marker suffices.
-          ...(claim.gatewayVersionStarted ? { observeOnce: true } : {}),
+          ...(recoveryOnly || released ? { observeOnce: true } : {}),
+          ...(released ? { released } : {}),
           ...(placementReceipt === undefined ? {} : { placementReceipt }),
           ...(creationReceipt === undefined ? {} : { creationReceipt }),
         });
@@ -4545,12 +4568,63 @@ export class ControllerWorker {
         throw error;
       }
     };
-    let denial: AuthorizationDeniedError | undefined;
+    let denial: Pick<AuthorizationDeniedError, "authorization" | "evidence"> | undefined =
+      refusal?.kind
+        ? {
+            authorization: {
+              action: "create",
+              resource: {
+                kind: refusal.kind,
+                id: claim.namespaceId,
+                namespaceId: claim.namespaceId,
+              },
+            },
+            ...(refusal.evidence ? { evidence: refusal.evidence } : {}),
+          }
+        : undefined;
     let version: string | undefined;
     let failureCode = started
       ? "GATEWAY_VERSION_CLEANUP_RECOVERY"
       : "GATEWAY_VERSION_NOT_DISPATCHED";
+    if (refusal) {
+      failureCode = refusal.code;
+    }
+    let observationPending = false;
     try {
+      if (resumed && !refusal) {
+        await this.state.transactWithQueue(
+          (unit, queue) => authorize(unit, queue, "GATEWAY_VERSION_DISPATCH_AUTHORIZATION"),
+          this.queueOptions,
+        );
+        failureCode = "GATEWAY_VERSION_MEASUREMENT_FAILED";
+        if (resumed.version !== undefined) {
+          version = resumed.version; // Still private, until cleanup and settlement reauthorization.
+        } else {
+          const placementReceipt = await this.queue.gatewayVersionPlacement(claim);
+          if (
+            !placementReceipt ||
+            !compute.observeReleasedGatewayVersion ||
+            resumed.released.imageDigest !== claim.gatewayImageDigest ||
+            resumed.released.jobUid !== claim.gatewayVersionCreation
+          ) {
+            throw new Error("Cannot verify the released inspection.");
+          }
+          const result = await this.withClaimHeartbeat(claim, (signal) =>
+            compute.observeReleasedGatewayVersion!({
+              namespaceId: claim.namespaceId,
+              checkId: claim.idempotencyKey,
+              signal,
+              placementReceipt,
+              released: resumed.released,
+            }),
+          );
+          if (result === "pending") {
+            observationPending = true;
+          } else {
+            version = result;
+          }
+        }
+      }
       // Recovery discharges cleanup; it must not start another execution.
       if (
         !started &&
@@ -4562,7 +4636,7 @@ export class ControllerWorker {
           await authorize(unit, queue, "GATEWAY_VERSION_DISPATCH_AUTHORIZATION");
         }, this.queueOptions);
         failureCode = "GATEWAY_VERSION_COMPUTE_PREFLIGHT";
-        version = await this.withClaimHeartbeat(claim, (signal) => {
+        const measured = await this.withClaimHeartbeat(claim, (signal) => {
           if (!compute.measureGatewayVersion || !claim.gatewayImageDigest) {
             throw new Error("Gateway version inspection is unsupported.");
           }
@@ -4570,6 +4644,18 @@ export class ControllerWorker {
             namespaceId: claim.namespaceId,
             checkId: claim.idempotencyKey,
             imageDigest: claim.gatewayImageDigest,
+            ...(compute.observeReleasedGatewayVersion
+              ? {
+                  prepareReleaseForDeferral: async (evidence) => {
+                    await this.state.transactWithQueue(async (unit, queue) => {
+                      await authorize(unit, queue, "GATEWAY_VERSION_CREATE_AUTHORIZATION");
+                      await queue.recordGatewayRelease(claim, evidence);
+                    }, this.queueOptions);
+                    released = evidence;
+                    failureCode = "GATEWAY_VERSION_MEASUREMENT_FAILED";
+                  },
+                }
+              : {}),
             signal,
             recordCreation,
             beginCreation: async (placementReceipt) => {
@@ -4582,6 +4668,12 @@ export class ControllerWorker {
             },
           });
         });
+        if (typeof measured === "string") {
+          version = measured;
+        } else {
+          released = measured;
+          observationPending = true;
+        }
       }
     } catch (error) {
       if (error instanceof WorkClaimLostError || this.stopping) {
@@ -4590,6 +4682,40 @@ export class ControllerWorker {
       // Never forward a Driver's error text, termination message or arbitrary code.
       failureCode = GatewayVersionEvidenceFailure.codeFor(error) ?? failureCode;
       version = undefined;
+    }
+    if (
+      released &&
+      (observationPending || (version !== undefined && resumed?.version === undefined))
+    ) {
+      // Even fast Pods hand their private result to cleanup. Neither the queue
+      // row nor the API contains a package version until verified settlement.
+      await deferReleased(version);
+      return;
+    }
+    if (released && !recoveryOnly && version === undefined && !refusal) {
+      const grant = denial?.authorization;
+      if (
+        grant &&
+        (grant.action !== "create" ||
+          grant.resource.id !== claim.namespaceId ||
+          grant.resource.namespaceId !== claim.namespaceId ||
+          (grant.resource.kind !== "agent" && grant.resource.kind !== "configuration"))
+      ) {
+        throw new Error("Unexpected version check grant scope.");
+      }
+      await this.state.transactWithQueue(async (_unit, q) => {
+        requireClaimRenewal(await q.heartbeat(claim));
+        await q.retainGatewayRefusal(
+          claim,
+          failureCode,
+          grant?.resource.kind as "agent" | "configuration" | undefined,
+          denial?.evidence,
+        );
+        await q.defer(claim, { code: "GATEWAY_VERSION_CLEANUP_DEFERRED" }, { delayMs: 1000 });
+      }, this.queueOptions);
+      this.passOutcome = "pending";
+      report("GATEWAY_VERSION_REFUSAL_CLEANUP_DEFERRED", "pending");
+      return;
     }
     const current = await this.queue.findWork(claim.idempotencyKey);
     if (!current) {
@@ -4602,7 +4728,7 @@ export class ControllerWorker {
         const saved = current;
         if (saved?.gatewayVersionCreation !== null) {
           pending = (await cleanup(saved?.gatewayVersionCreation)) === "pending";
-          if (pending && !claim.gatewayVersionStarted) {
+          if (pending && !recoveryOnly && (!released || version === undefined)) {
             throw new Error("Unexpected deferred cleanup without a durable result.");
           }
         }
@@ -4620,6 +4746,10 @@ export class ControllerWorker {
         return;
       }
       if (pending) {
+        if (released && version !== undefined) {
+          await deferReleased(version);
+          return;
+        }
         await this.queue.defer(
           claim,
           { code: "GATEWAY_VERSION_CLEANUP_DEFERRED" },

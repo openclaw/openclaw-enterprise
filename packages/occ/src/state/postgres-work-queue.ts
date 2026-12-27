@@ -8,7 +8,11 @@ import {
   repositoryRemovalWorkKey,
 } from "../repository-withdrawal.ts";
 import { isPositiveSafeInteger } from "@openclaw-enterprise/utils";
-import { CONTROLLER_WORK_AUDIT_ACTIONS } from "@openclaw-enterprise/contracts";
+import {
+  CONTROLLER_WORK_AUDIT_ACTIONS,
+  type ReleasedGatewayInspection,
+  type AuthorizationEvidence,
+} from "@openclaw-enterprise/contracts";
 import { randomUUID } from "node:crypto";
 import {
   CREDENTIAL_WITHDRAWAL_TARGET,
@@ -1555,6 +1559,137 @@ export class PostgresWorkQueue {
     if (result.rows.length !== 1) {
       throw new WorkClaimLostError();
     }
+  }
+
+  /** Save immutable cleanup evidence before the initial gate patch, never a right to resume. */
+  async recordGatewayRelease(claim: WorkClaim, released: ReleasedGatewayInspection): Promise<void> {
+    validateClaim(claim);
+    const saved = await this.client.query(
+      `INSERT INTO occ.gateway_version_continuations
+         (work_id,consumed_by,taken,job_uid,pod_uid,pod_name,image_digest,config_digest,deadline_ms)
+       SELECT w.idempotency_key,$2::uuid,true,$3,$4,$5,$6,$7,$8 FROM occ.controller_work w
+       JOIN occ.gateway_version_placements p ON p.work_id=w.idempotency_key
+       WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed'
+         AND w.lease_expires_at>clock_timestamp() AND w.work_kind='gateway_version'
+         AND w.gateway_version_started AND w.gateway_creation_resolved
+         AND w.gateway_creation_receipt=$3 AND w.gateway_image_digest=$6 RETURNING work_id`,
+      [
+        claim.idempotencyKey,
+        claim.claimToken,
+        released.jobUid,
+        released.podUid,
+        released.podName,
+        released.imageDigest,
+        released.configDigest,
+        released.deadlineMs,
+      ],
+    );
+    if (saved.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
+  }
+
+  /** Call on the bound queue in the very same transaction as defer. */
+  async saveGatewayContinuation(claim: WorkClaim, privateVersion?: string): Promise<void> {
+    validateClaim(claim);
+    const saved = await this.client.query(
+      `UPDATE occ.gateway_version_continuations c SET consumed_by=NULL,taken=false,private_version=$3
+       FROM occ.controller_work w WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed'
+       AND w.lease_expires_at>clock_timestamp() AND c.work_id=w.idempotency_key AND c.consumed_by=w.claim_token AND c.taken AND c.refusal_code IS NULL RETURNING c.work_id`,
+      [claim.idempotencyKey, claim.claimToken, privateVersion ?? null],
+    );
+    if (saved.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
+  }
+
+  async gatewayReleasedIdentity(claim: WorkClaim): Promise<ReleasedGatewayInspection | undefined> {
+    validateClaim(claim);
+    const { rows } = await this.client.query(
+      `SELECT c.job_uid AS "jobUid", c.pod_uid AS "podUid", c.pod_name AS "podName",
+        c.image_digest AS "imageDigest", c.config_digest AS "configDigest", c.deadline_ms::float8 AS "deadlineMs"
+       FROM occ.gateway_version_continuations c JOIN occ.controller_work w ON w.idempotency_key=c.work_id
+       WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed' AND w.lease_expires_at>clock_timestamp()
+         AND c.job_uid=w.gateway_creation_receipt AND c.image_digest=w.gateway_image_digest`,
+      [claim.idempotencyKey, claim.claimToken],
+    );
+    return rows[0] as ReleasedGatewayInspection | undefined;
+  }
+
+  /** A saved refusal permits only cleanup. Keep the exact denial facts for
+   * the single audit receipt written with terminal failure, even on takeover. */
+  async retainGatewayRefusal(
+    claim: WorkClaim,
+    code: string,
+    kind?: "agent" | "configuration",
+    evidence?: AuthorizationEvidence,
+  ): Promise<void> {
+    validateClaim(claim);
+    const r = await this.client.query(
+      `UPDATE occ.gateway_version_continuations c SET
+      private_version=NULL,refusal_code=$3,denied_kind=$4,grant_evidence=$5::jsonb
+      FROM occ.controller_work w WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid
+      AND w.state='claimed' AND w.lease_expires_at>clock_timestamp() AND c.work_id=w.idempotency_key
+      AND c.consumed_by=w.claim_token AND c.taken AND c.refusal_code IS NULL RETURNING c.work_id`,
+      [
+        claim.idempotencyKey,
+        claim.claimToken,
+        safeFailureCode(code),
+        kind ?? null,
+        evidence === undefined ? null : JSON.stringify(evidence),
+      ],
+    );
+    if (r.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
+  }
+
+  async gatewaySavedRefusal(claim: WorkClaim): Promise<
+    | {
+        code: string;
+        kind: "agent" | "configuration" | null;
+        evidence: AuthorizationEvidence | null;
+      }
+    | undefined
+  > {
+    validateClaim(claim);
+    const r = await this.client.query(
+      `SELECT c.refusal_code AS code,c.denied_kind AS kind,c.grant_evidence AS evidence
+      FROM occ.gateway_version_continuations c JOIN occ.controller_work w ON w.idempotency_key=c.work_id
+      WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed' AND w.lease_expires_at>clock_timestamp()
+      AND c.refusal_code IS NOT NULL`,
+      [claim.idempotencyKey, claim.claimToken],
+    );
+    return r.rows[0] as
+      | {
+          code: string;
+          kind: "agent" | "configuration" | null;
+          evidence: AuthorizationEvidence | null;
+        }
+      | undefined;
+  }
+
+  /** Claim bound the handoff before returning, even if its worker never called take. */
+  async takeGatewayContinuation(
+    claim: WorkClaim,
+  ): Promise<{ released: ReleasedGatewayInspection; version?: string } | undefined> {
+    validateClaim(claim);
+    const { rows } = await this.client.query(
+      `UPDATE occ.gateway_version_continuations c SET taken=true FROM occ.controller_work w
+       WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed'
+         AND w.lease_expires_at>clock_timestamp() AND w.work_kind='gateway_version'
+         AND c.work_id=w.idempotency_key AND c.consumed_by=w.claim_token AND NOT c.taken
+         AND c.job_uid=w.gateway_creation_receipt AND c.image_digest=w.gateway_image_digest
+       RETURNING c.job_uid AS "jobUid", c.pod_uid AS "podUid", c.pod_name AS "podName", c.image_digest AS "imageDigest",
+         c.config_digest AS "configDigest", c.deadline_ms::float8 AS "deadlineMs", c.private_version AS version`,
+      [claim.idempotencyKey, claim.claimToken],
+    );
+    const row = rows[0] as (ReleasedGatewayInspection & { version: string | null }) | undefined;
+    if (!row) {
+      return undefined;
+    }
+    const { version, ...released } = row;
+    return { released, ...(version === null ? {} : { version }) };
   }
 
   /** Ordinary work never reads this table. An absent legacy receipt is not proof of placement. */

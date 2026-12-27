@@ -1861,6 +1861,7 @@ export type {
 export type {
   RepositoryWorkerRestartDisposition,
   ComputeDriver,
+  ReleasedGatewayInspection,
   ResolvedModelProvider,
   CredentialAttachmentStatus,
   AgentChatCompletionsEndpoint,

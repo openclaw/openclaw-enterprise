@@ -231,37 +231,32 @@ and before settlement. When IAM denies a grant, the worker records the original
 actor, denied action, resource and decision evidence in the transaction that
 fails the work. GET and replay distinguish `authorization` from `dependency`.
 Restore an unavailable dependency and start a new check; no denial is audited.
-Unknown failures remain `measurement`. Only managed single-cluster Kubernetes
-Compute implements measurement and cleanup.
-`apps/controller/src/drivers/compute/kubernetes/gateway-version.ts:measureGatewayVersion`
-checks the admitted Pod, labels and deny-all policy before releasing its gate
-with UID and resource-version preconditions. The read-only Job has no service
-account token, credentials or retries. It has a 120-second active deadline.
-Its fixed command returns only a validated package version (64 characters maximum).
-Exit zero can precede Pod success. Compute waits up to 150 seconds for that Pod
-to succeed and its Job to complete.
+Unknown failures remain `measurement`. Only managed single-cluster Kubernetes Compute measures the package.
+`internal/occdev/kubernetes.go:importRuntime` supplies a digest-verified platform
+manifest (64 KiB before Base64). Only absent evidence permits an anonymous,
+bounded, same-origin HTTPS registry lookup. Reject indexes and unverified images.
 
-`internal/occdev/kubernetes.go:importRuntime` supplies up to 64 KiB of verified
-containerd manifest bytes in the [Installation](../reference/drivers/kubernetes-compute/configuration.md#images-and-resources).
-Only absent evidence permits a registry lookup. Compute uses the admitted image
-syntax, including uppercase hosts and IPv6. Anonymous HTTPS metadata is limited
-to 4 MiB and 15 seconds. A same-origin token challenge is allowed, not redirects,
-pull secrets or cross-origin authentication. Compute checks the OCI or Docker
-platform manifest against the configured digest. Reject indexes and missing
-evidence. The Pod must report the manifest or its verified config digest.
-Before CREATE, the worker reauthorizes and records intent with [original placement](../../migrations/0167_gateway_version_placements.sql).
-HTTP 401 proves non-creation. For 403/422, require a matching Kubernetes failure
-Status and reason (`Forbidden`/`Invalid`), parsing at most 64 KiB. Under lease,
-record confirmed non-creation or the Job UID. Non-creation releases the slot;
-absence after an uncertain CREATE does not. No Job TTL removes late evidence.
+Under lease, record [original placement](../../migrations/0167_gateway_version_placements.sql)
+before CREATE. HTTP 401 proves non-creation; 403/422 require matching Kubernetes
+failure Status and reason within 64 KiB. An uncertain CREATE retains cleanup:
+one absent read proves nothing. No Job TTL removes late evidence.
 
-Started-claim recovery is cleanup-only, even after expiry, revocation or retry
-exhaustion. Compute rechecks placement, requests foreground deletion by UID and
-verifies Pod absence. If deletion is still visible, the worker defers the cleanup
-claim for one second, retaining its slot. Recovery cannot measure or release
-a gate. Initial measurement and its result-bearing cleanup still wait in-process.
-Only a completed, unexpired check with current authority and the same image
-can produce a CLI match. No Agent, Configuration or Source is created.
+Compute checks deny-all policy and the exact gated Pod. The credential-free
+Job has a 120-second deadline. Before the sole gate patch, save Job and Pod
+identities and the inspection deadline. Only confirmed release arms an
+[observation handoff](../../migrations/0168_gateway_version_continuations.sql).
+Saving and deferring share a transaction. The next claim consumes the right
+once, even if its worker crashes before reading it. Continuation reauthorizes
+and checks original placement, deadline, Job, Pod, image and live isolation.
+It never submits a Job or removes a gate. Exit zero alone is insufficient:
+the exact Pod must succeed and the Job complete.
+
+Foreground deletion uses the Job UID. Pending cleanup yields the worker to
+other lifecycle work. A measured version remains private until verified absence
+and reauthorization. A saved refusal permits only cleanup; a real grant denial
+retains scoped evidence for one terminal audit. Lease loss discards permission
+to publish a match but not cleanup custody. No early slot release, commissioning,
+Agent provisioning or archive upload is authorized by deferral.
 
 ## Debugging and Verification
 
@@ -290,6 +285,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 21:17: Trace single-use post-release observations and deferred result cleanup (authoring-run/6f447aa4-ab91-417e-a418-a9cf9b75f2c6 - 668d5153c24191a8b3e42ceadfecd9ab3388f3f9)
 
 - 2026-12-27 21:01: Trace deferred recovery cleanup on the original placement (authoring-run/97cb2984-00fb-4956-8abc-188e877031f5 - fac1cbeda726c0ba6ebc51894e28eda063f35b03)
 

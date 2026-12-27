@@ -2021,6 +2021,24 @@ export const gatewayVersionPlacements = occSchema.table(
   ],
 );
 
+export const gatewayVersionContinuations = occSchema.table("gateway_version_continuations", {
+  workId: text("work_id")
+    .primaryKey()
+    .references(() => gatewayVersionPlacements.workId, { onDelete: "cascade" }),
+  consumedBy: uuid("consumed_by"),
+  taken: boolean("taken").notNull(),
+  jobUid: text("job_uid").notNull(),
+  podUid: text("pod_uid").notNull(),
+  podName: text("pod_name").notNull(),
+  imageDigest: text("image_digest").notNull(),
+  configDigest: text("config_digest").notNull(),
+  deadlineMs: bigint("deadline_ms", { mode: "number" }).notNull(),
+  privateVersion: text("private_version"),
+  refusalCode: text("refusal_code"),
+  deniedKind: text("denied_kind"),
+  grantEvidence: jsonb("grant_evidence"),
+});
+
 export const deletedAgents = occSchema.table(
   "deleted_agents",
   {

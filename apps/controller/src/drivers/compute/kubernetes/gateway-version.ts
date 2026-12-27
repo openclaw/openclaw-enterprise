@@ -1,3 +1,4 @@
+import type { ReleasedGatewayInspection } from "@openclaw-enterprise/contracts";
 import type {
   BatchV1Api,
   CoreV1Api,
@@ -23,6 +24,7 @@ interface InspectionContext {
   readonly signal: AbortSignal;
   readonly creationReceipt?: string;
   readonly observeOnce?: true;
+  readonly released?: ReleasedGatewayInspection;
   readonly gatewayManifestBase64?: string;
   readonly recordCreation: (receipt: string | null) => Promise<void>;
   readonly beginCreation: () => Promise<void>;
@@ -80,7 +82,7 @@ function rejectedCreate(error: unknown): boolean {
   );
 }
 
-function identity(ctx: InspectionContext) {
+function identity(ctx: ObservationContext) {
   if (!/^ivc_[0-9a-f]{64}$/u.test(ctx.checkId)) {
     throw new ConfigurationFailure("Invalid Gateway package check identity.");
   }
@@ -95,7 +97,7 @@ function identity(ctx: InspectionContext) {
     annotations: { [CHECK]: ctx.checkId },
   };
 }
-function owned(ctx: InspectionContext, job: V1Job): string {
+function owned(ctx: ObservationContext, job: V1Job): string {
   const { name, labels } = identity(ctx);
   if (
     job.metadata?.name !== name ||
@@ -108,7 +110,7 @@ function owned(ctx: InspectionContext, job: V1Job): string {
   }
   return job.metadata.uid;
 }
-async function find(ctx: InspectionContext): Promise<V1Job | undefined> {
+async function find(ctx: ObservationContext): Promise<V1Job | undefined> {
   try {
     return await ctx.request(() =>
       ctx.batch.readNamespacedJob({ name: identity(ctx).name, namespace: ctx.namespace }),
@@ -120,7 +122,7 @@ async function find(ctx: InspectionContext): Promise<V1Job | undefined> {
     throw error;
   }
 }
-async function pods(ctx: InspectionContext): Promise<V1Pod[]> {
+async function pods(ctx: ObservationContext): Promise<V1Pod[]> {
   const result = await ctx.request(() =>
     ctx.core.listNamespacedPod({
       namespace: ctx.namespace,
@@ -160,7 +162,7 @@ function selected(selector: V1LabelSelector | undefined, labels: Record<string, 
   });
 }
 async function requireIsolation(
-  ctx: InspectionContext,
+  ctx: ObservationContext,
   labels: Record<string, string>,
 ): Promise<void> {
   const list = await ctx.request(() =>
@@ -185,7 +187,7 @@ async function requireIsolation(
     throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_ISOLATION");
   }
 }
-function verifyPod(ctx: InspectionContext, pod: V1Pod, uid: string, image: string): void {
+function verifyPod(ctx: ObservationContext, pod: V1Pod, uid: string, image: string): void {
   const spec = pod.spec;
   const container = spec?.containers[0];
   const refs = pod.metadata?.ownerReferences;
@@ -233,6 +235,9 @@ function verifyPod(ctx: InspectionContext, pod: V1Pod, uid: string, image: strin
 
 /** Cleanup is lease-owned and retryable, including after the result expires. */
 export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<void | "pending"> {
+  if (ctx.released && ctx.creationReceipt !== ctx.released.jobUid) {
+    throw new OwnershipFailure("Cleanup Job receipt changed.");
+  }
   const job = await find(ctx);
   let receipt = ctx.creationReceipt;
   if (job) {
@@ -262,6 +267,7 @@ export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<voi
     const children = await pods(ctx);
     for (const pod of children) {
       if (
+        (ctx.released && pod.metadata?.uid !== ctx.released.podUid) ||
         pod.metadata?.annotations?.[CHECK] !== ctx.checkId ||
         pod.metadata.namespace !== ctx.namespace ||
         !pod.metadata.ownerReferences?.some(
@@ -271,7 +277,24 @@ export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<voi
         throw new OwnershipFailure("Refusing an ambiguous Gateway version Pod during cleanup.");
       }
     }
-    if (!remaining && children.length === 0) {
+    let releasedPodPresent = false;
+    if (ctx.released && !remaining && children.length === 0) {
+      // Label selection is not proof that the observed Pod has disappeared.
+      try {
+        const pod = await ctx.request(() =>
+          ctx.core.readNamespacedPod({ name: ctx.released!.podName, namespace: ctx.namespace }),
+        );
+        if (pod.metadata?.uid !== ctx.released.podUid) {
+          throw new OwnershipFailure("Cleanup Pod identity changed.");
+        }
+        releasedPodPresent = true;
+      } catch (error) {
+        if (numericErrorStatus(error) !== 404) {
+          throw error;
+        }
+      }
+    }
+    if (!remaining && children.length === 0 && !releasedPodPresent) {
       if (receipt === undefined) {
         throw new Error("Gateway version creation outcome remains unknown.");
       }
@@ -287,13 +310,126 @@ export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<voi
   }
 }
 
+type ObservationContext = Pick<
+  InspectionContext,
+  "core" | "batch" | "networking" | "namespace" | "namespaceId" | "checkId" | "signal" | "request"
+>;
+
+async function releasedResult(
+  ctx: ObservationContext,
+  pod: V1Pod,
+  current: V1Job,
+  imageDigest: string,
+  configDigest: string,
+  until: number,
+): Promise<string | undefined> {
+  const labels = pod.metadata?.labels;
+  if (!labels) {
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_IDENTITY");
+  }
+  await requireIsolation(ctx, labels);
+  const status = pod.status?.containerStatuses;
+  if (
+    status?.some(
+      (c) =>
+        c.imageID && ![imageDigest, configDigest].includes(observedManifestDigest(c.imageID) ?? ""),
+    )
+  ) {
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_IMAGE_IDENTITY");
+  }
+  const terminated = status?.[0]?.state?.terminated;
+  if (terminated) {
+    const imageID = status?.[0]?.imageID ?? "";
+    const version = terminated.message;
+    if (status?.length !== 1 || status[0]?.name !== "measure" || status[0]?.restartCount !== 0) {
+      throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_EXIT");
+    }
+    const observed = observedManifestDigest(imageID);
+    if (observed !== imageDigest && observed !== configDigest) {
+      throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_IMAGE_IDENTITY");
+    }
+    if (terminated.exitCode === 2) {
+      throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_PACKAGE");
+    }
+    if (terminated.exitCode !== 0) {
+      throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_EXIT");
+    }
+    // Kubelet can publish termination while the Pod is still Running.
+    // Keep polling the same Pod and Job; exit zero alone is not success.
+    const phase = pod.status?.phase;
+    if (phase !== "Succeeded" && phase !== "Running" && phase !== "Pending") {
+      throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_PHASE");
+    }
+    if (typeof version !== "string" || version.length > 64 || !VERSION.test(version)) {
+      throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_TERMINATION_MESSAGE");
+    }
+    if (
+      phase === "Succeeded" &&
+      !current.status?.failed &&
+      current.status?.conditions?.some((c) => c.type === "Complete" && c.status === "True")
+    ) {
+      if (Date.now() >= until) {
+        throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_JOB_COMPLETION");
+      }
+      return version;
+    }
+  }
+  return undefined;
+}
+
+export async function observeReleasedGatewayVersion(
+  ctx: ObservationContext,
+  image: string,
+  released: ReleasedGatewayInspection,
+): Promise<string | "pending"> {
+  ctx.signal.throwIfAborted();
+  if (Date.now() >= released.deadlineMs) {
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_JOB_COMPLETION");
+  }
+  const job = await find(ctx);
+  if (
+    !job ||
+    owned(ctx, job) !== released.jobUid ||
+    job.spec?.template.spec?.containers.length !== 1 ||
+    job.spec.template.spec.containers[0]?.image !== image ||
+    job.metadata?.deletionTimestamp ||
+    job.status?.failed
+  ) {
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_JOB_IDENTITY");
+  }
+  const children = await pods(ctx);
+  const pod = children[0];
+  if (
+    children.length !== 1 ||
+    !pod ||
+    pod.metadata?.uid !== released.podUid ||
+    pod.metadata.name !== released.podName ||
+    pod.metadata.deletionTimestamp ||
+    (pod.spec?.schedulingGates?.length ?? 0) !== 0
+  ) {
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_IDENTITY");
+  }
+  verifyPod(ctx, pod, released.jobUid, image);
+  return (
+    (await releasedResult(
+      ctx,
+      pod,
+      job,
+      released.imageDigest,
+      released.configDigest,
+      released.deadlineMs,
+    )) ?? "pending"
+  );
+}
+
 /** Returns no logs or archived data. The worker must verify cleanup before publishing. */
 export async function measureGatewayVersion(
   ctx: InspectionContext,
   image: string,
   imageDigest: string,
   nodeSelector: Readonly<Record<string, string>>,
-): Promise<string> {
+  prepareReleaseForDeferral?: (released: ReleasedGatewayInspection) => Promise<void>,
+): Promise<string | ReleasedGatewayInspection> {
   let creationAttempted = false;
   try {
     const { name, labels, annotations } = identity(ctx);
@@ -399,55 +535,33 @@ export async function measureGatewayVersion(
             throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_ISOLATION");
           }
           await requireIsolation(ctx, labels);
+          const podUid = pod.metadata!.uid!;
+          const podName = pod.metadata?.name;
+          if (!podName) {
+            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_IDENTITY");
+          }
+          const checkpoint = {
+            jobUid: uid,
+            podUid,
+            podName,
+            imageDigest,
+            configDigest,
+            deadlineMs: until,
+          };
+          await prepareReleaseForDeferral?.(checkpoint);
           await ctx.releaseGate(pod);
-          releasedUID = pod.metadata!.uid;
+          releasedUID = podUid;
+          if (prepareReleaseForDeferral) {
+            return checkpoint;
+          }
           continue;
         }
         if (pod.metadata!.uid !== releasedUID || (pod.spec?.schedulingGates?.length ?? 0) !== 0) {
           throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_IDENTITY");
         }
-        const status = pod.status?.containerStatuses;
-        const terminated = status?.[0]?.state?.terminated;
-        if (terminated) {
-          const imageID = status?.[0]?.imageID ?? "";
-          const version = terminated.message;
-          if (
-            status?.length !== 1 ||
-            status[0]?.name !== "measure" ||
-            status[0]?.restartCount !== 0
-          ) {
-            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_EXIT");
-          }
-          const observed = observedManifestDigest(imageID);
-          if (observed !== imageDigest && observed !== configDigest) {
-            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_IMAGE_IDENTITY");
-          }
-          if (terminated.exitCode === 2) {
-            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_PACKAGE");
-          }
-          if (terminated.exitCode !== 0) {
-            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_EXIT");
-          }
-          // Kubelet can publish termination while the Pod is still Running.
-          // Keep polling the same Pod and Job; exit zero alone is not success.
-          const phase = pod.status?.phase;
-          if (phase !== "Succeeded" && phase !== "Running" && phase !== "Pending") {
-            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_PHASE");
-          }
-          if (typeof version !== "string" || version.length > 64 || !VERSION.test(version)) {
-            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_TERMINATION_MESSAGE");
-          }
-          if (
-            phase === "Succeeded" &&
-            !current.status?.failed &&
-            current.status?.conditions?.some((c) => c.type === "Complete" && c.status === "True")
-          ) {
-            await requireIsolation(ctx, labels);
-            if (Date.now() >= until) {
-              throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_JOB_COMPLETION");
-            }
-            return version;
-          }
+        const observed = await releasedResult(ctx, pod, current, imageDigest, configDigest, until);
+        if (observed !== undefined) {
+          return observed;
         }
       }
       if (current.status?.failed || Date.now() >= until) {

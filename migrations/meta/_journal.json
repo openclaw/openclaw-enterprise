@@ -1156,6 +1156,13 @@
       "when": 1787000000167,
       "tag": "0167_gateway_version_placements",
       "breakpoints": true
+    },
+    {
+      "idx": 168,
+      "version": "7",
+      "when": 1787000000168,
+      "tag": "0168_gateway_version_continuations",
+      "breakpoints": true
     }
   ]
 }
