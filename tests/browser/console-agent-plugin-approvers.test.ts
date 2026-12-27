@@ -1061,10 +1061,8 @@ test("A dedicated OpenClaw Agent can enable and disable Microsoft Graph without 
   assert.equal(new URL(page.url()).pathname, `/console/agents/${files.id}`);
 });
 
-test("A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL", async (t) => {
-  const repositoryUrl = "https://github.com/example/plugins";
-  const commit = "1f".repeat(20);
-  const archive = Buffer.from(
+async function marketplaceArchive() {
+  return Buffer.from(
     await pluginArchive([
       [
         ".agents/plugins/marketplace.json",
@@ -1105,6 +1103,113 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
     ]),
     "base64",
   );
+}
+
+test("Marketplace bulk selection follows edited names and descriptions", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Marketplace selection");
+  controller(fixture).installPluginDrivers([new OCCPluginDriver()]);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, `/console/plugins?namespace=${namespace.id}`);
+  await page.getByRole("button", { name: "Import plugin", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Import plugin", exact: true });
+  await dialog.getByLabel("Publish to", { exact: true }).selectOption("namespace");
+  const archive = await marketplaceArchive();
+  await dialog.getByLabel("Package archive").setInputFiles({
+    name: "plugins.tar",
+    mimeType: "application/x-tar",
+    buffer: archive,
+  });
+  await dialog.getByRole("button", { name: "Preview package" }).click();
+
+  const check = (name: string) => dialog.getByRole("checkbox", { name, exact: true });
+  const row = (name: string) =>
+    dialog.getByRole("listitem").filter({ has: page.getByRole("checkbox", { name, exact: true }) });
+  const reports = row("reports");
+  const reviews = row("reviews");
+  const search = dialog.getByRole("searchbox", { name: "Search marketplace" });
+  const matching = check("Select all matching");
+  const server = check("MCP server reports");
+  const reviewSkill = check("Skill review");
+  const publish = dialog.getByRole("button", { name: "Publish to Namespace", exact: true });
+  async function preview(selection: object) {
+    // Listen after inspection and submit even if the displayed count is wrong.
+    const url = `${fixture.origin}/namespaces/${namespace.id}/plugin-releases/preview`;
+    const reply = responseTo(page, "POST", url);
+    await dialog.getByRole("button", { name: /^Preview / }).click();
+    const response = await reply;
+    assert.deepEqual(response.request().postDataJSON(), {
+      archiveBase64: archive.toString("base64"),
+      selections: [selection],
+    });
+    assert.equal(response.status(), 200, await response.text());
+    await dialog.getByRole("heading", { name: "Review plugin", exact: true }).waitFor();
+    await publish.waitFor();
+  }
+
+  await dialog.getByRole("button", { name: "Details for reports" }).click();
+  const description = reports.getByLabel("Description");
+  await description.fill("weekly-set reports");
+  await server.uncheck();
+  await check("reports").uncheck();
+  await dialog.getByRole("button", { name: "Details for reviews" }).click();
+  const notes = reviews.getByLabel("Description");
+  await notes.fill("weekly-set reviews");
+  await reviewSkill.uncheck();
+  await search.fill("weekly-set");
+
+  // Type through the first nonmatching character without refocusing the editor between keys.
+  await notes.press("ControlOrMeta+a");
+  await page.keyboard.type("New notes");
+  assert.ok(await hasFocus(notes));
+  assert.equal(await notes.inputValue(), "New notes");
+  await page.keyboard.press("Tab");
+  const reviewsHidden = await reviews.isHidden();
+  await matching.press("Space");
+  const count = await dialog.getByText(/^\d+ selected$/).textContent();
+  await preview({
+    marketplaceEntry: "reports",
+    description: "weekly-set reports",
+    components: { skills: ["summary"], mcpServers: [] },
+  });
+  assert.ok(reviewsHidden);
+  assert.equal(count, "1 selected");
+
+  // Editing a reviewed entry invalidates approval, not the restriction to reviewed rows.
+  await search.fill("weekly-set");
+  await description.fill("Morning reports");
+  assert.ok(await hasFocus(description));
+  assert.ok(await matching.isDisabled());
+  assert.ok(await publish.isHidden());
+  await search.fill("reviews");
+  assert.ok(await dialog.getByText("No matching plugins").isVisible());
+  await dialog.getByRole("button", { name: "Show all" }).click();
+  assert.ok(await hasFocus(search));
+  assert.ok(await check("external").isDisabled());
+  assert.equal(await server.isChecked(), false);
+  assert.equal(await reviewSkill.isChecked(), false);
+
+  // A direct click clears only current matches. Keep the separately chosen, renamed plugin.
+  const reviewsName = reviews.getByLabel("Display name");
+  await reviewsName.fill("Morning reviews");
+  await search.fill("morning");
+  assert.ok(await matching.evaluate((input: HTMLInputElement) => input.indeterminate));
+  await check("reviews").check();
+  await reviewsName.fill("Independent notes");
+  assert.ok(await hasFocus(reviewsName));
+  await matching.click();
+  assert.ok(await reviews.isHidden());
+  assert.ok(await dialog.getByText("1 selected", { exact: true }).isVisible());
+  await preview({
+    marketplaceEntry: "reviews",
+    displayName: "Independent notes",
+    description: "New notes",
+  });
+});
+
+test("A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL", async (t) => {
+  const repositoryUrl = "https://github.com/example/plugins";
+  const commit = "1f".repeat(20);
+  const archive = await marketplaceArchive();
   const archiveSha256 = createHash("sha256").update(archive).digest("hex");
   // Replace only the external GitHub download. The controller lists, inspects and publishes the archive.
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Import sources", {

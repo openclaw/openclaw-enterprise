@@ -8,6 +8,9 @@ This record preserves the dated changes to the Agent plugin deployment flow. See
 
 ## Changelog
 
+- 2026-12-15 22:57: Trace managed request admission before Plugin deployment. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
+- 2026-12-15 02:36: Separate Plugin selection from managed deployment. (authoring-run/bdf59387-c9f9-40dd-88fe-b87c389319f0 - 107637c5b1136abe16529a8826b99575ee1709c9)
+- 2026-12-14 21:33: Trace server selection and deployment for shared accounts. (authoring-run/b7245396-f1d8-478f-b43f-757d772cb4c2 - d01869112459201b5ee0c172aeda3c7b04d60434)
 - 2026-12-14 18:26: Trace idle servers. (authoring-run/dd1ed940-60d6-4b40-a3c1-1deacbfa2262 - f1bb067bf578939e4693e9fe26f1cd76bd89d42e)
 - 2026-12-14 18:11: Trace imported Codex skills to the Gateway reader. (authoring-run/600455b5-4074-4620-8a8b-98224ab96d87 - f95e8a9fb519efb5aafcdda6f9112c17be8057f3)
 - 2026-12-14 18:02: Trace public MCP startup and discovery checks. (authoring-run/75eb0528-617e-467a-b436-baf163b8ad76 - 82773cbc23a01dbf26b67f341f3c24e84feb58dd)

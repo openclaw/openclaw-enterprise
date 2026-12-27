@@ -4,7 +4,7 @@ import type {
   PluginPackagePreview as Preview,
 } from "@openclaw-enterprise/contracts";
 import { requestFailure } from "./api-client.mjs";
-import { button, element, field } from "./dom.mjs";
+import { button, element, field, setHidden, setText } from "./dom.mjs";
 import { componentSummary, pluginComponents } from "./plugin-components.mjs";
 
 type Inspect = (marketplaceEntry: string) => Promise<MarketplaceResult | undefined>;
@@ -54,7 +54,12 @@ export interface MarketplaceResult {
   published?: boolean;
 }
 
-function pluginRow(entry: MarketplaceEntry, inspect: Inspect, changed: () => void) {
+function pluginRow(
+  entry: MarketplaceEntry,
+  inspect: Inspect,
+  changed: () => void,
+  filter: () => void,
+) {
   const check = element("input", {
     type: "checkbox",
     disabled: !entry.available,
@@ -187,10 +192,17 @@ function pluginRow(entry: MarketplaceEntry, inspect: Inspect, changed: () => voi
         editor = pluginMetadata(entry);
         editor.panel.className = "marketplace-fields";
         editor.panel.addEventListener("input", () => {
+          updateText();
           if (check.checked) {
             changed();
+          } else {
+            filter();
           }
-          updateText();
+        });
+        editor.panel.addEventListener("focusout", ({ relatedTarget }) => {
+          if (!(relatedTarget instanceof Node && editor?.panel.contains(relatedTarget))) {
+            filter();
+          }
         });
       }
       details.append(editor.panel);
@@ -263,6 +275,9 @@ function pluginRow(entry: MarketplaceEntry, inspect: Inspect, changed: () => voi
     get result() {
       return result;
     },
+    get editing() {
+      return editor?.panel.contains(document.activeElement);
+    },
     selection: (): MarketplaceSelection => ({
       marketplaceEntry: entry.name,
       ...editor?.overrides(),
@@ -292,6 +307,7 @@ export function marketplacePicker(
   });
   const all = element("input", { type: "checkbox" });
   const label = element("span");
+  const bulk = element("label", {}, all, label);
   const count = element("span", { className: "hint", role: "status" });
   const heading = element("h3", { tabindex: -1 }, "Marketplace plugins");
   let reviewed: Set<string> | undefined;
@@ -306,7 +322,9 @@ export function marketplacePicker(
     { tone: "link", size: "sm", hidden: true },
   );
   const empty = element("p", { className: "hint", hidden: true }, "No matching plugins");
-  const rows = listing.entries.map((entry) => pluginRow(entry, options.inspect, invalidate));
+  const rows = listing.entries.map((entry) =>
+    pluginRow(entry, options.inspect, invalidate, filter),
+  );
   const list = element("ul", { className: "marketplace-entries" }, ...rows.map((item) => item.row));
   const panel = element(
     "fieldset",
@@ -342,34 +360,36 @@ export function marketplacePicker(
         element("div", { className: "field" }, search),
       ),
       options.status,
-      element("div", { className: "marketplace-count" }, element("label", {}, all, label), count),
+      element("div", { className: "marketplace-count" }, bulk, count),
     ),
     list,
     empty,
   );
-  const visible = () => rows.filter(({ row, check }) => !row.hidden && !check.disabled);
   const selectedRows = () => rows.filter(({ check }) => check.checked);
-  function update() {
-    const shown = visible();
-    const checked = shown.filter(({ check }) => check.checked).length;
-    all.disabled = !shown.length;
-    all.checked = checked > 0 && checked === shown.length;
-    all.indeterminate = checked > 0 && checked < shown.length;
-    count.textContent = selectedRows().length + " selected";
+  function matchingRows() {
+    const query = search.value.trim().toLowerCase();
+    const scope = showAll.hidden ? rows : rows.filter(({ entry }) => reviewed?.has(entry.name));
+    const matches = query ? scope.filter((item) => item.matches(query)) : scope;
+    return {
+      query,
+      shown: new Set(matches),
+      available: matches.filter(({ check }) => !check.disabled),
+    };
   }
   function filter() {
-    const query = search.value.trim().toLowerCase();
+    const { query, shown, available } = matchingRows();
     for (const item of rows) {
-      item.row.hidden =
-        (!showAll.hidden && !reviewed?.has(item.entry.name)) || !item.matches(query);
+      // Finish typing in place, but exclude a nonmatch from bulk actions immediately.
+      setHidden(item.row, !shown.has(item) && !item.editing);
     }
-    empty.hidden = rows.some(({ row }) => !row.hidden);
-    label.textContent = query
-      ? "Select all matching"
-      : showAll.hidden
-        ? "Select all available"
-        : "Select all shown";
-    update();
+    setHidden(empty, rows.some(({ row }) => !row.hidden));
+    const unfiltered = showAll.hidden ? "Select all available" : "Select all shown";
+    setText(label, query ? "Select all matching" : unfiltered);
+    const checked = available.filter(({ check }) => check.checked).length;
+    all.disabled = !available.length;
+    all.checked = checked > 0 && checked === available.length;
+    all.indeterminate = checked > 0 && checked < available.length;
+    setText(count, selectedRows().length + " selected");
   }
   function invalidate() {
     if (reviewed) {
@@ -380,7 +400,7 @@ export function marketplacePicker(
       }
       heading.textContent = "Marketplace plugins";
     }
-    update();
+    filter();
     options.onChange();
   }
   function renderResults(title: string, results: Map<string, MarketplaceResult>) {
@@ -401,9 +421,23 @@ export function marketplacePicker(
     panel.scrollIntoView({ block: "start" });
     heading.focus({ preventScroll: true });
   }
+  function focusAll() {
+    all.focus({ preventScroll: true });
+  }
   search.addEventListener("input", filter);
+  bulk.addEventListener("mousedown", (event) => {
+    if (event.button !== 0 || all.disabled) {
+      return;
+    }
+    // Hiding an edited row can move the sticky checkbox between press and release.
+    const editing = rows.find((item) => item.editing);
+    if (editing && !matchingRows().shown.has(editing)) {
+      event.preventDefault();
+      all.addEventListener("change", focusAll, { once: true });
+    }
+  });
   all.addEventListener("change", () => {
-    for (const item of visible()) {
+    for (const item of matchingRows().available) {
       item.include(all.checked);
     }
     invalidate();

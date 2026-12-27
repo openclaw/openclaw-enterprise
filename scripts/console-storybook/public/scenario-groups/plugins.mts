@@ -589,7 +589,11 @@ export function pluginImportScenarios(draft: string) {
       description: "Choose a scope and import one or more plugins from a marketplace.",
       steps: [
         "Preview any .tgz file to simulate a marketplace archive, or load https://github.com/example/plugins from GitHub.",
-        "Search for weekly-reports, select it, clear the search and select all available plugins.",
+        "Expand weekly-reports. Set Description to weekly-set reports, clear MCP server reports and uncheck weekly-reports. Keep weekly-summary checked.",
+        "Expand meeting-notes. Set Description to weekly-set notes, clear summarize-meeting and search for weekly-set.",
+        "Replace the meeting-notes description with New notes one character at a time. Finish typing without losing focus. Press Tab and check Select all matching without changing the search.",
+        "Check for 1 selected. Preview package should show only weekly-reports with weekly-summary. Choose Show all and confirm summarize-meeting and the reports server are still unchecked.",
+        "Reset the story and load the marketplace again. Search for weekly-reports, select it, clear the search and select all available plugins.",
         "Expand weekly-reports, edit its display name and description, and clear the reports server checkbox.",
         "Preview both plugins. Publish and confirm weekly-reports kept its skill and omitted the server.",
       ],
