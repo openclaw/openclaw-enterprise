@@ -24,53 +24,49 @@ are for review, not maintainer decisions.
 
 ## Motivation
 
-[Agent provisioning](../../docs/flows/agent-provisioning.md) creates a
-Configuration and an Agent, then deploys a revision. Rebuilding a standalone
-Gateway this way does not bring over its sessions. Copying its home directory
-would also copy sign-ins and local authority. [SSH Compute](../../docs/reference/drivers/ssh-compute.md)
-creates Linux systemd units and refuses units it does not own.
+[Provisioning](../../docs/flows/agent-provisioning.md) omits existing sessions.
+Copying the Gateway home would transfer sign-ins and grants.
+[SSH Compute](../../docs/reference/drivers/ssh-compute.md) refuses foreign units.
 
 ## Goals and limits
 
-Support one native OpenClaw agent (`main`) with SQLite state and a default
-workspace in the first release. Target a Dedicated OpenClaw Agent on
-single-cluster Kubernetes Compute with a [worker-capable Sandbox](../../docs/reference/harness-execution.md#native-worker-support). This keeps [one Gateway per Agent](../../docs/design.md#details)
-and separate Gateway and Harness storage. Refuse other layouts before creating
-resources. Do not merge histories, replace an existing Agent, or resume active
-work on two hosts.
+Start with one native `main` Agent, SQLite and the default workspace. Use
+Dedicated OpenClaw on single-cluster Kubernetes with a [worker-capable Sandbox](../../docs/reference/harness-execution.md#native-worker-support).
+Keep [one Gateway per Agent](../../docs/design.md#details) and separate Harness storage.
+Refuse other layouts before provisioning. Never merge histories, replace an
+Agent or run both copies.
 
 ## Proposal
 
+### Check versions without uploading
+
+Propose `occ agent import --check-target-version --archive FILE` before preview.
+The CLI verifies a full backup locally. Only its version and a request ID go to
+OCC. A match does not authorize restore. Keep `--check` read-only.
+
 ### Migrate: preview before creating an Agent
 
-1. The operator pauses writes and takes a full `openclaw backup create --verify`
-   archive. Keep the source stopped for the final capture and cutover. Databases
-   are consistent individually, not as a group. Keep the original for recovery.
-2. Proposed `occ agent import --archive FILE --name NAME` previews the import in
-   the selected Namespace. Show the destination and ask before uploading a
-   sensitive archive. After authorization, stream it into isolated, encrypted
-   storage owned by Compute. Reject URLs and server paths. Require Installation
-   limits for upload bytes, expanded bytes, entries and retention time. Stop at
-   the first exceeded limit. Check space on each destination volume separately.
-3. A network-isolated helper in the selected runtime image runs
-   `openclaw backup verify` on the stored bytes. Require a complete SQLite
-   inventory. Reject unsafe paths, links, duplicate entries, config-only and
-   local-companion backups, PostgreSQL stores and unsupported schemas. Do not
-   execute archived code, load plugins or resolve host secrets. Protect every
-   temporary copy as described below.
-4. Compare manifest `runtimeVersion` with the image's OpenClaw package version,
-   not the OCE release. Reject missing, older or newer versions before restore.
-   For example: **Backup 2026.12.13 requires a matching runtime; target is
-   2026.12.14. Select a matching image or upgrade a separate copy of the source
-   and make a new backup.** Recheck the image digest before deployment.
-5. Read `openclaw.json` and its archived includes. Build a new
-   [Configuration](../../docs/reference/configuration.md) from recognized,
-   nonsecret settings only. Use the normal schema and selected Driver checks.
-   Show each setting's path, disposition, reason and remedy, never its value.
-   For example, keep a supported model, replace `gateway.bind` and
-   `gateway.auth` with managed settings, and flag host plugins and external
-   paths. Report missing files and excluded transcripts. Block apply on missing
-   required data or unresolved credentials. Require confirmation for omissions.
+1. Stop writes before `openclaw backup create --verify`. Databases are consistent
+   individually. Keep the source stopped through cutover and retain it for recovery.
+2. `occ agent import --archive FILE --name NAME` shows the destination and asks
+   for upload consent. After authorization, stream into encrypted Compute staging.
+   Reject URLs and server paths. Enforce Installation limits on uploaded bytes,
+   expansion, entries and retention. Check each destination volume separately.
+3. Run `openclaw backup verify` without network access in the target image. Require a complete
+   SQLite inventory. Reject unsafe or duplicate paths, links, config-only or
+   local-companion backups, PostgreSQL and unsupported schemas. Never execute
+   archived code, load plugins or resolve host secrets.
+4. Compare manifest `runtimeVersion` with the installed OpenClaw package, not
+   the OCE release. Reject missing or unequal versions. For example: **Backup
+   2026.12.6 requires a matching runtime; target is 2026.12.14. Select a matching
+   image or upgrade a separate source copy and back it up again.** Recheck the
+   image digest before deployment.
+5. Build a new [Configuration](../../docs/reference/configuration.md) from recognized
+   nonsecret settings in `openclaw.json` and archived includes. Apply normal
+   schema and Driver checks. Report paths, decisions, reasons and remedies, never
+   values. Replace `gateway.bind` and `gateway.auth`. Flag host paths, plugins,
+   missing files and excluded transcripts. Require confirmation for omissions.
+   Block apply on missing required data or unresolved credentials.
 
 ### Protect the archive and every temporary copy
 
@@ -206,19 +202,24 @@ If cutover fails, stop and isolate the target before restarting the source.
 
 ### Attach: design only
 
-Propose an enrolled-host Compute Driver. An operator pairs one existing Gateway
-with one Agent using a short-lived challenge and local confirmation. A host
-service authenticates outbound to OCE, proves the Gateway identity and reports
-its supervisor and supported operations. Use launchd on macOS and systemd on
-Linux. The host owns its files and service. OCE authorizes configuration,
-restart and health checks for the enrolled instance only. Refuse unsupported
-policy or credential delivery. On disconnect, show unknown health and withhold
-new operations. Detach revokes management access and leaves the original
-service and data intact. A URL or SSH login alone proves no ownership.
+Propose an enrolled-host Compute Driver. A short-lived challenge and local
+confirmation bind one Gateway to one Agent. The host service authenticates
+outbound, proves instance identity and reports supervision and capabilities
+(launchd on macOS, systemd on Linux). The host retains files and service.
+Authorize configuration, restart and health checks only for that instance.
+Refuse unsupported policy or credential delivery. Disconnect means unknown
+health and no new operations. Detach revokes access without deletion. Neither
+a URL nor SSH establishes ownership.
 
 ## Interface changes
 
 ### APIs
+
+`POST /namespaces/:namespaceId/agents/import-version-checks` accepts only
+`{requestId, backupVersion}`. Return a work handle. `GET` on that route plus
+`/:checkId` returns
+status, expiry and, on completion, both versions and the comparison. Refuse
+changed input on replay. Never issue a preview ID or archive digests.
 
 `POST /namespaces/:namespaceId/agents/import-preview` accepts the archive,
 name, model and Source IDs. Return the preview ID, expiry, redacted report,
@@ -242,13 +243,17 @@ preview atomically with queuing. Job cleanup has a separate deadline.
 
 ### IAM
 
-Require Namespace `agent:create` and `configuration:create` before upload.
+Require Namespace `agent:create` and `configuration:create` before upload and
+for version checks. Reauthorize the original actor at dispatch and result read.
 Check `credential_source:create` for enrollment and `credential_source:operate`
 on each selected Source. Preserve [provisioning checks](../../packages/occ/src/agent-provisioning-requests.ts),
 including exact Agent deployment authority and Agent principal grants. Recheck
 before effects. Audit actor, destination, result and denials without content.
 
 ### Database entities
+
+Queue one version check per Installation, Namespace, actor and request ID.
+Bind the result to the image digest. Expire it after 15 minutes.
 
 Persist preview ownership, expiry and opaque staging references in PostgreSQL.
 Bind the confirmed selection digest to one request. Keep the manifest and all
@@ -259,6 +264,12 @@ approved files through the protected handoff. Only the live destination keeps
 the approved copy after cleanup. Retain restore status and volume identities.
 
 ### Driver contracts
+
+Add optional Compute support for measuring the selected Gateway package before
+provisioning. Only the worker starts a bounded, isolated Kubernetes Job. Read
+the installed package in the immutable image. Refuse unsupported placements,
+unverified results and changed images. Delete the Job on every outcome and
+reconcile interrupted cleanup. Version inspection needs no archive storage.
 
 Extend [Compute](../../packages/contracts/src/drivers/compute/index.ts) with
 optional initial-state support: validate placement and capacity, accept an
@@ -283,8 +294,8 @@ without destruction. Keep SSH ownership checks unchanged.
 
 ## Simplifications
 
-Reuse provisioning, Credential Sources and deployment status. Settings alone
-lose history. In-place adoption needs remote control and revocation.
+Reuse provisioning, Credential Sources and deployment status. Image tags
+cannot establish the installed package version.
 
 ## Acceptance Criteria
 
@@ -300,9 +311,9 @@ Kubernetes Compute and a matching runtime. No criteria have been verified yet.
   start. Verify the running Agent's histories and workspace before and after
   Pod replacement. With a test provider credential, continue an imported
   conversation and verify the model's reply. Record missing model proof separately.
-- **AC-2:** Make another backup with an older OpenClaw release. Verify the
-  refusal names both versions and the remedy. Also try corruption, an unsupported
-  layout, a wrong Namespace and a grant revoked after preview. Verify actionable
+- **AC-2:** Before upload, verify a matching version and refuse an older backup
+  with both versions and a remedy. Verify Job cleanup. Repeat at preview.
+  Try corruption, unsupported layouts, a wrong Namespace and grant revocation. Check
   errors, audited denials, no unauthorized writes and no Gateway start.
 - **AC-3:** Apply from a fresh CLI. Lose the admission reply and replay after
   cleanup. Expect one handle and one Agent. Refuse changed choices and expired
