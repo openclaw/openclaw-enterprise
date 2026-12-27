@@ -2989,8 +2989,7 @@ function renderAgentForm(
     ),
     heading: false,
     isCurrent: () => context.isCurrent(),
-    onUnreadable: () =>
-      configurationError.show("Correct the Configuration JSON before you switch to Settings."),
+    onUnreadable: configurationError.show,
   });
   const inSettingsView = (node: Node) =>
     configurationViews.head.contains(node) || configurationViews.settings.contains(node);

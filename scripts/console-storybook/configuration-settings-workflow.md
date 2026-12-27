@@ -15,7 +15,10 @@ They do not call OCC, and they do not prove that a runtime accepts a document.
    and select `debug`. Select **JSON** and check `logging.level`. Return to
    **Settings**, select **Reset to default** on the row, and check that the
    JSON no longer has `logging`. Change the setting again, then select
-   **Save Configuration**.
+   **Save Configuration**. Reopen the editor in **JSON**. Add
+   `"futureSection":{"amount":9007199254740993}` at the top level.
+   Select **Settings** and check the rounding message and unchanged text.
+   Replace the number with `9.50e-2` and check that **Settings** opens.
 3. Compare **Settings search with matches** and **Settings search with no
    match**. Use Down, Up, Enter, and Escape in the search.
 4. Open **Settings view with a key the schema does not have**. Check the line

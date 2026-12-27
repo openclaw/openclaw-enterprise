@@ -113,9 +113,9 @@ choice with the admitted Configuration and plugins.
 **Edit current Configuration** never copies historical values. Versions outside
 the newest page appear unreadable until an audited read (D758).
 
-On Save, `parseEditor(true)` preserves invalid JSON. Keep the caret at the reported
-syntax error. Show the message alongside it when space permits. Reduce oversized
-numbers like `1e400`.
+On Save, `parseEditor(true)` preserves invalid JSON and numbers that would
+change on serialization. Place the caret at syntax errors and show the
+message alongside when space permits.
 
 `detail.mts:saveConfiguration` rereads Agent and Configuration before PATCHing
 `{ values, expectedGeneration }`, preserving `secretBindings`. Confirm Configuration/Namespace

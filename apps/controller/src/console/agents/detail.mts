@@ -8253,8 +8253,7 @@ export async function renderAgentDetail(
       json: jsonField,
       schema: readConfigurationSchema,
       isCurrent: () => context.isCurrent(),
-      onUnreadable: () =>
-        editorError.show("Correct the Configuration JSON before you switch to Settings."),
+      onUnreadable: editorError.show,
     });
     // The editor opens in the view the reader last chose, which a read-only view may have set.
     function openEditor() {

@@ -173,7 +173,10 @@ call this function with their JSON editor. It returns the header row and the
 element that holds the form. An edit in the form writes the editor and sends its
 `input` event. The host calls `sync` after it writes the editor itself, for
 example for a safety toggle, a model selection, or **Reset template**. The form
-then shows the new text. JSON that the form cannot read shows the JSON view.
+then shows the new text. JSON that the form cannot read stays in the JSON view.
+Before entering Settings, `jsonNumberProblem` also checks the original number
+tokens for rounding or loss to zero. The JSON view keeps the draft and shows
+the same correction as Save when the reader selects Settings.
 
 Create Agent passes no heading, because its tab names the document. Its form
 element contains the view, so `outsideForms` gives each setting control an empty

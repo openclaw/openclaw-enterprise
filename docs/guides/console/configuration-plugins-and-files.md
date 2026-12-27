@@ -101,10 +101,17 @@ JSON view stays. Select **Settings** to try again.
 Create Agent has the same two views on its **Configuration** tab. There, Enter
 in a setting changes the setting and does not create the Agent.
 
-If a number such as `1e400` exceeds JavaScript's finite range, the Console stops
-the save, keeps your draft, and shows the error under **Configuration JSON**.
-Replace the value with a number closer to zero, then select **Save Configuration**
-again.
+Before switching to **Settings** or saving, the Console checks whether writing
+the JSON would change any number, even in a field the form doesn't show.
+If so, it keeps the original text and explains the problem under
+**Configuration JSON**. Correct the value and try again.
+
+- Reduce the magnitude of an overflowing number such as `1e400`.
+- A tiny number such as `1e-400` would become zero. Enter zero only if you mean it.
+- A long identifier such as `9007199254740993` would be rounded. Quote it
+  only if the setting accepts text. For measurements, use fewer significant digits.
+
+Equivalent spellings such as `9.50e-2` and `0.095` are accepted.
 
 If a draft contains `security.preset`, remove that field in **Edit Configuration**.
 If you used `corporate`, set the restrictions you relied on explicitly before

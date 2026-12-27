@@ -1,4 +1,4 @@
-import { button, element, field, setFieldError } from "../dom.mjs";
+import { button, element, field, jsonNumberProblem, setFieldError } from "../dom.mjs";
 
 // The Settings view of an Agent Configuration, generated from the OpenClaw runtime's JSON Schema
 // and UI hints over the same document as the Configuration JSON editor. One row across the top
@@ -2092,14 +2092,13 @@ export function editableConfigurationViews({
   /** False once the host's page is gone, when a late schema is dropped. */
   isCurrent: () => boolean;
   /** The reader chose Settings while the JSON cannot be read: say so under the editor. */
-  onUnreadable: () => void;
+  onUnreadable: (message: string) => void;
 }) {
   const settings = element("div", { hidden: true });
   let form: ConfigurationSettings | undefined;
   // The editor text the form shows.
   let shown: string | undefined;
-  // The document Settings can show and write back: an object, with no number JSON cannot hold
-  // (1e999 reads as Infinity and would be written as null).
+  // Keep the reviver traversal so Settings still leaves deeply nested drafts in JSON.
   function parse(): Document | undefined {
     try {
       const parsed: unknown = JSON.parse(editor.value, (_key, value: unknown) => {
@@ -2114,11 +2113,19 @@ export function editableConfigurationViews({
     }
   }
   // Shows a view's content. Settings needs the schema and JSON it can read.
-  function reveal(view: ConfigurationView) {
+  function reveal(view: ConfigurationView, report = false) {
     if (view === "settings") {
       const loaded = head.schema();
+      if (!loaded) {
+        return false;
+      }
+      // Even an unrelated setting rewrites the whole draft, including unknown keys.
       const parsed = parse();
-      if (!loaded || parsed === undefined) {
+      const problem = parsed && jsonNumberProblem(editor.value);
+      if (!parsed || problem) {
+        if (report) {
+          onUnreadable(problem ?? "Correct the Configuration JSON before you switch to Settings.");
+        }
         return false;
       }
       if (form) {
@@ -2150,17 +2157,7 @@ export function editableConfigurationViews({
     settings.hidden = view !== "settings";
     return true;
   }
-  const head = configurationHead(
-    schema,
-    (view) => {
-      const revealed = isCurrent() && reveal(view);
-      if (!revealed && isCurrent()) {
-        onUnreadable();
-      }
-      return revealed;
-    },
-    heading,
-  );
+  const head = configurationHead(schema, (view) => isCurrent() && reveal(view, true), heading);
   // A view the host chooses, not the reader: the choice is not remembered.
   function show(view: ConfigurationView) {
     if (reveal(view)) {

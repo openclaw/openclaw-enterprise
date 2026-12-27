@@ -337,25 +337,52 @@ export function jsonObjectDiagnostic(text: string): JsonObjectDiagnostic {
       message: "Enter a valid JSON object, not an array or a single value.",
     };
   }
-  // JSON.parse accepts numbers outside the supported range; JSON.stringify would silently
-  // replace them with null. Walk iteratively so deep drafts do not exhaust the call stack.
-  const pending: unknown[] = [parsed];
-  while (pending.length > 0) {
-    const value = pending.pop();
-    if (typeof value === "number" && !Number.isFinite(value)) {
-      return {
-        kind: "number-range",
-        message: "A number is too large or too small to save. Use a number closer to zero.",
-      };
-    }
-    if (value !== null && typeof value === "object") {
-      const children: unknown[] = Object.values(value);
-      for (const child of children) {
-        pending.push(child);
-      }
-    }
+  const problem = jsonNumberProblem(text);
+  if (problem) {
+    return { kind: "number-range", message: problem };
   }
   return { kind: "valid", value: parsed as Record<string, unknown> };
+}
+
+// Call after parsing a JSON object. The parsed numbers alone cannot tell us whether
+// a large integer was rounded or a nonzero input was read as zero.
+export function jsonNumberProblem(text: string): string | undefined {
+  let problem: string | undefined;
+  scanJson(text, (token) => {
+    problem ??= numberProblem(token);
+  });
+  return problem;
+}
+
+function numberProblem(token: string): string | undefined {
+  const value = Number(token);
+  if (!Number.isFinite(value)) {
+    return "A number is too large or too small to save. Use a number closer to zero.";
+  }
+  const saved = String(value);
+  if (token === saved || decimalMagnitude(token) === decimalMagnitude(saved)) {
+    return undefined;
+  }
+  return value === 0
+    ? "A nonzero number would be saved as zero. Use a number farther from zero or enter zero."
+    : "A number would be rounded. Use fewer significant digits or quote it if the setting accepts text.";
+}
+
+// Compare decimal values without expanding powers of ten. Formatting may change (9.50e-2
+// becomes 0.095), and only zero can lose its sign when a finite number is serialized.
+function decimalMagnitude(token: string): string {
+  const [mantissa = "", exponent = "0"] = token.split(/[eE]/);
+  const [whole = "", fraction = ""] = mantissa.split(".");
+  const digits = (whole + fraction).replace(/^-?0*/, "");
+  if (!digits) {
+    return "0";
+  }
+  let end = digits.length;
+  while (digits[end - 1] === "0") {
+    end -= 1;
+  }
+  const power = Number(exponent) - fraction.length + digits.length - end;
+  return `${digits.slice(0, end)}e${power}`;
 }
 
 // The offset of the first character that breaks the JSON grammar (RFC 8259), `text.length` when
@@ -364,6 +391,10 @@ export function jsonObjectDiagnostic(text: string): JsonObjectDiagnostic {
 // any error), so the position comes from this scan, not from the message (finding 1939). It
 // keeps its own stack of open containers, so deep nesting cannot overflow the call stack.
 export function jsonErrorOffset(text: string): number | undefined {
+  return scanJson(text);
+}
+
+function scanJson(text: string, onNumber?: (token: string) => void): number | undefined {
   const end = text.length;
   const containers: string[] = [];
   let i = 0;
@@ -413,6 +444,7 @@ export function jsonErrorOffset(text: string): number | undefined {
     return false;
   };
   const number = () => {
+    const start = i;
     if (text[i] === "-") {
       i += 1;
     }
@@ -432,8 +464,11 @@ export function jsonErrorOffset(text: string): number | undefined {
       if (text[i] === "+" || text[i] === "-") {
         i += 1;
       }
-      return digits();
+      if (!digits()) {
+        return false;
+      }
     }
+    onNumber?.(text.slice(start, i));
     return true;
   };
   // Matched character by character, so "tr}" fails at the "}".

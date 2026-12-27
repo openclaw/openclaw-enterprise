@@ -198,7 +198,9 @@ Create Agent, select **Enter model ID manually** if a model list is shown.
 Change **Model ID** and leave the field: the rejected JSON must remain unchanged.
 Restore the original Model ID before retrying.
 
-Replace only `1e400` with `2`. Save or create, then inspect the Configuration for
+Replace `1e400` with `1e-400`. Try **Settings**, then save or create. Check that
+the message explains the change to zero and that the original JSON remains.
+Replace the number with `2`. Save or create, then inspect the Configuration for
 `[1,2,3]`. Capture the rejection and successful correction. These stories use
 simulated saves; they do not prove Controller persistence or runtime behavior.
 

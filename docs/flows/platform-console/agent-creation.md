@@ -114,7 +114,7 @@ Harness, and execution mode. Authentication can still change, clearing the prior
 credential and showing the new method's fields without changing the model or JSON.
 
 `canMergeModelCatalog` rejects malformed `models.providers.<provider>.models` before merging selections.
-`readModelConfiguration` rejects infinite values like `1e400` before serialization replaces them with `null`.
+`readModelConfiguration` rejects numbers that serialization would round, turn into zero or replace with `null`.
 Both preserve the draft, focus **Configuration JSON** and prevent writes.
 [Correct the indicated field and retry](../../reference/console/create-and-deploy.md#create-an-agent).
 

@@ -46,9 +46,9 @@ as the reason Dedicated OpenClaw is disabled.
 
 4. Check that the models share a provider and Harness. [Session choices](../harness-execution.md#native-runtime-selection) do not trigger automatic fallback. Model changes keep
    unrelated JSON and authored `plugins.allow`/`plugins.deny`. **Configuration** → **Reset template** replaces them.
-   If a malformed provider list, malformed Codex `plugins.allow`, or a number
-   outside JavaScript's finite range blocks a JSON rewrite, the form keeps the draft
-   and focuses **Configuration JSON**. Fix or remove the malformed field, or replace `1e400` with a finite value; retry.
+   A malformed provider list, malformed Codex `plugins.allow`, or a number that would
+   change on save blocks a JSON rewrite. The form keeps the draft and focuses
+   **Configuration JSON**. Correct the indicated value and try again.
    Provider lists take model objects with string `id` values in an array.
    `plugins.allow` takes a string array.
 5. **Repositories** (optional). [Set access](repository-access.md) for up to
