@@ -100,13 +100,14 @@ test(
       },
     });
     const { pool, state } = fixture;
-    const otherWork = await pool.query(
-      "SELECT 1 FROM occ.controller_work WHERE state IN ('queued', 'claimed') LIMIT 1",
-    );
-    assert.equal(otherWork.rowCount, 0, "use a fresh disposable database for this queue");
     const { namespace, provisioning } = await admitProvisioning(fixture);
     namespaceId = namespace.id;
     const { workId, url } = provisioning;
+    // Namespace bootstrap runs the worker first. Only the admitted job should still be pending.
+    const pending = await pool.query<{ idempotency_key: string }>(
+      "SELECT idempotency_key FROM occ.controller_work WHERE state IN ('queued', 'claimed')",
+    );
+    assert.deepEqual(pending.rows, [{ idempotency_key: workId }]);
     await fixture.startWorker();
     const revisionId = await waitFor("first deployment to succeed", () => deployed, 30_000);
     await fixture.stopWorker();
