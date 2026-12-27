@@ -3872,6 +3872,76 @@ for (const [status, code] of [
   });
 }
 
+test("a successful log refresh does not hide a pending download failure", async (t) => {
+  const { page, logs, pane, requests, logReads } = await openAuthorizedRuntimeLogs(
+    t,
+    "download-refresh",
+    "initial output",
+  );
+  const [first] = logRequests(requests, logs.revisionId);
+  assert.ok(first);
+  const download = page.getByRole("button", { name: "Download", exact: true });
+  const logError = page.locator(".log-error");
+  let files = 0;
+  page.on("download", () => {
+    files += 1;
+  });
+  const requestId = `req_${randomUUID()}`;
+  for (const [failure, message] of [
+    [
+      apiErrorResponse(504, "RUNTIME_LOGS_TIMEOUT", "The read timed out.", { requestId }),
+      `The read timed out. Try again. Request ID: ${requestId}`,
+    ],
+    [
+      { status: 200, contentType: "text/html", body: "<!doctype html><title>Sign in</title>" },
+      "Runtime status or logs are unavailable. Try again shortly.",
+    ],
+    [
+      rateLimitedResponse(3),
+      `Too many requests. Try again in 3 seconds. Request ID: ${rateLimitRequestId}`,
+    ],
+  ] as const) {
+    const before = logReads();
+    const release = await holdGet(
+      t,
+      page,
+      revisionLogRead(logs, "download"),
+      () => download.click(),
+      failure,
+    );
+    // The exact same query must commit its new rows before the older download fails.
+    const output = `refreshed before HTTP ${failure.status}`;
+    logs.computeDriver.state.lines = [line(2, output)];
+    const [refresh] = await Promise.all([
+      responseTo(page, "GET", `${logs.fixture.origin}${first.path}`),
+      page.getByRole("button", { name: "Refresh logs" }).click(),
+    ]);
+    assert.equal(refresh.status(), 200);
+    const row = pane.getByText(output, { exact: true });
+    await row.waitFor();
+    assert.equal(await logError.isHidden(), true);
+
+    assert.equal((await release()).response.status(), failure.status);
+    await waitForIdleFetches(page);
+    assert.equal(await logError.isVisible(), true);
+    assert.equal(await logError.textContent(), message);
+    if (failure.status === 429) {
+      await page.clock.runFor(2_999);
+      assert.equal(await logError.textContent(), message);
+      await page.clock.runFor(1);
+      await waitForIdleFetches(page);
+      assert.equal(
+        await logError.textContent(),
+        `Too many requests. You can try again now. Request ID: ${rateLimitRequestId}`,
+      );
+    }
+    assert.equal(await row.isVisible(), true);
+    assert.equal(await download.isEnabled(), true);
+    assert.equal(logReads(), before + 2, "no automatic retry of either manual read");
+    assert.equal(files, 0);
+  }
+});
+
 async function sandboxLogsFixture(t: TestContext) {
   const computeDriver = createRuntimeLogComputeDriver({
     sandboxNamespaceName: () => "tenant-console",

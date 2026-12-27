@@ -621,7 +621,7 @@ export function renderAgentLogs(
   let deferredTailTop: number | undefined;
   let statusTimer: number | undefined;
   let reading = false;
-  // A newer pane read owns feedback, even for the same query. It does not revoke a download.
+  // Protect a newer pane error, even for the same query, without revoking a download.
   let logReadGeneration = 0;
   // Counts status reads. A newer read supersedes one in flight: its answer, success or
   // failure, may predate a revocation the newer one sees.
@@ -1327,9 +1327,10 @@ export function renderAgentLogs(
         context.onExpired();
         return;
       }
+      // A successful refresh leaves no error to protect. The failed download still needs a reason.
       if (
         accessGeneration === downloadAccessGeneration &&
-        (error.status === 403 || readGeneration === logReadGeneration)
+        (error.status === 403 || readGeneration === logReadGeneration || logError.hidden)
       ) {
         showLogReadError(error, source, { manualRead: true });
       }
