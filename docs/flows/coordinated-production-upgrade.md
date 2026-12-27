@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: "2026-12-22"
-last_updated_session: "authoring-run/05f3615f-a3eb-4424-9444-f79758d4ee32"
+updated: "2026-12-27"
+last_updated_session: "authoring-run/3870f749-fcb2-441a-8186-9edac256f828"
 ---
 
 # Production image upgrade flow
@@ -118,10 +118,10 @@ cover registration wrapping, [added cluster exclusions](../guides/deploy/one-off
 and retired `agentNativeAdmin.sharedCookieDomain`.
 Immutable switches require string keys.
 
-For separate stock Strands Box images, `preview_inputs` blocks fresh runtime
-selection locally. `check_stock_box_images` checks before evidence allocation
-and after matching the live Secret. This guard skips controller-only upgrades
-and prepared recovery. Preparation rejects extra active Deployments or
+`preview_inputs` rejects fresh runtime selections that replace separate stock
+Strands Box images or invalidate `images.gatewayManifestBase64`. `check_runtime_images`
+rechecks before evidence allocation and after matching the live Secret.
+Controller-only upgrades and prepared recovery skip this guard. Preparation rejects extra active Deployments or
 StatefulSets matching the drain selector.
 
 `read_restart_inventory` rejects incomplete inventory and pending deployments.
@@ -427,6 +427,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 11:34: Block stale Gateway manifests before runtime upgrades. (authoring-run/3870f749-fcb2-441a-8186-9edac256f828 - a09d1a85386e8373e11a93bb016aad3713b892fc)
 
 - 2026-12-22 22:14: Retain owner checks with managed retirement preflight. (authoring-run/05f3615f-a3eb-4424-9444-f79758d4ee32 - 71da6bf7c9fad7565a56f31b04a2b746a5d8c219)
 
