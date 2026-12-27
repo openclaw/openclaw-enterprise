@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/db7e4497-50da-4cd6-bd39-e769ddd395e6
+last_updated_session: authoring-run/3d70ad52-a827-4bc0-89ce-08637a74c2df
 ---
 
 # Gateway backup check and credential preparation flow
@@ -218,12 +218,10 @@ sends only that ID and the version to the Namespace version-check route.
 `packages/occ/src/agent-provisioning-requests.ts:checkGatewayImportVersion`
 requires both create grants, Namespace readiness and Compute support. Under
 the Namespace lock it rejects changed inputs and reuses an exact request.
-Before startup, `scripts/migration-history.mjs:catalogAtMigrationCount` identifies
-the 163-entry predecessor. The migrator checks its catalog before applying
-[0166](../../migrations/0166_gateway_version_checks.sql). The PostgreSQL queue
-admits one active check per Namespace and freezes the
-version and selected image digest. GET checks the actor, grants and 15-minute
-expiry without starting work.
+The migrator verifies the predecessor catalog before [0166](../../migrations/0166_gateway_version_checks.sql).
+Only version checks use the new queue fields. Existing work can still run before
+migration. PostgreSQL admits one active check per Namespace and freezes both
+version and image digest. GET rechecks actor, grants and 15-minute expiry.
 
 `apps/controller/src/worker.ts:processGatewayVersion` cleans up an earlier
 attempt, reauthorizes and invokes Compute under a renewable claim.
@@ -294,6 +292,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 13:54: Isolate version work from ordinary queue writes (authoring-run/3d70ad52-a827-4bc0-89ce-08637a74c2df - 002ce9c5c047b2162553dc1421469d49095c2b54)
 
 - 2026-12-27 13:29: Wait for Pod and Job completion (authoring-run/db7e4497-50da-4cd6-bd39-e769ddd395e6 - 9fc973d7de46cd0adf8c01cd3366ee5e69ac580c)
 

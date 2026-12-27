@@ -268,8 +268,12 @@ function withdrawnStandingMaintenanceSql(source: string): string {
 
 // Release-only work must remain claimable even if the final attempt crashes.
 function durableCleanupSql(alias: string): string {
-  return `((${alias}.work_kind = 'gateway_version' AND ${alias}.gateway_version_started
-      AND NOT (${alias}.gateway_creation_resolved AND ${alias}.gateway_creation_receipt IS NULL)) OR ${repositoryCleanupSql(alias)} OR
+  // Ordinary queue operations also run while preparing an upgrade, before the
+  // version columns exist. Only inspect those fields on a version-check row.
+  return `(CASE WHEN ${alias}.work_kind = 'gateway_version' THEN
+      to_jsonb(${alias}) @> '{"gateway_version_started":true}'::jsonb
+      AND NOT (to_jsonb(${alias}) @> '{"gateway_creation_resolved":true,"gateway_creation_receipt":null}'::jsonb)
+    ELSE false END OR ${repositoryCleanupSql(alias)} OR
     (${alias}.agent_target IS NOT DISTINCT FROM '${CREDENTIAL_WITHDRAWAL_TARGET}'
       AND starts_with(${alias}.idempotency_key, 'agent_revision:' || ${alias}.revision_id ||
         ':reconcile:${CREDENTIAL_WITHDRAWAL_TARGET}:platform-')))`;
@@ -971,19 +975,29 @@ export class PostgresWorkQueue {
     }
     const availableAt = input.availableAt === undefined ? null : asDate(input.availableAt);
 
+    const versionCheck = kind === "gateway_version";
+    if (
+      !versionCheck &&
+      (input.backupVersion !== undefined || input.gatewayImageDigest !== undefined)
+    ) {
+      throw new ScopeViolationError(
+        "Only a Gateway version check can specify a backup version and image digest.",
+      );
+    }
+    const versionInputs = versionCheck ? [input.backupVersion, input.gatewayImageDigest] : [];
     const insert = `INSERT INTO occ.controller_work (
          work_kind, idempotency_key, namespace_id, agent_id, revision_id, actor_id, namespace_target,
-         agent_target, backup_version, gateway_image_digest,
+         agent_target, ${versionCheck ? "backup_version, gateway_image_digest," : ""}
          state, available_at, attempt_count, created_at, updated_at
        ) VALUES (
-         $1, $2, $3, $4, $5, $6, $7, $8, $11, $12,
+         $1, $2, $3, $4, $5, $6, $7, $8, ${versionCheck ? "$11, $12," : ""}
          'queued', COALESCE(
            $9::timestamptz,
            clock_timestamp() + COALESCE($10::double precision, 0) * interval '1 millisecond'
          ), 0,
          clock_timestamp(), clock_timestamp()
        )
-       ON CONFLICT ${kind === "gateway_version" ? "" : "(idempotency_key)"} DO NOTHING
+       ON CONFLICT ${versionCheck ? "" : "(idempotency_key)"} DO NOTHING
        RETURNING *`;
     const parameters = [
       kind,
@@ -996,8 +1010,7 @@ export class PostgresWorkQueue {
       agentTarget,
       availableAt,
       delayMs ?? null,
-      input.backupVersion ?? null,
-      input.gatewayImageDigest ?? null,
+      ...versionInputs,
     ];
     const inserted = await this.client.query(insert, parameters);
 
@@ -1024,8 +1037,7 @@ export class PostgresWorkQueue {
           OR work_kind IS DISTINCT FROM $6::text AS owner_conflict,
           namespace_target IS DISTINCT FROM $7::text
           OR agent_target IS DISTINCT FROM $8::text
-          OR backup_version IS DISTINCT FROM $9::text
-          OR gateway_image_digest IS DISTINCT FROM $10::text AS target_conflict
+          ${versionCheck ? "OR backup_version IS DISTINCT FROM $9::text OR gateway_image_digest IS DISTINCT FROM $10::text" : ""} AS target_conflict
        FROM occ.controller_work
        WHERE idempotency_key = $1`,
       [
@@ -1037,8 +1049,7 @@ export class PostgresWorkQueue {
         kind,
         namespaceTarget,
         agentTarget,
-        input.backupVersion ?? null,
-        input.gatewayImageDigest ?? null,
+        ...versionInputs,
       ],
     );
     const row = existing.rows[0];
@@ -1539,7 +1550,7 @@ export class PostgresWorkQueue {
              completed_at = clock_timestamp(),
              reason_code = $5::text,
              result_data = $6::jsonb,
-             gateway_package_version = $8::text,
+             ${result.gatewayPackageVersion === undefined ? "" : "gateway_package_version = $8::text,"}
              updated_at = clock_timestamp()
          WHERE idempotency_key = $1
            AND state = 'claimed'
@@ -1555,7 +1566,7 @@ export class PostgresWorkQueue {
         reasonCode,
         resultData === undefined ? null : JSON.stringify(resultData),
         result.candidateStopped ? JSON.stringify({ candidateStopped: true }) : null,
-        result.gatewayPackageVersion ?? null,
+        ...(result.gatewayPackageVersion === undefined ? [] : [result.gatewayPackageVersion]),
       ],
     );
     if (completed.rows.length === 0) {
