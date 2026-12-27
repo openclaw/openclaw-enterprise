@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import {
   access,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -14,7 +15,7 @@ import {
 } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -575,11 +576,15 @@ test(
     await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
     const verified = await execute("openclaw", ["backup", "verify", archive, "--json"], source);
     const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
+    // Exercise the actual verifier from a different cwd than its private staging
+    // directory. A relative TMPDIR must resolve against the operator's cwd.
+    const scratch = await mkdtemp(join(root, "import-scratch-"));
     const check = (file) =>
       execute(occ, ["agent", "import", "--check", "--archive", file, "-o", "json"], {
-        cwd: repository,
+        cwd: root,
         env: {
           PATH: verifierPath,
+          TMPDIR: basename(scratch),
           OCC_NAMESPACE: namespaceId,
           OCC_URL: `http://127.0.0.1:${apiPort}`,
           OCC_SERVICE_KEY_FILE: state.keyPath,
@@ -595,6 +600,7 @@ test(
       imported: false,
     });
     assert.equal(report.stderr, "");
+    assert.deepEqual(await readdir(scratch), []);
     // A verified config-only archive has an empty SQLite inventory. It cannot
     // supply the Gateway state needed for migration.
     const settings = join(root, "private-config-only.tar.gz");
@@ -619,6 +625,7 @@ test(
       assert.equal(error.stdout, "");
       return true;
     });
+    assert.deepEqual(await readdir(scratch), []);
     assert.deepEqual(await inventory(), resourcesBefore);
   },
 );

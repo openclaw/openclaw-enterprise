@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/56897526-c5f9-4979-ab05-c4efb285c108
+last_updated_session: authoring-run/dd7982c2-7a0e-439b-98f9-3a31a9d6b1dd
 ---
 
 # Gateway backup check flow
@@ -55,8 +55,15 @@ The check does not establish permission to create resources.
 ### 2. Verify without uploading
 
 `internal/occcli/agent_import_archive.go:verifyLocalGatewayBackup` copies the
-archive to a private directory. The CLI scans the expanded archive, including
-data after the tar terminator, before the verifier can write SQLite scratch.
+archive to a private directory under the absolute temporary root. The archive
+argument, verifier working directory, home and scratch paths remain absolute
+even with a relative `TMPDIR`. Before starting OpenClaw, the CLI counts every
+tar member, including directories and nonmatching entries. It refuses more
+than 16,384: a single-Agent backup can include thousands of workspace files,
+but the verifier [retains each entry](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L323-L372)
+and [indexes its path](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify.ts#L493-L505)
+even when the file is empty.
+The 4 GiB expanded-byte limit also covers data after the tar terminator.
 It does not interpret the manifest until verification succeeds.
 `internal/occcli/agent_import.go:verifyGatewayBackupIn`
 runs OpenClaw there without an OCC service key. It discards diagnostics and
@@ -89,6 +96,8 @@ unchecked. No provisioning request follows.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 17:59: Resolve private staging paths and bound the verifier inventory (authoring-run/dd7982c2-7a0e-439b-98f9-3a31a9d6b1dd - f1c909903aff82957016feaef1fcd562eca0d60e)
 
 - 2026-12-27 08:37: Name the denied Namespace read before checking Installation access (authoring-run/56897526-c5f9-4979-ab05-c4efb285c108 - 4534ced35d11ce175506b1cd1b1600e19f0741e5)
 
