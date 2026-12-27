@@ -118,16 +118,31 @@ function httpPanelTests(panels: readonly unknown[]) {
   });
   const target = (instance: string) => `job="occ-api",instance="${instance}"`;
   const up = (instance: string, values: string) => ({ series: `up{${target(instance)}}`, values });
+  const scrape = (eval_time: string, instance: string, value?: number) => ({
+    expr: health,
+    eval_time,
+    exp_samples: value === undefined ? [] : [{ labels: `up{${target(instance)}}`, value }],
+  });
   const labels = (instance: string, status: string) =>
     `${target(instance)},service="api",status_class="${status}"`;
-  const responses = (pod: string, status: string, values: string) => ({
-    series: `occ_http_responses_total{${labels(pod, status)}}`,
+  const responses = (pod: string, status: string, values: string, run = `run-${pod}`) => ({
+    series: `occ_http_responses_total{${labels(pod, status)},process_run_id="${run}"}`,
     values,
   });
   const detail = (pod: string, status: string, values: string) => ({
     series: `occ_http_requests_total{${labels(pod, status)},route="/installation",method="GET"}`,
     values,
   });
+
+  // A stale marker does not split a rate window. Two processes serve the
+  // same version at the same address, each with its own counter history.
+  const sameAddress = [
+    up("same", "1 1 stale 1 1"),
+    responses("same", "2xx", "0 3 stale _ _", "first"),
+    responses("same", "5xx", "0 1 stale _ _", "first"),
+    responses("same", "2xx", "_ _ _ 0 2", "second"),
+    responses("same", "5xx", "_ _ _ 0 0", "second"),
+  ];
 
   return [
     {
@@ -153,7 +168,7 @@ function httpPanelTests(panels: readonly unknown[]) {
         check("25s", 0),
         check("40s"),
         check("45s", 0),
-        // Each replica serves one 5xx. A then resets while B adds six successes.
+        // Each replica serves one 5xx. A resets within the same run while B adds six successes.
         check("50s", 25),
         check("55s", 20),
         rates("55s", { "2xx": 7 / 60, "4xx": 1 / 60, "5xx": 2 / 60 }),
@@ -171,11 +186,7 @@ function httpPanelTests(panels: readonly unknown[]) {
         check("5s", 0),
         check("10s"),
         rates("10s", {}),
-        {
-          expr: health,
-          eval_time: "10s",
-          exp_samples: [{ labels: 'up{job="occ-api",instance="old"}', value: 0 }],
-        },
+        scrape("10s", "old", 0),
       ],
     },
     {
@@ -234,11 +245,7 @@ function httpPanelTests(panels: readonly unknown[]) {
       promql_expr_test: [
         check("5s", 50),
         rates("5s", { "2xx": 3 / 60, "5xx": 3 / 60 }),
-        {
-          expr: health,
-          eval_time: "10s",
-          exp_samples: [{ labels: 'up{job="occ-api",instance="reused"}', value: 1 }],
-        },
+        scrape("10s", "reused", 1),
         check("10s"),
         rates("10s", {}),
         check("15s", 0),
@@ -276,6 +283,40 @@ function httpPanelTests(panels: readonly unknown[]) {
         responses("active", "5xx", "0 0 1"),
       ],
       promql_expr_test: [check("10s", 25), rates("10s", { "2xx": 3 / 60, "5xx": 1 / 60 })],
+    },
+    {
+      interval: "5s",
+      input_series: sameAddress,
+      promql_expr_test: [
+        scrape("5s", "same", 1),
+        check("5s", 25),
+        rates("5s", { "2xx": 3 / 60, "5xx": 1 / 60 }),
+        scrape("10s", "same"),
+        check("10s"),
+        rates("10s", {}),
+        scrape("15s", "same", 1),
+        check("15s"),
+        rates("15s", {}),
+        scrape("20s", "same", 1),
+        check("20s", 0),
+        rates("20s", { "2xx": 2 / 60 }),
+      ],
+    },
+    {
+      // A steady replica still contributes while the replacement has only a baseline.
+      interval: "5s",
+      input_series: [
+        ...sameAddress,
+        up("steady", "1+0x4"),
+        responses("steady", "2xx", "0 1 2 3 4"),
+        responses("steady", "5xx", "0 0 0 0 0"),
+      ],
+      promql_expr_test: [
+        check("15s", 0),
+        rates("15s", { "2xx": 3 / 60 }),
+        check("20s", 0),
+        rates("20s", { "2xx": 6 / 60 }),
+      ],
     },
   ];
 }
@@ -359,7 +400,13 @@ test(
     });
     const metrics = createOccMetrics("api");
     const fixture = await createConsoleAppFixture(t, { metrics });
-    const listener = await startMetricsListener(metrics, { host: "127.0.0.1", port: 0 });
+    // Keep the scrape socket bound across replacement. Both sources expose
+    // their real registries through the same listener and remote-write agent.
+    let scrapeSource = metrics;
+    const listener = await startMetricsListener(
+      { ...metrics, exposition: () => scrapeSource.exposition() },
+      { host: "127.0.0.1", port: 0 },
+    );
     t.after(() => listener.close());
     await fixture.bootstrap();
     await writeFile(
@@ -677,5 +724,35 @@ test(
     assert.equal(outage.status, 503);
     assert.equal((await getInstallation()).status, 200);
     await waitForTraffic(2, 1);
+
+    // The old registry has a measured error. Wait for all six fresh zeros at
+    // the same target before creating any traffic on the replacement.
+    const fresh = createOccMetrics("api");
+    scrapeSource = fresh;
+    await waitForMonitoring(
+      "occ-request",
+      async () => {
+        const [counters, health] = await Promise.all([
+          samples("occ_http_responses_total"),
+          samples(panels.health),
+        ]);
+        const runId = counters[0]?.labels?.process_run_id;
+        return (
+          typeof runId === "string" &&
+          counters.length === 6 &&
+          counters.every(({ labels, value }) => labels?.process_run_id === runId && value === 0) &&
+          health.some(({ labels, value }) => labels?.job === "occ-api" && value === 1)
+        );
+      },
+      [["grafana", grafana], ...containers],
+      containerState,
+    );
+    assert.equal((await samples(panels.requests)).length, 0);
+    assert.equal((await samples(panels.percentage)).length, 0);
+
+    const replacement = await createConsoleAppFixture(t, { metrics: fresh });
+    await replacement.bootstrap();
+    assert.equal((await replacement.request("GET", "/installation")).status, 200);
+    await waitForTraffic(1, 0);
   },
 );

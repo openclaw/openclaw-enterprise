@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: "2026-12-27"
-last_updated_session: "authoring-run/67155c4f-dd0f-48f8-b08b-920acb642b22"
+last_updated_session: "authoring-run/0ae221a9-dfbb-42d5-8906-58ba79d5addd"
 ---
 
 # Production Startup Flow
@@ -275,15 +275,15 @@ Startup failure thresholds: API `/healthz` 120 × 1s;
 shares one application-pool `SELECT 1` per instance across overlapping `/readyz`
 probes (`GET` or implicit `HEAD`, 1s timeout) until completion, despite disconnects.
 
-With metrics enabled, `apps/controller/src/metrics/index.ts:createOccMetrics`
-zeroes six API status counters before
+`apps/controller/src/metrics/index.ts:createOccMetrics` zeroes six API status
+counters per `process_run_id` before
 `apps/controller/src/metrics/listener.ts:startMetricsListener`
 [accepts scrapes](../reference/metrics.md#configuration-and-access).
-`apps/controller/src/index.ts:createFastifyApp` updates
-[status and route counters](../reference/metrics.md#application-families) on response completion.
+`apps/controller/src/index.ts:createFastifyApp` counts completed responses
+[by status and route](../reference/metrics.md#application-families).
 
-`SIGTERM` stops new API connections. The sole `Recreate` replica (no `preStop`)
-drains for at most 30s. `Connection: close` avoids the 72s keep-alive wait.
+On `SIGTERM`, the sole `Recreate` API replica (no `preStop`) refuses new
+connections. `Connection: close` bypasses 72s keep-alives during the 30s drain.
 `shutdown.started` (`signal`) without `shutdown.completed` (`durationMs`) or
 `shutdown.failed` (exit 1) indicates interruption.
 
@@ -415,6 +415,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 18:40: Identify API runs. (authoring-run/0ae221a9-dfbb-42d5-8906-58ba79d5addd - e3896b453783d4120736964476c677a8dec51141)
 
 - 2026-12-27 17:31: Restore startup detail. (authoring-run/67155c4f-dd0f-48f8-b08b-920acb642b22 - 75a890409f5b6117eed7372ac7f04c3c7fbc50a2)
 

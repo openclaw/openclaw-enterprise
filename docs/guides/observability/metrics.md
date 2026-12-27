@@ -103,12 +103,15 @@ histogram_quantile(0.95,
 On the [demo dashboard](demo.md), **Requests per second** shows positive
 one-minute rates by status class. **API 5xx percentage** divides the five-minute
 5xx rate by the total response rate. For each target, the panels use only
-`occ_http_responses_total` as soon as it appears. While waiting for a second
-sample, they ignore route history from the previous API at the same address.
+`occ_http_responses_total` as soon as it appears. Keep `process_run_id` through
+`rate()` and the match against the current counter, then sum the rates.
+A decrease within one run is a counter reset. A replacement starts a new series
+even at the same address. Its first scrape establishes a baseline, not a rate.
 
 For older targets, the panels use only [per-route counters](../../reference/metrics.md#application-families)
 still present at the latest scrape. These counters start with the first
 response of each class on a route and method, so rates can miss that response.
+Without a run ID, identical route series can span restarts at the same address.
 
 A value of 0% means Prometheus measured traffic but no increase in 5xx responses.
 The percentage stays blank without traffic or if a current API target fails a
