@@ -1674,6 +1674,18 @@ function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
 
   return {
     ...data,
+    // Existing work must not acquire a version request, a result or cleanup ownership.
+    controller_work: data.controller_work.map(({ value }) => ({
+      value: {
+        ...value,
+        backup_version: null,
+        gateway_image_digest: null,
+        gateway_package_version: null,
+        gateway_version_started: false,
+        gateway_creation_resolved: false,
+        gateway_creation_receipt: null,
+      },
+    })),
     agents: data.agents.map(({ value }) => {
       const current = {
         ...upgradedProxy(value),
