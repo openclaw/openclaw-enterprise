@@ -697,24 +697,38 @@ test(
         );
         // A fallback-only override does not replace the inherited primary.
         // Verbosity is independent and must come from main in this archive.
-        await execute(
-          "openclaw",
-          ["config", "set", "agents.defaults.model", "openai/gpt-5.1"],
-          source,
+        // Verify the standalone settings without a provider lookup. Read them
+        // back with the stock CLI before using the same config for the backup.
+        const config = join(await mkdtemp(join(root, "authored-")), "openclaw.json");
+        const defaultModel = "openai/gpt-5.1";
+        const mainModel = { fallbacks: ["openai/gpt-5.2"] };
+        await writeFile(
+          config,
+          JSON.stringify({
+            agents: {
+              defaults: { verboseDefault: "full", model: defaultModel },
+              entries: { main: { verboseDefault: "off", model: mainModel } },
+            },
+            gateway: { mode: "local", bind: "loopback" },
+            env: { vars: { IMPORT_MARKER: privateMarker } },
+          }),
+          { mode: 0o600, flag: "wx" },
         );
-        await execute(
-          "openclaw",
-          [
-            "config",
-            "set",
-            "agents.entries.main",
-            JSON.stringify({ verboseDefault: "off", model: { fallbacks: ["openai/gpt-5.2"] } }),
-            "--strict-json",
-          ],
-          source,
-        );
+        const authored = (...args) =>
+          execute("openclaw", args, {
+            ...source,
+            env: { ...source.env, OPENCLAW_CONFIG_PATH: config },
+          });
+        assert.equal(JSON.parse((await authored("config", "file", "--json")).stdout).path, config);
+        await authored("config", "validate");
+        const setting = async (name) =>
+          JSON.parse((await authored("config", "get", name, "--json")).stdout);
+        assert.equal(await setting("agents.defaults.verboseDefault"), "full");
+        assert.equal(await setting("agents.defaults.model"), defaultModel);
+        assert.equal(await setting("agents.entries.main.verboseDefault"), "off");
+        assert.deepEqual(await setting("agents.entries.main.model"), mainModel);
         const overridden = join(root, "main-preferences.tar.gz");
-        await execute("openclaw", ["backup", "create", "--verify", "--output", overridden], source);
+        await authored("backup", "create", "--verify", "--output", overridden);
         const changed = await observeGatewayDraft(
           apiPort,
           namespaceId,
