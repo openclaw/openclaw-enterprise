@@ -57,7 +57,8 @@ work on two hosts.
    `openclaw backup verify` on the stored bytes. Require a complete SQLite
    inventory. Reject unsafe paths, links, duplicate entries, config-only and
    local-companion backups, PostgreSQL stores and unsupported schemas. Do not
-   execute archived code, load plugins or resolve host secrets.
+   execute archived code, load plugins or resolve host secrets. Protect every
+   temporary copy as described below.
 4. Compare manifest `runtimeVersion` with the image's OpenClaw package version,
    not the OCE release. Reject missing, older or newer versions before restore.
    For example: **Backup 2026.12.13 requires a matching runtime; target is
@@ -71,6 +72,47 @@ work on two hosts.
    `gateway.auth` with managed settings, and flag host plugins and external
    paths. Report missing files and excluded transcripts. Block apply on missing
    required data or unresolved credentials. Require confirmation for omissions.
+
+### Protect the archive and every temporary copy
+
+The [verifier](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167)
+writes uncompressed snapshots under the OS temporary directory. Before accepting
+bytes, Compute must provide private, encrypted storage per import for the upload,
+verifier scratch, extracted files, database journals and conversion output.
+Run the helper with a read-only root. Point its home, working directory,
+`TMPDIR`, `TMP`, `TEMP` and restore target into that storage. Check the actual
+temporary directory and mounts before verification. Refuse unprotected disks,
+shared scratch and fallback paths. Charge simultaneous copies against the quota.
+Only the isolated helper can read the raw archive. Do not buffer it on API or
+proxy disks, retain snapshots or include helper output in diagnostics.
+
+Compute stops all writers and revokes access on failure, cancellation, expiry
+or completion. Delete the temporary copies and their encryption key. Reconcile
+cleanup after a crash, audit unresolved cleanup and retry until verified. Keep
+only redacted status and receipts, not a recoverable copy of the upload.
+
+### Review the workspace separately
+
+Show a private manifest of normalized relative paths, sizes, digests and proposed
+dispositions. Admit regular files only. Reject traversal, aliases, duplicate or
+colliding paths, links and conflicts with platform files. Never restore ownership,
+executable bits, repository metadata, credentials, hooks or installed extensions.
+
+[OpenClaw reads workspace instructions](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/concepts/agent-workspace.md#L90).
+Start with destination defaults. The operator can activate `AGENTS.md`,
+`SOUL.md`, `IDENTITY.md` or `USER.md` only by reviewing each file locally and
+approving its exact path and digest. Use the existing [bootstrap limits](../../packages/contracts/src/workspace-setup.ts).
+Exclude other startup files, nested instructions, automatic memory inputs,
+Skills and unclassified active content. Report omissions before apply. Never
+place excluded files in the live workspace, even in a hidden directory.
+
+For ordinary documents, require explicit selection and a destination path that
+the pinned runtime does not auto-load. For example, offer `memory/project.md`
+as `imported/project.md` outside the memory tree. Report any relocation. Do
+not infer that text is safe because it ends in `.md`. Treat files and imported
+history as untrusted content, never as authority to grant access or run tools.
+Bind the reviewed paths, digests and decisions to the preview. A different
+selection or runtime requires a new review.
 
 ### Apply the reviewed result
 
@@ -145,18 +187,17 @@ and preserves session links. Refuse import without it. Ordinary restore alone
 is insufficient.
 
 Compute restores the clean stores to a fresh Agent-owned Gateway volume.
-Exclude other writers; a ReadWriteOnce claim alone does not guarantee this. Send
-reviewed workspace data through the Harness workspace owner, never the Gateway
-claim. Treat conversations and files as private user content, not instructions
-or grants. Restrict initial access to the importing operator and authorized
-administrators. If the destination policy cannot enforce this, refuse import.
+Exclude other writers; a ReadWriteOnce claim alone does not guarantee this.
+The Sandbox initializes the Harness workspace separately. Restrict initial
+access to the importing operator and authorized administrators. If the
+destination policy cannot enforce this, refuse import.
 
-Record completion against Agent, archive digest and volume identity after durable
-writes and checks. Gate every start until completion. On retry, reuse a matching
-receipt, never overwrite later work. Hold partial or conflicting state for
+Record completion against the Agent, archive digest, workspace manifest and
+both storage identities after durable writes and checks. Gate the first Gateway
+start and Harness execution on both receipts. On retry, reuse a matching
+receipt. Never overwrite later work. Hold partial or conflicting state for
 recovery. Inspect the existing provisioning job after a lost reply. Report
 retained resources, including newly enrolled Sources. Never delete shared Sources.
-Expire staging after cancellation, completion or the Installation's timeout.
 If cutover fails, stop and isolate the target before restarting the source.
 
 ### Attach: design only
@@ -176,8 +217,9 @@ service and data intact. A URL or SSH login alone proves no ownership.
 ### APIs
 
 Propose `POST /namespaces/:namespaceId/agents/import-preview` for the archive
-and Source IDs. Return a redacted report, expiry and preview ID. Add the
-optional ID to [Agent provisioning](../../packages/contracts/src/api/routes.ts). Return its
+and Source IDs. Return the private inventory, redacted report, expiry and
+preview ID. Accept that ID and the explicit file decisions in
+[Agent provisioning](../../packages/contracts/src/api/routes.ts). Return its
 existing work handle for status and retry. No Attach API in Migrate.
 
 ### IAM
@@ -203,6 +245,17 @@ Agent-bound restore reference in `prepareRevision`, report completion or
 refusal, and clean up staging. Kubernetes Compute must finish the restore
 before it creates the Gateway Deployment. Other Drivers refuse import unless
 they advertise equivalent support.
+
+Extend [Sandbox](../../packages/contracts/src/drivers/sandbox/index.ts) with
+optional workspace import validation and a pre-start handoff. Today's
+`workspaceSetup.secretKeyRef` carries four bootstrap files. Do not put a tree
+in that Secret. Compute supplies an immutable manifest digest, setup ID and
+one-use reference to the approved file stream, scoped to Namespace, Agent and
+Sandbox instance. The Sandbox validates storage limits and paths before writes,
+uses its existing setup lock, verifies each file and records completion against
+the retained workspace. Return the receipt or a refusal to Compute. Retry a lost
+reply by reading the receipt, not replaying the stream. No access to the raw
+backup or Gateway claim. Reject unsupported providers before accepting uploads.
 
 Attach separately needs enrollment, observation, scoped control and release
 without destruction. Keep SSH ownership checks unchanged.
@@ -234,6 +287,13 @@ Kubernetes Compute and a matching runtime. No criteria have been verified yet.
   errors, audited denials, no unauthorized writes and no Gateway start.
 - **AC-3:** Interrupt restore, repeat apply and lose a completion reply. Observe
   one Agent, no start on partial state, no duplicate imports and staging cleanup.
+- **AC-5:** Restore a nested document and one explicitly approved startup file.
+  Verify their bytes in the real Harness. Confirm that an unapproved instruction
+  and a hook stay absent, changed approval digests fail and a retry preserves
+  later edits. Refuse a Sandbox without import support before upload.
+- **AC-6:** Verify actual scratch mounts and quotas during verification and
+  extraction. Interrupt each stage and restart the worker. Confirm no surviving
+  readable copies, including after timeout, and an audit record for failed cleanup.
 - **AC-4 (future Attach):** On disposable macOS and Linux hosts, pair, inspect,
   restart and detach. Verify refusal of a second owner and of commands after
   revocation. Confirm the original service and files remain.
@@ -247,6 +307,8 @@ Kubernetes Compute and a matching runtime. No criteria have been verified yet.
 | Runtime: accept older backups? | Require matching versions and verified schemas until upgrade pairs pass continuity checks. |
 | Storage: which layouts first? | Start with one SQLite agent. This avoids cross-agent disclosure and external database writes. |
 | Security: reuse archived identities? | Issue fresh identities and require explicit Source selection. Old grants do not establish OCE authority. |
+| Sandbox: restore more than bootstrap files? | Add a separate handoff for selected documents. The existing Secret cannot preserve a tree. |
+| Security: activate archived instructions by default? | No. Require file-specific consent because the runtime reads them on startup. |
 | Compute: extend SSH for macOS? | Use an enrolled-host Driver. Linux unit ownership cannot express launchd or non-destructive detach. |
 
 ## Delivery and verification
