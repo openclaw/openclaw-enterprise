@@ -20,10 +20,9 @@ import (
 var errWorkspaceLayout = errors.New("workspace review requires one default main Agent, its default POSIX workspace inside the state directory, and an unambiguous full backup")
 var errWorkspacePath = errors.New("workspace review refuses unsupported, duplicate or conflicting archive paths and entry types")
 
-// The verified snapshot already limits compressed and expanded bytes. Bound
-// verifier entry metadata and our path index before invoking the verifier.
+// The shared scanner bounds the whole archive. Workspace review also limits
+// its path index and selected content.
 const (
-	maxReviewEntries      = 16_384
 	maxReviewNameBytes    = 4 << 20
 	maxWorkspaceEntries   = 1_024
 	maxWorkspaceBytes     = 16 << 20
@@ -59,7 +58,7 @@ func (index *reviewArchiveIndex) add(h *tar.Header) error {
 	if dir {
 		name = strings.TrimSuffix(name, "/")
 	}
-	if len(index.entries) >= maxReviewEntries || len(name) > 1024 || len(name) > maxReviewNameBytes-index.nameBytes {
+	if len(index.entries) >= maxGatewayArchiveEntries || len(name) > 1024 || len(name) > maxReviewNameBytes-index.nameBytes {
 		return errors.New("backup exceeds workspace review entry or path limits")
 	}
 	if name == "." || name == "" || path.IsAbs(name) || path.Clean(name) != name || strings.Count(name, "/") > 31 {

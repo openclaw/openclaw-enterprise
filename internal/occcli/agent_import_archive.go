@@ -75,10 +75,18 @@ func readImportConfig(ctx context.Context, staged string, m importManifest) (map
 	return config, nil
 }
 
+// Bound the verifier's member records and path indexes before any visitor runs.
+const maxGatewayArchiveEntries = 16_384
+
 // OpenClaw verifies by pathname. Inspect only the private copy it verified;
 // cleanup must succeed before the caller prints anything or contacts OCC.
 func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiveIndex, inspect func(string, importManifest) error) (version string, err error) {
-	dir, err := os.MkdirTemp("", "occ-import-*")
+	// Resolve TMPDIR against OCC's cwd before the child changes directory.
+	tempRoot, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return "", errors.New("cannot resolve the local temporary directory for backup staging")
+	}
+	dir, err := os.MkdirTemp(tempRoot, "occ-import-*")
 	if err != nil {
 		return "", errors.New("cannot create private backup staging")
 	}
@@ -223,6 +231,7 @@ func scanGatewayArchive(ctx context.Context, staged string, strictEnd bool, visi
 	const maxScanBytes = 4 << 30
 	scan := &io.LimitedReader{R: stream, N: maxScanBytes + 1}
 	reader := tar.NewReader(scan)
+	entries := 0
 	for {
 		header, err := reader.Next()
 		if ctx.Err() != nil {
@@ -236,6 +245,10 @@ func scanGatewayArchive(ctx context.Context, staged string, strictEnd bool, visi
 		}
 		if err != nil {
 			return errors.New("cannot scan the backup archive")
+		}
+		entries++
+		if entries > maxGatewayArchiveEntries {
+			return fmt.Errorf("backup exceeds the archive limit of %d entries; select a smaller full backup", maxGatewayArchiveEntries)
 		}
 		if err := visit(header, reader); err != nil {
 			return err

@@ -126,6 +126,56 @@ func TestGatewaySettingsModelReferences(t *testing.T) {
 	}
 }
 
+// Report both configured scopes even if the model keys differ. A report must
+// not expose the private model catalog or identify the winning source policy.
+func TestGatewaySettingsRoutingScopes(t *testing.T) {
+	policy := func(model string) map[string]any {
+		return map[string]any{"models": map[string]any{model: map[string]any{"agentRuntime": map[string]any{"id": "codex"}}}}
+	}
+	const global = "agents.defaults.models.*.agentRuntime.id"
+	const local = "agents.entries.main.models.*.agentRuntime.id"
+	for _, tc := range []struct {
+		name           string
+		defaults, main map[string]any
+		want           string
+	}{
+		{"neutral", nil, nil, "agentRuntime.id"},
+		{"defaults", policy("openai/private-default"), nil, global},
+		{"main", nil, policy("openai/private-main"), local},
+		{"both", policy("openai/private-default"), policy("openai/private-main"), global + "," + local},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agents := map[string]any{}
+			if tc.defaults != nil {
+				agents["defaults"] = tc.defaults
+			}
+			if tc.main != nil {
+				agents["entries"] = map[string]any{"Main": tc.main}
+			}
+			_, rows, err := projectGatewaySettings(map[string]any{"agents": agents}, "openai/gpt-5.1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var paths []string
+			for _, row := range rows {
+				decision := row.(map[string]any)
+				if strings.Contains(fmt.Sprint(decision), "private-") || strings.Contains(fmt.Sprint(decision), "codex") {
+					t.Fatal("archived model or runtime exposed in report")
+				}
+				if path := decision["path"].(string); strings.HasSuffix(path, "agentRuntime.id") {
+					if decision["disposition"] != "replaced" {
+						t.Fatal("source Harness routing must be replaced")
+					}
+					paths = append(paths, path)
+				}
+			}
+			if got := strings.Join(paths, ","); got != tc.want {
+				t.Fatalf("routing scope: got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A verified standalone roster can spell the main ID with different casing.
 // Do not merge multiple entries or turn another valid ID into main.
 func TestGatewaySettingsMainIdentity(t *testing.T) {

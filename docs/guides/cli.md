@@ -18,12 +18,12 @@ a ready Namespace and a trusted local `openclaw` CLI:
 occ agent import --check --archive "$ARCHIVE" --output json
 ```
 
-The command checks Dedicated provisioning and runs `openclaw backup verify`
-locally. It requires a SQLite inventory, no symbolic links and a recognized
-release. Create a full backup with `openclaw backup create --verify`, not
-`--only-config` or a local-companion checkpoint. Limits: 1 GiB gzip, 4 GiB
-expanded, 1 MiB each for the manifest and report. Protect temporary space for
-the copy and verifier scratch. Increase `--timeout-seconds` for large archives.
+Run `openclaw backup create --verify` for a full backup, not `--only-config`
+or a local-companion checkpoint. Local verification requires a SQLite inventory,
+no symlinks and a recognized release. Limits: 1 GiB gzip, 4 GiB expanded, 16,384
+total entries including directories, 1 MiB each for manifest and report. Protect
+temporary space; relative `TMPDIR` resolves from OCC's working directory.
+Increase `--timeout-seconds` for large archives.
 
 An Installation read refusal needs an Installation-scoped key, not a different
 Namespace. Restore an unavailable Sandbox and check `occ installation get`
@@ -52,8 +52,7 @@ A match does not authorize import. See [limits and cleanup](../flows/gateway-imp
 
 ### Review workspace files locally
 
-Use the local OpenClaw verifier. You do not need an OCC connection, key or
-Namespace for review. Keep the report private: filenames can be sensitive.
+Local workspace review needs no OCC connection, key or Namespace. Keep filenames private.
 Use a Linux or macOS backup with one main Agent,
 the default `.openclaw/workspace` and one JSON configuration without includes.
 
@@ -86,8 +85,8 @@ Preview requires Namespace read and Agent create, not Installation read.
 With `--source-id "$SOURCE_ID"`, `sourceAccessChecked: true` confirms Source
 readiness and your operate permission in this Namespace, not model compatibility
 or deployed Agent access. OCC neither saves the draft nor reserves the name.
-A kept model ID does not preserve its Harness. The draft replaces source
-routing with native OpenClaw.
+The draft replaces Harness routing even for a kept model. Reports name the
+configured scopes (defaults, main or both), otherwise only `agentRuntime.id`.
 
 Preview uses your model and the standard OpenAI Responses endpoint. For an
 `unresolved` model, check the alias or profile on the source. Main thinking and

@@ -90,13 +90,19 @@ export async function verifyGatewayImportSource({
   url,
   keyPath,
   verifierPath = process.env.PATH,
+  relativeTmpdir,
 }) {
   // This proof creates disposable IAM and Source records only on the k3d port-forward.
   assert.equal(new URL(url).hostname, "127.0.0.1");
   assert.equal(new URL(url).origin, url);
-  const env = { PATH: verifierPath, OCC_SERVICE_KEY_FILE: keyPath };
+  const cwd = relativeTmpdir ? root : undefined;
+  const env = {
+    PATH: verifierPath,
+    OCC_SERVICE_KEY_FILE: keyPath,
+    ...(relativeTmpdir && { TMPDIR: relativeTmpdir }),
+  };
   const target = ["--namespace", namespaceId, "--url", url, "--output", "json"];
-  const run = (...args) => execute(occ, [...target, ...args], { env });
+  const run = (...args) => execute(occ, [...target, ...args], { cwd, env });
   const json = async (...args) => JSON.parse((await run(...args)).stdout);
   const prepare = ["agent", "import", "--archive", archive];
   const name = `gateway-model-${randomUUID()}`;
@@ -107,6 +113,7 @@ export async function verifyGatewayImportSource({
     let timedOut;
     try {
       return await execute("python3", ["-c", terminalProof, mode, occ, ...target, ...enroll], {
+        cwd,
         env,
       });
     } catch (error) {
@@ -173,7 +180,10 @@ export async function verifyGatewayImportSource({
     );
     try {
       await assert.rejects(
-        execute(occ, [...target, ...enroll], { env: { ...env, OCC_SERVICE_KEY_FILE: deniedFile } }),
+        execute(occ, [...target, ...enroll], {
+          cwd,
+          env: { ...env, OCC_SERVICE_KEY_FILE: deniedFile },
+        }),
         (error) => {
           assert.equal(error.stdout, "");
           assert.match(error.stderr, /HTTP 403/u);

@@ -8,6 +8,7 @@ import {
   access,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -17,7 +18,7 @@ import {
 } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -224,6 +225,21 @@ function developmentEngineEnvironment(environment, state) {
 
 // Review actual stock backups in a separate home so a collision or custom
 // workspace never changes the settings and Source fixtures.
+// Check cleanup after the command (or an entire group with concurrent checks)
+// settles, on success and refusal. Never enumerate private names in diagnostics.
+async function withImportScratch(cwd, visit) {
+  const scratch = await mkdtemp(join(cwd, "import-scratch-"));
+  try {
+    return await visit(basename(scratch));
+  } finally {
+    try {
+      assert.equal((await readdir(scratch)).length, 0, "private import staging was not cleaned up");
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
+}
+
 async function verifyGatewayWorkspace({ root, verifierPath, inventory }) {
   const before = await inventory();
   const home = await mkdtemp(join(root, "review-home-"));
@@ -259,11 +275,13 @@ async function verifyGatewayWorkspace({ root, verifierPath, inventory }) {
     return archive;
   };
   const review = (file, output = "json") =>
-    execute(occ, ["agent", "import", "--review-workspace", "--archive", file, "-o", output], {
-      cwd: home,
-      // The operator has not selected a destination or obtained an OCC key.
-      env: { PATH: verifierPath, HOME: home },
-    });
+    withImportScratch(home, (TMPDIR) =>
+      execute(occ, ["agent", "import", "--review-workspace", "--archive", file, "-o", output], {
+        cwd: home,
+        // The operator has not selected a destination or obtained an OCC key.
+        env: { PATH: verifierPath, HOME: home, TMPDIR },
+      }),
+    );
   const digest = (text) => createHash("sha256").update(text).digest("hex");
   const checkPrivateOutput = (text) => {
     for (const privateValue of [
@@ -819,15 +837,18 @@ test(
     const { verifierPath, source, archive, privateMarker, verified, namespaceId } =
       await gatewayBackup();
     const importBackup = (url, ...args) =>
-      execute(occ, ["agent", "import", ...args, "-o", "json"], {
-        cwd: repository,
-        env: {
-          PATH: verifierPath,
-          OCC_NAMESPACE: namespaceId,
-          OCC_URL: url,
-          OCC_SERVICE_KEY_FILE: state.keyPath,
-        },
-      });
+      withImportScratch(root, (TMPDIR) =>
+        execute(occ, ["agent", "import", ...args, "-o", "json"], {
+          cwd: root,
+          env: {
+            PATH: verifierPath,
+            TMPDIR,
+            OCC_NAMESPACE: namespaceId,
+            OCC_URL: url,
+            OCC_SERVICE_KEY_FILE: state.keyPath,
+          },
+        }),
+      );
     const direct = `http://127.0.0.1:${apiPort}`;
     const check = (file) => importBackup(direct, "--check", "--archive", file);
     const report = await check(archive);
@@ -879,14 +900,19 @@ test(
         assert.deepEqual(jobs.items, []);
       },
     };
-    await verifyGatewayTargetVersion(versionOptions);
-    await verifyGatewayVersionRefusals({
-      ...versionOptions,
-      kubectl: versionProfile.kubectl,
-      environment: versionProfile.environment,
-      tenantNamespace: versionProfile.namespace,
-      platformNamespace: versionProfile.state.platformNamespace,
-    });
+    await withImportScratch(root, (relativeTmpdir) =>
+      verifyGatewayTargetVersion({ ...versionOptions, relativeTmpdir }),
+    );
+    await withImportScratch(root, (relativeTmpdir) =>
+      verifyGatewayVersionRefusals({
+        relativeTmpdir,
+        ...versionOptions,
+        kubectl: versionProfile.kubectl,
+        environment: versionProfile.environment,
+        tenantNamespace: versionProfile.namespace,
+        platformNamespace: versionProfile.state.platformNamespace,
+      }),
+    );
     await verifyGatewayWorkspace({ root, verifierPath, inventory });
     const preview = (url, file, ...extra) =>
       importBackup(
@@ -979,6 +1005,7 @@ test(
     // Keeping a model ID does not preserve its source Harness.
     assert.equal(effective.get("agents.defaults.model"), "kept");
     assert.equal(effective.get("agents.defaults.models.*.agentRuntime.id"), "replaced");
+    assert.equal(effective.has("agents.entries.main.models.*.agentRuntime.id"), false);
     assert.equal(effective.get("agents.entries.main.model.fallbacks"), "omitted");
     assert.equal(effective.get("agents.defaults.verboseDefault"), "replaced");
     assert.equal(effective.get("agents.entries.main.verboseDefault"), "kept");
@@ -986,8 +1013,6 @@ test(
     assert.equal(effective.get("agents.entries.main.workspace"), "replaced");
     assert.equal(effective.get("agents.entries.main.agentDir"), "replaced");
 
-    // The source can resolve an alias to the chosen model. The preview
-    // cannot make that comparison without the source catalog and plugins.
     const settingsConfig = JSON.parse(await readFile(config, "utf8"));
     const captureSettings = async (name) => {
       await writeFile(config, JSON.stringify(settingsConfig), { mode: 0o600 });
@@ -996,6 +1021,29 @@ test(
       await authored("backup", "create", "--verify", "--output", file);
       return file;
     };
+    // A main-only policy must not point the operator at an absent defaults policy.
+    settingsConfig.agents.entries.main.models = settingsConfig.agents.defaults.models;
+    delete settingsConfig.agents.defaults.models;
+    const mainRouting = await captureSettings("main-routing");
+    assert.equal(
+      (await setting("agents.entries.main.models"))[defaultModel].agentRuntime.id,
+      "codex",
+    );
+    const routed = await observeGatewayDraft(apiPort, namespaceId, privateMarker, "off", (url) =>
+      preview(url, mainRouting),
+    );
+    assert.ok(!routed.stdout.includes(privateMarker) && !routed.stdout.includes("codex"));
+    assert.equal(routed.stderr, "");
+    const routes = new Map(
+      JSON.parse(routed.stdout).settings.map(({ path, disposition }) => [path, disposition]),
+    );
+    assert.equal(routes.get("agents.defaults.model"), "kept");
+    assert.equal(routes.get("agents.entries.main.models.*.agentRuntime.id"), "replaced");
+    assert.equal(routes.has("agents.defaults.models.*.agentRuntime.id"), false);
+    delete settingsConfig.agents.entries.main.models;
+
+    // The source can resolve an alias to the chosen model. The preview
+    // cannot make that comparison without the source catalog and plugins.
     settingsConfig.agents.defaults.model = "fast";
     settingsConfig.agents.defaults.models = { [defaultModel]: { alias: "fast" } };
     const aliasBackup = await captureSettings("alias");
@@ -1008,6 +1056,13 @@ test(
       "unresolved",
     );
     assert.ok(!alias.stdout.includes(privateMarker) && alias.stderr === "");
+    // An alias alone does not configure a per-model Harness policy.
+    assert.deepEqual(
+      JSON.parse(alias.stdout)
+        .settings.filter((s) => s.path.endsWith("agentRuntime.id"))
+        .map((s) => s.path),
+      ["agentRuntime.id"],
+    );
 
     // A native draft must not claim to preserve the ACP primary.
     settingsConfig.agents.defaults.model = defaultModel;
@@ -1060,15 +1115,18 @@ test(
   async () => {
     const { root, state, apiPort } = await kubernetesProfile();
     const { verifierPath, archive, namespaceId } = await gatewayBackup();
-    await verifyGatewayImportSource({
-      occ,
-      root,
-      archive,
-      namespaceId,
-      url: `http://127.0.0.1:${apiPort}`,
-      keyPath: state.keyPath,
-      verifierPath,
-    });
+    await withImportScratch(root, (relativeTmpdir) =>
+      verifyGatewayImportSource({
+        relativeTmpdir,
+        occ,
+        root,
+        archive,
+        namespaceId,
+        url: `http://127.0.0.1:${apiPort}`,
+        keyPath: state.keyPath,
+        verifierPath,
+      }),
+    );
   },
 );
 

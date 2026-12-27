@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/fdc2e1cc-9976-44f8-b66b-621e7c44a956
+last_updated_session: authoring-run/9342c263-b8a0-4104-a1ea-b84b237f2789
 ---
 
 # Gateway backup check and credential preparation flow
@@ -107,35 +107,37 @@ The check does not establish permission to create resources.
 
 ### 2. Verify without uploading
 
-`internal/occcli/agent_import_archive.go:withImportSnapshot` copies the
-archive to a private directory. The CLI scans the expanded archive, including
-data after the tar terminator, before the verifier can write SQLite scratch.
-It does not interpret the manifest until verification succeeds.
-`internal/occcli/agent_import.go:verifyGatewayBackupIn`
-runs OpenClaw there without an OCC service key. It discards diagnostics and
-limits the JSON report to 1 MiB. It rejects a missing inventory, a checkpoint,
-symbolic links or an unrecognized version. A verified SQLite inventory can be
-empty. The CLI checks `options.onlyConfig` in the same copy's manifest and
-requires `false`. Failure to remove the private directory stops the command.
+`internal/occcli/agent_import_archive.go:withImportSnapshot` resolves `TMPDIR`
+against OCC's working directory before creating the private copy. The verifier
+gets absolute archive, working and scratch paths. `scanGatewayArchive` caps
+each scan at 16,384 logical members before any visitor, bounding verifier path
+indexes. The 4 GiB expanded limit includes trailing data; workspace review
+rejects bytes after the tar terminator.
 
-In check mode, `internal/occcli/output.go:printItems` prints the selected Namespace, backup
-version, verification and placement results. The Installation response does
-not establish the runtime image's OpenClaw version. Version matching remains
-unchecked. No provisioning request follows.
+`internal/occcli/agent_import.go:verifyGatewayBackupIn` runs OpenClaw without
+an OCC key, discards diagnostics and caps reports at 1 MiB. Reject missing
+SQLite inventory, checkpoints, symlinks and unrecognized versions. Verified
+inventory may be empty. Only after verification, require `options.onlyConfig:
+false` in the same manifest. Cleanup failure stops the command.
+
+`internal/occcli/output.go:printItems` reports Namespace, backup version,
+verification and placement. Installation capabilities cannot prove package
+version: `--check` leaves it unchecked and never provisions.
 
 ### 3. Validate an unsaved Agent
 
-In preview mode, the same check reads the configuration declared in the verified manifest before it removes the private copy.
+Preview reads the manifest-declared configuration before removing the verified copy.
 
 `internal/occcli/agent_import_settings.go:projectGatewaySettings` copies
 the effective verbosity and thinking preferences into a new document. It accepts
-one entry that normalizes to `main`, including `Main`. Each setting overrides only its own default. A fallback list alone does not replace the default primary. The draft uses the operator's model and
+one entry that normalizes to `main`, including `Main`. Settings override their own defaults; fallbacks alone keep the inherited primary. The draft uses the operator's model and
 the native OpenClaw Harness. No archived endpoint or credential is a draft input.
 Preview refuses an ACP main Agent before it sends a native draft. It compares
 literal OpenAI model IDs. It marks aliases and other indirect model references
 as unresolved without loading source plugins or looking up a provider.
-It reports the replacement of Harness routing separately. The draft always
-sets the selected model’s `agentRuntime.id` to `openclaw`.
+Report replaced routing at defaults, main or both using wildcard paths, never
+archived model keys or runtime IDs. Without configured routing, report only
+`agentRuntime.id`. The draft selects `openclaw`.
 The report marks each configured workspace and the main Agent directory as
 replaced. Neither the report nor the draft contains the source paths.
 
@@ -288,6 +290,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 18:59: Bound all snapshot modes before inspection and report configured Harness scopes (authoring-run/9342c263-b8a0-4104-a1ea-b84b237f2789 - 700054b3775da2305509e9dd0aa0dbe5c5a418be)
 
 - 2026-12-27 18:13: Trace version-check IAM denials through worker settlement (authoring-run/fdc2e1cc-9976-44f8-b66b-621e7c44a956 - eea0d82962ec6c51c0974369538a6edc81d733e1)
 

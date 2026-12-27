@@ -138,6 +138,19 @@ func literalImportModel(selected string, defaults, main map[string]any) bool {
 	return true
 }
 
+// Report only the scope, never archived model names or runtime IDs.
+func hasGatewayRuntimePolicy(scope map[string]any) bool {
+	models, _ := scope["models"].(map[string]any)
+	for _, raw := range models {
+		entry, _ := raw.(map[string]any)
+		runtime, _ := entry["agentRuntime"].(map[string]any)
+		if _, configured := runtime["id"]; configured {
+			return true
+		}
+	}
+	return false
+}
+
 // Copy only finite, nonsecret preferences into a new document. Unknown keys can
 // themselves contain private data, so never interpolate them into diagnostics.
 func projectGatewaySettings(config map[string]any, model string) (map[string]any, []any, error) {
@@ -182,9 +195,19 @@ func projectGatewaySettings(config map[string]any, model string) (map[string]any
 	default:
 		report(modelPath, "replaced", "Use the operator selection instead of an archived or missing primary model.")
 	}
-	// The draft replaces routing policy, not necessarily the model ID. Do
-	// not guess which source policy or plugin would win at runtime.
-	report("agents.defaults.models.*.agentRuntime.id", "replaced", "The selected model uses the native OpenClaw Harness instead of source routing, even when the model ID is kept.")
+	// Distinguish configured scopes without resolving the source's winning policy.
+	const routingReason = "The selected model uses the native OpenClaw Harness instead of source routing, even when the model ID is kept."
+	defaultRouting := hasGatewayRuntimePolicy(defaults)
+	mainRouting := hasGatewayRuntimePolicy(main)
+	if defaultRouting {
+		report("agents.defaults.models.*.agentRuntime.id", "replaced", routingReason)
+	}
+	if mainRouting {
+		report("agents.entries.main.models.*.agentRuntime.id", "replaced", routingReason)
+	}
+	if !defaultRouting && !mainRouting {
+		report("agentRuntime.id", "replaced", routingReason)
+	}
 	target := map[string]any{
 		"model":  model,
 		"models": map[string]any{model: map[string]any{"agentRuntime": map[string]string{"id": "openclaw"}}},

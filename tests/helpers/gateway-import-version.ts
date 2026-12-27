@@ -9,6 +9,7 @@ const execute = promisify(execFile);
 interface VersionProof {
   readonly occ: string;
   readonly root: string;
+  readonly relativeTmpdir?: string;
   readonly archive: string;
   readonly namespaceId: string;
   readonly url: string;
@@ -122,7 +123,12 @@ export async function verifyGatewayVersionRefusals(options: VersionRefusalProof)
         requestId,
       ],
       {
-        env: { PATH: options.verifierPath, OCC_SERVICE_KEY_FILE: options.keyPath },
+        ...(options.relativeTmpdir && { cwd: options.root }),
+        env: {
+          PATH: options.verifierPath,
+          OCC_SERVICE_KEY_FILE: options.keyPath,
+          ...(options.relativeTmpdir && { TMPDIR: options.relativeTmpdir }),
+        },
         maxBuffer: 1024 * 1024,
         timeout: 260_000,
       },
@@ -367,7 +373,11 @@ export async function verifyGatewayTargetVersion(options: VersionProof): Promise
   } = options;
   assert.equal(new URL(url).hostname, "127.0.0.1");
   assert.equal(new URL(url).origin, url);
-  const env = { PATH: verifierPath, OCC_SERVICE_KEY_FILE: keyPath };
+  const env = {
+    PATH: verifierPath,
+    OCC_SERVICE_KEY_FILE: keyPath,
+    ...(options.relativeTmpdir && { TMPDIR: options.relativeTmpdir }),
+  };
   const flags = [
     "--namespace",
     namespaceId,
@@ -379,7 +389,12 @@ export async function verifyGatewayTargetVersion(options: VersionProof): Promise
     "json",
   ];
   const run = (...args: string[]) =>
-    execute(occ, [...flags, ...args], { env, maxBuffer: 1024 * 1024, timeout: 260_000 });
+    execute(occ, [...flags, ...args], {
+      ...(options.relativeTmpdir && { cwd: root }),
+      env,
+      maxBuffer: 1024 * 1024,
+      timeout: 260_000,
+    });
   const json = async (...args: string[]) => JSON.parse((await run(...args)).stdout);
   const before = await inventory();
   const requestId = "req_" + randomUUID();
