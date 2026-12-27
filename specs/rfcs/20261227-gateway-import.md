@@ -96,30 +96,33 @@ Exclude other startup files, nested instructions, automatic memory inputs,
 Skills and unclassified active content. Report omissions before apply. Never
 place excluded files in the live workspace, even in a hidden directory.
 
-Explicitly select documents and destinations the pinned runtime does not
-auto-load. Offer `memory/project.md` as `imported/project.md`, outside memory.
-Report relocation. A `.md` suffix does not establish safety. Treat files and imported
-history as untrusted content, never as authority to grant access or run tools.
+Explicitly select documents and destinations the runtime never auto-loads.
+Report relocations such as `memory/project.md` to `imported/project.md`. Do not
+trust extensions. Files and history never authorize access or tool use.
 
 ### Apply the reviewed result
 
-Select a [Credential Source](../../docs/reference/credential-sources.md) or explicitly
-enroll a static provider key through TokenService. Send keys only to the Source
-enrollment API. Repeat preview with its ID. Require fresh OAuth and Gateway
-credentials. Ignore archived endpoints. Use `harnessAuth` for models and
-[SecretRefs](../../docs/reference/configuration/secrets.md) for Gateway settings.
-Exclude credential values from Configuration, revisions, work, reports, logs and audit.
+Select a [Credential Source](../../docs/reference/credential-sources.md). Enroll fresh
+static keys only through TokenService's Source enrollment API. After enrollment
+or rebinding, renew upload consent and POST the archive and Source ID to
+`import-preview`. Confirm the result and apply the new preview ID. Neither GET
+nor Apply changes frozen bindings.
+
+Require fresh OAuth and Gateway credentials. Ignore archived endpoints. Use
+`harnessAuth` for models and [SecretRefs](../../docs/reference/configuration/secrets.md)
+for Gateway settings. Exclude credential values from Configuration, revisions,
+work, reports, logs and audit.
 
 Report channel omissions. Exclude channel settings, credentials and network grants. [Slack Socket Mode](../../docs/reference/drivers/slack-channel.md#credential-validation)
 receives messages without an inbound route. Channels require separate authorized
 deployment after activation.
 
-`occ agent import --apply PREVIEW_ID --receipt FILE` fetches the preview
-from OpenClaw Control Plane (OCC). Default each file to omission. Prompt for
-selection and destination. Before showing instructions locally, require `--archive FILE`
-and match the archive and file digests against OCC's response. Confirm final
-paths, digests, omissions, activations and deployment mode. Only explicit
-`--development` sets `development: true`. Preserve normal deployment checks.
+`occ agent import --apply PREVIEW_ID --receipt FILE` fetches the OpenClaw
+Control Plane (OCC) preview. Prompt for destinations; omit files by default.
+Before displaying instructions locally, require `--archive FILE` and verify
+archive and file digests against OCC. Confirm paths, digests, omissions,
+activations and deployment mode. Only `--development` selects development.
+Preserve deployment checks.
 
 Save actor, OCC origin, Installation, Namespace and the complete request in a
 new private receipt before sending. Exclude file paths, contents and credentials.
@@ -212,24 +215,24 @@ unknown. Detach revokes access but preserves files and service.
 both versions and their comparison. No preview ID or archive digests.
 
 `POST /namespaces/:namespaceId/agents/import-preview` accepts the archive,
-name, model and Source IDs. Return the preview ID, expiry, redacted report,
-Compute's archive SHA-256, private inventory and its digest covering files,
-option IDs, destinations and actions. `GET /:previewId` on that route returns
-the same unexpired response after reauthorizing the original actor, Installation
-and Namespace. Never return file contents.
+name, model and Source IDs. Return preview ID, frozen Source IDs, expiry,
+redacted report, Compute's archive SHA-256, private inventory and its digest
+covering files, option IDs, destinations and actions. `GET /:previewId` repeats
+that unexpired response after reauthorizing actor, Installation and Namespace.
+Never return file contents.
 
-Add a distinct body to `POST /namespaces/:namespaceId/agents/provision`:
+`POST /namespaces/:namespaceId/agents/provision` adds:
 `{kind: "gatewayImport", requestId, previewId, inventoryDigest, optionIds, development}`.
 Fingerprint the whole body; reject extra fields. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts),
 authorize and first look up Namespace, actor and request ID. Reauthorize saved
 work: matching fingerprints return its handle even after cleanup; changes conflict.
 Neither reads staging or queues work.
 
-Only new requests lock an unused, unexpired preview. Resolve its frozen name,
+Only new requests lock unused, unexpired previews. Resolve frozen name,
 Configuration, Dedicated mode and `harnessAuth` server-side. Recheck owner,
 grants, archive digest, image, Sources and policy. Reject changed inputs and
-incomplete, duplicate or unknown choices. Bind the selection and consume the
-preview atomically with queuing. Job cleanup has a separate deadline.
+missing, duplicate or unknown choices. Atomically bind selections, consume
+preview and enqueue. Set a separate job cleanup deadline.
 
 ### IAM
 

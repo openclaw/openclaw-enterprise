@@ -131,8 +131,11 @@ Attach is not part of this plan.
   validators. Report replacements and omissions without showing values.
 - Reuse [Credential Source enrollment](../../docs/reference/credential-sources.md).
   Check each Source's Namespace, permissions, provider and intended use. Require
-  operator confirmation before enrolling a supported static key. Refuse unresolved
-  bindings. Verify that the report and provisioning data contain no test key.
+  confirmation before enrollment. With renewed consent, POST the archive,
+  name, model and returned Source ID to `import-preview`. Confirm the new
+  bindings, inventory and preview ID before Apply. Verify the original GET
+  stays unchanged, unresolved bindings block Apply and the new Agent uses
+  the selected Source. Check reports and provisioning data for key absence.
 - Apply the [workspace file rules](../rfcs/20261227-gateway-import.md#review-the-workspace-separately).
   Show separate decisions for document placement and instruction activation.
   Recompute each digest in staging. Reuse the [bootstrap validation limits](../../packages/contracts/src/workspace-setup.ts)
@@ -274,6 +277,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27: Require fresh preview after enrollment (review of `5bf674b71a01`).
 
 - 2026-12-27: Define channel exclusion, fixture prerequisites and Job cleanup after `2154e006d46c` review.
 
