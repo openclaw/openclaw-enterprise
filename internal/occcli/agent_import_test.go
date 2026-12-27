@@ -57,21 +57,26 @@ func TestGatewayImportCheckPreflight(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, tc := range []struct{ name, namespace, want string }{
 		{"namespace", other, "hint: pass --namespace " + testNamespaceID},
+		{"grant", other, `hint: "occ namespace get" needs Namespace read;`},
 		{"installation", testNamespaceID, "needs an Installation-scoped key; no --namespace value helps"},
 		{"archive", testNamespaceID, "local archive check failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()
+			denial := mismatch
+			if tc.name == "grant" {
+				denial = "The exact platform operation was not authorized."
+			}
 			refuse := func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusForbidden)
-				fmt.Fprintf(w, `{"error":{"code":"FORBIDDEN","message":%q},"meta":{"requestId":"req_11111111-1111-4111-8111-111111111111"}}`, mismatch)
+				fmt.Fprintf(w, `{"error":{"code":"FORBIDDEN","message":%q},"meta":{"requestId":"req_11111111-1111-4111-8111-111111111111"}}`, denial)
 			}
 			mux.HandleFunc("GET /namespaces/"+other, refuse)
 			mux.HandleFunc("GET /namespaces/"+testNamespaceID, func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"data":{"id":%q,"status":"ready"},"meta":{"requestId":"req_22222222-2222-4222-8222-222222222222"}}`, testNamespaceID)
 			})
 			selectedKey := key
-			if tc.name == "archive" {
+			if tc.name == "archive" || tc.name == "grant" {
 				selectedKey = writeKeyFile(t, fmt.Sprintf(`{"data":{"key":%q}}`, rand.Text()))
 				mux.HandleFunc("GET /installation", func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprint(w, `{"data":{"capabilities":{"openclaw":{"executionModes":["dedicated"]},"agentProvisioning":{"executionModes":["dedicated"]}}},"meta":{"requestId":"req_33333333-3333-4333-8333-333333333333"}}`)

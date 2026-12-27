@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/f8195301-d519-490f-acfc-b6b9d56cc97d
+last_updated_session: authoring-run/56897526-c5f9-4979-ab05-c4efb285c108
 ---
 
 # Gateway backup check flow
@@ -47,8 +47,9 @@ operator to restore the selected Sandbox before retrying. When Dedicated
 OpenClaw is missing, the CLI shows the printable, single-line reason from
 `openclaw.settingRefusals.dedicated`, if present. Otherwise it asks the
 operator to check both Drivers. A denied read stops the command.
-`internal/occcli/refusals.go:withRefusalHint` preserves the Installation read
-remedy. Changing the selected Namespace cannot fix that refusal.
+`internal/occcli/refusals.go:withRefusalHint` names the denied read. A missing
+Namespace read grant stops the check before it reads the Installation. Changing
+the selected Namespace cannot fix an Installation scope refusal.
 The check does not establish permission to create resources.
 
 ### 2. Verify without uploading
@@ -88,6 +89,8 @@ unchecked. No provisioning request follows.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 08:37: Name the denied Namespace read before checking Installation access (authoring-run/56897526-c5f9-4979-ab05-c4efb285c108 - 4534ced35d11ce175506b1cd1b1600e19f0741e5)
 
 - 2026-12-27 07:41: Preserve the Installation refusal and scan the expanded archive before verification (authoring-run/f8195301-d519-490f-acfc-b6b9d56cc97d - 394dd88e96f30a3d645bde9af2537573c2787d8b)
 
