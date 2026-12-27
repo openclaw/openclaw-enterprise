@@ -534,6 +534,13 @@ test(
     const fixture = await createFixture(context, {
       computeDriver,
       openShell,
+      // Earlier cases share this Installation. Their Owner bindings still need
+      // the configured Role at startup. This case adds no grants or memberships.
+      iam: {
+        roles: controllerIAMConfiguration(defaultUsersIAM()).roles,
+        defaultUserGroups: [],
+        roleBindings: [],
+      },
       // Observe the exact leased work on its worker connection. Close that
       // connection at Native IAM's policy read. The real pg client then fails;
       // neither the decision nor the public/queue failure is supplied by the test.
