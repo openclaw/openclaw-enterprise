@@ -149,6 +149,9 @@ function isPoolLike(client: PostgresQueryClient): client is PostgresPoolLike {
 
 interface WorkRow {
   readonly work_kind: ControllerWorkKind | null;
+  readonly backup_version: string | null;
+  readonly gateway_image_digest: string | null;
+  readonly gateway_package_version: string | null;
   readonly idempotency_key: string;
   readonly namespace_id: string;
   readonly agent_id: string | null;
@@ -262,7 +265,7 @@ function withdrawnStandingMaintenanceSql(source: string): string {
 
 // Release-only work must remain claimable even if the final attempt crashes.
 function durableCleanupSql(alias: string): string {
-  return `(${repositoryCleanupSql(alias)} OR
+  return `(${alias}.work_kind = 'gateway_version' OR ${repositoryCleanupSql(alias)} OR
     (${alias}.agent_target IS NOT DISTINCT FROM '${CREDENTIAL_WITHDRAWAL_TARGET}'
       AND starts_with(${alias}.idempotency_key, 'agent_revision:' || ${alias}.revision_id ||
         ':reconcile:${CREDENTIAL_WITHDRAWAL_TARGET}:platform-')))`;
@@ -717,6 +720,14 @@ export function asWork(value: unknown): ControllerWork {
   const row = asRow(value);
   return Object.freeze({
     kind: row.work_kind ?? "lifecycle",
+    ...(row.backup_version == null ? {} : { backupVersion: row.backup_version }),
+    ...(row.gateway_image_digest == null ? {} : { gatewayImageDigest: row.gateway_image_digest }),
+    ...(row.gateway_package_version == null
+      ? {}
+      : { gatewayPackageVersion: row.gateway_package_version }),
+    ...(row.work_kind === "gateway_version" && typeof row.age_ms === "number"
+      ? { versionCheckAgeMs: row.age_ms }
+      : {}),
     idempotencyKey: row.idempotency_key,
     namespaceId: row.namespace_id,
     ...(row.agent_id === null ? {} : { agentId: row.agent_id }),
@@ -896,7 +907,7 @@ export class PostgresWorkQueue {
     }
     const idempotencyKey = nonempty(input.idempotencyKey, "Controller work idempotency key");
     const kind = input.kind ?? "lifecycle";
-    if (kind !== "lifecycle" && kind !== "provisioning") {
+    if (kind !== "lifecycle" && kind !== "provisioning" && kind !== "gateway_version") {
       throw new ScopeViolationError("Controller work requires a supported kind.");
     }
     if (idempotencyKey.length > 512) {
@@ -943,26 +954,26 @@ export class PostgresWorkQueue {
       );
     }
     if (
-      kind === "provisioning" &&
+      kind !== "lifecycle" &&
       (agentId !== null || revisionId !== null || namespaceTarget !== null || agentTarget !== null)
     ) {
-      throw new ScopeViolationError("Provisioning work requires one exact Namespace target.");
+      throw new ScopeViolationError("Pre-Agent work requires one exact Namespace target.");
     }
     const availableAt = input.availableAt === undefined ? null : asDate(input.availableAt);
 
     const insert = `INSERT INTO occ.controller_work (
          work_kind, idempotency_key, namespace_id, agent_id, revision_id, actor_id, namespace_target,
-         agent_target,
+         agent_target, backup_version, gateway_image_digest,
          state, available_at, attempt_count, created_at, updated_at
        ) VALUES (
-         $1, $2, $3, $4, $5, $6, $7, $8,
+         $1, $2, $3, $4, $5, $6, $7, $8, $11, $12,
          'queued', COALESCE(
            $9::timestamptz,
            clock_timestamp() + COALESCE($10::double precision, 0) * interval '1 millisecond'
          ), 0,
          clock_timestamp(), clock_timestamp()
        )
-       ON CONFLICT (idempotency_key) DO NOTHING
+       ON CONFLICT ${kind === "gateway_version" ? "" : "(idempotency_key)"} DO NOTHING
        RETURNING *`;
     const parameters = [
       kind,
@@ -975,6 +986,8 @@ export class PostgresWorkQueue {
       agentTarget,
       availableAt,
       delayMs ?? null,
+      input.backupVersion ?? null,
+      input.gatewayImageDigest ?? null,
     ];
     const inserted = await this.client.query(insert, parameters);
 
@@ -1000,7 +1013,9 @@ export class PostgresWorkQueue {
           OR actor_id IS DISTINCT FROM $5::text
           OR work_kind IS DISTINCT FROM $6::text AS owner_conflict,
           namespace_target IS DISTINCT FROM $7::text
-          OR agent_target IS DISTINCT FROM $8::text AS target_conflict
+          OR agent_target IS DISTINCT FROM $8::text
+          OR backup_version IS DISTINCT FROM $9::text
+          OR gateway_image_digest IS DISTINCT FROM $10::text AS target_conflict
        FROM occ.controller_work
        WHERE idempotency_key = $1`,
       [
@@ -1012,6 +1027,8 @@ export class PostgresWorkQueue {
         kind,
         namespaceTarget,
         agentTarget,
+        input.backupVersion ?? null,
+        input.gatewayImageDigest ?? null,
       ],
     );
     const row = existing.rows[0];
@@ -1311,7 +1328,8 @@ export class PostgresWorkQueue {
 
   async findWork(idempotencyKey: string): Promise<ControllerWork | undefined> {
     const found = await this.client.query(
-      `SELECT *, state = 'claimed' AND lease_expires_at > clock_timestamp() AS lease_active
+      `SELECT *, state = 'claimed' AND lease_expires_at > clock_timestamp() AS lease_active,
+              ${CLAIM_AGE_SQL("controller_work")}
        FROM occ.controller_work WHERE idempotency_key = $1`,
       [nonempty(idempotencyKey, "Controller work idempotency key")],
     );
@@ -1483,6 +1501,7 @@ export class PostgresWorkQueue {
              completed_at = clock_timestamp(),
              reason_code = $5::text,
              result_data = $6::jsonb,
+             gateway_package_version = $8::text,
              updated_at = clock_timestamp()
          WHERE idempotency_key = $1
            AND state = 'claimed'
@@ -1498,6 +1517,7 @@ export class PostgresWorkQueue {
         reasonCode,
         resultData === undefined ? null : JSON.stringify(resultData),
         result.candidateStopped ? JSON.stringify({ candidateStopped: true }) : null,
+        result.gatewayPackageVersion ?? null,
       ],
     );
     if (completed.rows.length === 0) {

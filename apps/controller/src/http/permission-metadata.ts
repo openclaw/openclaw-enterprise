@@ -217,6 +217,9 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
     return permissions;
   }
 
+  if (operationId === "checkGatewayImportVersion" || operationId === "getGatewayImportVersion") {
+    return [primary("namespace"), requirement("create", "configuration", "namespace")];
+  }
   const creating = operationId === "createAgent" || operationId === "validateAgentCreate";
   const updating = operationId === "updateAgent";
   const provisioning = operationId === "provisionAgent";

@@ -269,6 +269,7 @@ export function bindPlatformUnitOfWork(
     operations: bindRepository(repositories.operations, lifetime, [
       ...platformReadMethods.operations,
       "append",
+      "enqueueGatewayVersionCheck",
       "retryFailedAgentDeletion",
       "retryFailedNamespaceDeletion",
       "expediteCredentialWithdrawalWork",

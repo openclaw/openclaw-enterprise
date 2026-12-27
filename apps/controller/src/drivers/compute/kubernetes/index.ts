@@ -3,6 +3,7 @@ import {
   gatewayExtensionConflict,
   EXTENSION_ROOT,
 } from "./gateway-extension-policy.ts";
+import { measureGatewayVersion, cleanupGatewayVersion } from "./gateway-version.ts";
 import { gatewaySystemPromptDocument, SYSTEM_PROMPT_FILE } from "./gateway-system-prompt.ts";
 import { GatewayPlatformPolicy, platformResource } from "../../platform/gateway-policy.ts";
 import { checkConsumer, digest as platformDigest } from "../../platform/manifest.ts";
@@ -12431,6 +12432,84 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return this.options.executionCluster === undefined
       ? (await this.resolveNamespace(namespaceId)).name
       : { name: kubernetesGatewayNamespaceName(namespaceId), plane: "control" };
+  }
+
+  gatewayVersionImageDigest(): string | undefined {
+    const image = this.options.images.gateway;
+    if (
+      this.options.executionCluster !== undefined ||
+      this.options.runtime === undefined ||
+      !IMMUTABLE_IMAGE_DIGEST.test(image)
+    ) {
+      return undefined;
+    }
+    return image.slice(image.lastIndexOf("@") + 1);
+  }
+
+  private async gatewayVersionContext(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly signal: AbortSignal;
+  }) {
+    const { name, external } = await this.resolveNamespace(input.namespaceId);
+    if (external || this.options.executionCluster !== undefined) {
+      throw new ConfigurationFailure(
+        "Gateway version inspection requires managed single-cluster placement.",
+      );
+    }
+    const namespace = await this.getNamespace(name);
+    if (!namespace) {
+      return undefined;
+    }
+    this.verifyNamespaceOwnership(namespace, { namespaceId: input.namespaceId }, false);
+    const clients = await this.clients(name.plane);
+    return {
+      ...input,
+      ...clients,
+      namespace: name.name,
+      request: <T>(operation: () => Promise<T>, options?: { readonly mutating?: boolean }) =>
+        this.request(operation, options),
+    };
+  }
+
+  async cleanupGatewayVersion(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly signal: AbortSignal;
+  }): Promise<void> {
+    await withComputeAbortSignal(input.signal, async () => {
+      const context = await this.gatewayVersionContext(input);
+      if (context) {
+        await cleanupGatewayVersion(context);
+      }
+    });
+  }
+
+  async measureGatewayVersion(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly imageDigest: string;
+    readonly signal: AbortSignal;
+  }): Promise<string> {
+    return withComputeAbortSignal(input.signal, async () => {
+      if (this.gatewayVersionImageDigest() !== input.imageDigest) {
+        throw new ConfigurationFailure("The immutable Gateway image changed or is unavailable.");
+      }
+      const context = await this.gatewayVersionContext(input);
+      if (!context) {
+        throw new ConfigurationFailure("The Gateway namespace is unavailable.");
+      }
+      const version = await measureGatewayVersion(
+        context,
+        this.options.images.gateway,
+        input.imageDigest,
+        this.options.runtime?.gatewayNodeSelector ?? {},
+      );
+      if (this.gatewayVersionImageDigest() !== input.imageDigest) {
+        throw new ConfigurationFailure("The Gateway image changed during inspection.");
+      }
+      return version;
+    });
   }
 
   private async clients(plane: KubernetesNamespaceAddress["plane"]): Promise<KubernetesApiClients> {

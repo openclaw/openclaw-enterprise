@@ -69,6 +69,16 @@ func (client *Client) GetNamespaceAgentCapabilities(namespaceID string) (any, er
 	return client.get("namespaces", namespaceID, "agent-capabilities")
 }
 
+// CheckGatewayImportVersion queues a metadata-only package check.
+func (client *Client) CheckGatewayImportVersion(namespaceID, requestID, backupVersion string) (any, error) {
+	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents", "import-version-checks"}, map[string]any{"requestId": requestID, "backupVersion": backupVersion})
+}
+
+// GetGatewayImportVersion reads the initiating actor's package check.
+func (client *Client) GetGatewayImportVersion(namespaceID, checkID string) (any, error) {
+	return client.get("namespaces", namespaceID, "agents", "import-version-checks", checkID)
+}
+
 // DeleteNamespace begins deletion of an empty Namespace.
 func (client *Client) DeleteNamespace(namespaceID string) (any, error) {
 	return client.send(http.MethodDelete, []string{"namespaces", namespaceID}, nil)

@@ -21,6 +21,10 @@ Attach is not part of this plan.
 
 ### 1. Check the target version without uploading
 
+The CLI, API, queue and Kubernetes worker path are implemented. Runtime
+qualification, including the older-backup refusal and interruption cases, remains
+pending. See the [source-backed flow](../../docs/flows/gateway-import.md#6-measure-the-target-without-uploading).
+
 - Implement [the version check](../rfcs/20261227-gateway-import.md#check-versions-without-uploading)
   separately from the archive preview. Verify locally before dispatch. Let the
   operator retain the request ID for retry. Reject extra fields and invalid

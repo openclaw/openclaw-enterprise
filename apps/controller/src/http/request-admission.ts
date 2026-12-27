@@ -247,6 +247,8 @@ export function operationTarget(
     (operation.operationId === "createAgent" ||
       operation.operationId === "validateAgentCreate" ||
       operation.operationId === "getNamespaceAgentCapabilities" ||
+      operation.operationId === "checkGatewayImportVersion" ||
+      operation.operationId === "getGatewayImportVersion" ||
       operation.operationId === "provisionAgent" ||
       operation.operationId === "listRepositoryOptions") &&
     namespaceId

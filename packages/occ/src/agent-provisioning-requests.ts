@@ -31,6 +31,7 @@ import {
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import {
+  admitsOpenClawExecutionMode,
   requireDedicatedNativeSupport,
   requireSandboxExecutionMode,
   requireSandboxOpenClawMode,
@@ -164,6 +165,142 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     repository,
     resourceValues,
   } = dependencies;
+
+  function gatewayVersionTarget(): string {
+    const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
+    const digest = compute.gatewayVersionImageDigest?.();
+    if (
+      !digest ||
+      !/^sha256:[0-9a-f]{64}$/u.test(digest) ||
+      !compute.measureGatewayVersion ||
+      !compute.cleanupGatewayVersion
+    ) {
+      throw new ResourceStateConflictError(
+        "This Compute Driver cannot inspect an immutable Gateway image.",
+      );
+    }
+    const mode = admitsOpenClawExecutionMode(
+      sandboxPolicy.sandboxDriver(),
+      "dedicated",
+      dependencies.nativeWorkers,
+    );
+    if (mode !== true) {
+      throw mode;
+    }
+    return digest;
+  }
+
+  function versionResult(work: Readonly<ControllerWork>, digest: string) {
+    if (work.gatewayImageDigest !== digest) {
+      throw new ResourceStateConflictError("The Gateway image changed. Start a new version check.");
+    }
+    if (work.versionCheckAgeMs === undefined || work.versionCheckAgeMs >= 900_000) {
+      throw new ResourceStateConflictError("The Gateway version check expired. Start a new check.");
+    }
+    const response = {
+      checkId: work.idempotencyKey,
+      backupVersion: work.backupVersion,
+      expiresAt: new Date(work.createdAt.getTime() + 900_000).toISOString(),
+    };
+    if (work.state === "succeeded" && work.gatewayPackageVersion !== undefined) {
+      const targetVersion = work.gatewayPackageVersion;
+      return {
+        ...response,
+        status: "completed",
+        targetVersion,
+        versionMatch: targetVersion === work.backupVersion,
+      };
+    }
+    return { ...response, status: work.state === "failed_permanent" ? "failed" : "pending" };
+  }
+
+  async function checkGatewayImportVersion(
+    principalId: string,
+    namespaceId: string,
+    input: { requestId: string; backupVersion: string },
+    audit: (id: string) => AuditEvent,
+  ) {
+    await authorizeProvisioningRequest(principalId, namespaceId);
+    if (
+      !/^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
+        input.requestId,
+      ) ||
+      input.backupVersion.length > 64 ||
+      !/^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$/u.test(
+        input.backupVersion,
+      )
+    ) {
+      throw new ScopeViolationError(
+        "An import version check needs a request ID and a release version.",
+      );
+    }
+    const idempotencyKey =
+      "ivc_" +
+      createHash("sha256")
+        .update(
+          JSON.stringify([dependencies.installationId, namespaceId, principalId, input.requestId]),
+        )
+        .digest("hex");
+    return transactions.transact(async (state) => {
+      const namespace = await lockNamespace(state, namespaceId);
+      if (namespace.status !== "ready") {
+        throw new NamespaceNotReadyError();
+      }
+      await authorizeProvisioningRequest(principalId, namespaceId);
+      const digest = gatewayVersionTarget();
+      const saved = await state.operations.findWork(idempotencyKey);
+      if (saved === undefined) {
+        await state.operations.enqueueGatewayVersionCheck(
+          {
+            idempotencyKey,
+            actorId: principalId,
+            namespaceId,
+            backupVersion: input.backupVersion,
+            gatewayImageDigest: digest,
+          },
+          dependencies.requestAuditId(),
+        );
+      }
+      const work = saved ?? (await state.operations.findWork(idempotencyKey));
+      if (
+        !work ||
+        work.kind !== "gateway_version" ||
+        work.actorId !== principalId ||
+        work.namespaceId !== namespaceId ||
+        work.backupVersion !== input.backupVersion
+      ) {
+        throw new ResourceStateConflictError("The version check request ID has different inputs.");
+      }
+      const result = versionResult(work, digest);
+      await state.audit.append(audit(idempotencyKey));
+      return result;
+    });
+  }
+
+  async function getGatewayImportVersion(
+    principalId: string,
+    namespaceId: string,
+    checkId: string,
+  ) {
+    await authorizeProvisioningRequest(principalId, namespaceId);
+    return transactions.read(async (state) => {
+      const namespace = await exactNamespace(state, namespaceId);
+      if (namespace.status !== "ready") {
+        throw new NamespaceNotReadyError();
+      }
+      const work = await state.operations.findWork(checkId);
+      if (
+        work?.kind !== "gateway_version" ||
+        work.actorId !== principalId ||
+        work.namespaceId !== namespaceId
+      ) {
+        throw new CallerStateDeniedError(
+          "Only the initiating actor can read this Gateway version check in its Namespace.",
+        );
+      }
+      return versionResult(work, gatewayVersionTarget());
+    });
+  }
 
   async function provisionAgent(
     principalId: string,
@@ -1068,6 +1205,8 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
   }
 
   return {
+    checkGatewayImportVersion,
+    getGatewayImportVersion,
     provisionAgent,
     getAgentProvisioning,
     retryAgentProvisioning,

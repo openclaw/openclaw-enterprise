@@ -1770,6 +1770,9 @@ export const controllerWork = occSchema.table(
   "controller_work",
   {
     workKind: text("work_kind").notNull().default("lifecycle"),
+    backupVersion: text("backup_version"),
+    gatewayImageDigest: text("gateway_image_digest"),
+    gatewayPackageVersion: text("gateway_package_version"),
     idempotencyKey: text("idempotency_key").primaryKey(),
     namespaceId: text("namespace_id")
       .notNull()
@@ -1808,7 +1811,28 @@ export const controllerWork = occSchema.table(
     })
       .onUpdate("restrict")
       .onDelete("no action"),
-    check("controller_work_kind_valid", sql`${table.workKind} IN ('lifecycle', 'provisioning')`),
+    check(
+      "controller_work_kind_valid",
+      sql`${table.workKind} IN ('lifecycle', 'provisioning', 'gateway_version')`,
+    ),
+    check(
+      "controller_work_version_check_valid",
+      sql`(${table.workKind} = 'gateway_version'
+      AND ${table.idempotencyKey} ~ '^ivc_[0-9a-f]{64}$'
+      AND ${table.backupVersion} IS NOT NULL AND char_length(${table.backupVersion}) <= 64
+      AND ${table.backupVersion} ~ '^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$'
+      AND ${table.gatewayImageDigest} IS NOT NULL AND ${table.gatewayImageDigest} ~ '^sha256:[0-9a-f]{64}$'
+      AND (${table.state} = 'succeeded') = (${table.gatewayPackageVersion} IS NOT NULL)
+      AND (${table.gatewayPackageVersion} IS NULL OR (char_length(${table.gatewayPackageVersion}) <= 64
+        AND ${table.gatewayPackageVersion} ~ '^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$')))
+    OR (${table.workKind} <> 'gateway_version' AND ${table.backupVersion} IS NULL
+      AND ${table.gatewayImageDigest} IS NULL AND ${table.gatewayPackageVersion} IS NULL)`,
+    ),
+    uniqueIndex("controller_work_active_version_check")
+      .on(table.namespaceId)
+      .where(
+        sql`${table.workKind} = 'gateway_version' AND ${table.state} IN ('queued', 'claimed')`,
+      ),
     check(
       "controller_work_idempotency_key_length",
       sql`char_length(${table.idempotencyKey}) BETWEEN 1 AND 512`,
@@ -1836,7 +1860,7 @@ export const controllerWork = occSchema.table(
         OR (${table.workKind} = 'lifecycle' AND ${table.agentId} IS NOT NULL AND ${table.revisionId} IS NOT NULL
           AND ${table.namespaceTarget} IS NULL
           AND (${table.agentTarget} IS NULL OR ${table.agentTarget} = 'credentials_withdrawn'))
-        OR (${table.workKind} = 'provisioning' AND ${table.agentId} IS NULL
+        OR (${table.workKind} IN ('provisioning','gateway_version') AND ${table.agentId} IS NULL
           AND ${table.revisionId} IS NULL AND ${table.namespaceTarget} IS NULL
           AND ${table.agentTarget} IS NULL)
         OR (${table.workKind} = 'lifecycle' AND ${table.agentId} IS NULL

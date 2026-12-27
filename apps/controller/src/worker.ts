@@ -1180,6 +1180,9 @@ function positiveInteger(value: number, name: string): number {
 }
 
 function workOperation(claim: ControllerWork): string {
+  if (claim.kind === "gateway_version") {
+    return "agent.import_version";
+  }
   if (isCredentialWithdrawalWork(claim)) {
     return "agent_revision.credential_withdrawal";
   }
@@ -2155,7 +2158,9 @@ export class ControllerWorker {
               this.stopYields.settled(claim.idempotencyKey);
             }
             let kind: WorkKind = "namespace_ensure";
-            if (claim.kind === "provisioning") {
+            if (claim.kind === "gateway_version") {
+              kind = "gateway_version";
+            } else if (claim.kind === "provisioning") {
               kind = "agent_provisioning";
             } else if (claim.agentTarget === "sandbox_policy") {
               kind = "agent_sandbox_policy";
@@ -4026,6 +4031,10 @@ export class ControllerWorker {
   }
 
   private async process(claim: ClaimedWork): Promise<void> {
+    if (claim.kind === "gateway_version") {
+      await this.processGatewayVersion(claim);
+      return;
+    }
     if (claim.kind === "provisioning") {
       await this.processAgentProvisioning(claim);
       return;
@@ -4453,6 +4462,89 @@ export class ControllerWorker {
       outcome: result.outcome === "success" || result.outcome === "pending" ? "success" : "failure",
       details,
     });
+  }
+
+  private async processGatewayVersion(claim: ClaimedWork): Promise<void> {
+    const controller = this.provisioningController;
+    const compute = this.compute;
+    if (!controller || !compute.cleanupGatewayVersion) {
+      // A retired Driver must return to discharge its cleanup duty; do not abandon the work.
+      await this.queue.retry(claim, { code: "GATEWAY_VERSION_DRIVER_UNAVAILABLE" });
+      this.passOutcome = "retry";
+      return;
+    }
+    const cleanup = () =>
+      this.withClaimHeartbeat(claim, (signal) =>
+        compute.cleanupGatewayVersion!({
+          namespaceId: claim.namespaceId,
+          checkId: claim.idempotencyKey,
+          signal,
+        }),
+      );
+    let version: string | undefined;
+    try {
+      // A prior worker may have lost its lease after creating the Job.
+      await cleanup();
+      if (this.workAgeMs(claim) < 900_000 && claim.attemptCount < this.maxAttempts) {
+        await controller.getGatewayImportVersion(
+          claim.actorId,
+          claim.namespaceId,
+          claim.idempotencyKey,
+        );
+        version = await this.withClaimHeartbeat(claim, (signal) => {
+          if (!compute.measureGatewayVersion || !claim.gatewayImageDigest) {
+            throw new Error("Gateway version inspection is unsupported.");
+          }
+          return compute.measureGatewayVersion({
+            namespaceId: claim.namespaceId,
+            checkId: claim.idempotencyKey,
+            imageDigest: claim.gatewayImageDigest,
+            signal,
+          });
+        });
+      }
+    } catch (error) {
+      if (error instanceof WorkClaimLostError || this.stopping) {
+        throw error;
+      }
+      // Fixed outcome only. Kubernetes errors can contain workload or credential material.
+      version = undefined;
+    }
+    try {
+      await cleanup();
+    } catch (error) {
+      if (error instanceof WorkClaimLostError || this.stopping) {
+        throw error;
+      }
+      await this.queue.retry(claim, { code: "GATEWAY_VERSION_CLEANUP_PENDING" });
+      this.passOutcome = "retry";
+      return;
+    }
+    await this.state.transactWithQueue(async (unit, queue) => {
+      requireClaimRenewal(await queue.heartbeat(claim));
+      await unit.namespaces.lockNamespace(claim.namespaceId, { includeDeleted: true });
+      if (version !== undefined) {
+        try {
+          await controller.getGatewayImportVersion(
+            claim.actorId,
+            claim.namespaceId,
+            claim.idempotencyKey,
+          );
+        } catch {
+          version = undefined;
+        }
+      }
+      if (version === undefined) {
+        await queue.fail(claim, { code: "GATEWAY_VERSION_CHECK_FAILED" });
+        this.passOutcome = "permanent";
+      } else {
+        await queue.complete(claim, {
+          code: "GATEWAY_VERSION_CHECKED",
+          gatewayPackageVersion: version,
+        });
+        this.passOutcome = "success";
+      }
+    }, this.queueOptions);
   }
 
   private async processAgentProvisioning(claim: ClaimedWork): Promise<void> {

@@ -11,31 +11,43 @@ To deploy through the browser, see [Create and deploy Agents in the console](../
 
 ## Check a Gateway backup
 
-Before you transfer a backup, use an Installation-scoped key with Installation
-and Namespace read access. Select a ready Namespace. Install a trusted
-`openclaw` CLI on the machine with the archive. Run:
+Use an Installation-scoped key with Installation and Namespace read access,
+a ready Namespace and a trusted local `openclaw` CLI:
 
 ```sh
 occ agent import --check --archive "$ARCHIVE" --output json
 ```
 
-The command checks Dedicated OpenClaw provisioning and runs
-`openclaw backup verify` locally. It requires a verified SQLite inventory,
-no symbolic links and a recognized release version. Run `openclaw backup create
---verify` without `--only-config`. Do not use a local-companion checkpoint.
-Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
-and verifier scratch. Before verification, the CLI rejects archives that
-expand beyond 4 GiB. If the Installation read rejects a Namespace key, use
-an Installation-scoped key. Changing `--namespace` does not fix that error.
-The manifest and verification report must each fit in 1 MiB. Increase
-`--timeout-seconds` for large archives. If the selected Sandbox is unavailable,
-restore it and check `occ installation get` before retrying. If a Sandbox
-setting prevents Dedicated OpenClaw, review the reason and select a compatible Installation.
+The command checks Dedicated provisioning and runs `openclaw backup verify`
+locally. It requires a SQLite inventory, no symbolic links and a recognized
+release. Create a full backup with `openclaw backup create --verify`, not
+`--only-config` or a local-companion checkpoint. Limits: 1 GiB gzip, 4 GiB
+expanded, 1 MiB each for the manifest and report. Protect temporary space for
+the copy and verifier scratch. Increase `--timeout-seconds` for large archives.
+
+An Installation read refusal needs an Installation-scoped key, not a different
+Namespace. Restore an unavailable Sandbox and check `occ installation get`
+before retrying. For unsupported Dedicated settings, follow the reported remedy.
 
 Success reports the backup version, `versionMatch: unchecked` and
-`imported: false`. The check does not compare the image version, inspect all
-settings, upload data or create an Agent. Keep the backup private. It can
-contain credentials. See the [check flow](../flows/gateway-import.md).
+`imported: false`. It does not compare runtime versions, inspect all settings,
+upload data or create an Agent. Keep credential-bearing backups private.
+See the [check flow](../flows/gateway-import.md).
+
+### Compare the target package before uploading
+
+Requires a ready Namespace, Agent and Configuration create access, and
+Dedicated OpenClaw on Kubernetes Compute:
+
+```sh
+occ agent import --check-target-version --archive "$ARCHIVE" \
+  --url "$OCC_URL" --namespace "$NAMESPACE_ID" --timeout-seconds 240 --output json
+```
+
+No archive leaves the CLI. Save the printed request ID; recover a lost reply
+with `--version-request-id` and the same destination and archive within 15 minutes.
+A mismatch names both versions and a remedy. A match authorizes no import.
+See [limits and cleanup](../flows/gateway-import.md#6-measure-the-target-without-uploading).
 
 ### Review workspace files locally
 

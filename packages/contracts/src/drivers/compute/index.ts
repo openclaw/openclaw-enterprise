@@ -332,6 +332,21 @@ export interface ComputeDriver extends Driver {
    */
   requiresStoppedPredecessors?(revision: AgentRevision): boolean;
   getRuntimeImages?(revision: AgentRevision): Promise<readonly RuntimeImage[]>;
+  /** Immutable Dedicated Gateway target. Reading it must never start work. */
+  gatewayVersionImageDigest?(): string | undefined;
+  /** Worker-only: remove only this check's workloads, including after expiry or revocation. */
+  cleanupGatewayVersion?(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly signal: AbortSignal;
+  }): Promise<void>;
+  /** Worker-only: measure the installed package. Cleanup must finish before publishing. */
+  measureGatewayVersion?(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly imageDigest: string;
+    readonly signal: AbortSignal;
+  }): Promise<string>;
   validateAgentProvisioning?(input: ComputeAgentProvisioningInput): void;
   /**
    * Side-effect-free deployment admission check of the caller's native gateway settings.

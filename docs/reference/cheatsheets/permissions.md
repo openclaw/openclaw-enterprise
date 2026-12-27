@@ -124,6 +124,8 @@ operation was not authorized.`
 
 ## Additional checks
 
+- [Gateway package checks](../../guides/cli.md#compare-the-target-package-before-uploading) require Namespace Agent and Configuration `create` for admission, dispatch and result reads. Only the initiating actor can read the result.
+
 - [Guided Agent creation](../authorization/default-users.md#create-agents-in-the-console)
   requires Agent and Configuration `create` in the Namespace and `operate` on
   each bound Source. Setting `gatewayManagedMode` to `false` also requires

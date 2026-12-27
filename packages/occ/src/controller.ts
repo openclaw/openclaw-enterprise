@@ -764,6 +764,28 @@ export class OpenClawController {
     );
   }
 
+  async checkGatewayImportVersion(
+    principalId: string,
+    namespaceId: string,
+    input: { requestId: string; backupVersion: string },
+    audit: (id: string) => AuditEvent,
+  ) {
+    return this.composition.provisioningRequests.checkGatewayImportVersion(
+      principalId,
+      namespaceId,
+      input,
+      audit,
+    );
+  }
+
+  async getGatewayImportVersion(principalId: string, namespaceId: string, checkId: string) {
+    return this.composition.provisioningRequests.getGatewayImportVersion(
+      principalId,
+      namespaceId,
+      checkId,
+    );
+  }
+
   async provisionAgent(
     principalId: string,
     input: ProvisionAgentInput,

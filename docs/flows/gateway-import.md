@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/bf52316d-35bd-43bf-810a-69d7afe3c606
+last_updated_session: authoring-run/569585d4-3df7-4e43-ad84-e1b26f4b8d7b
 ---
 
 # Gateway backup check and credential preparation flow
@@ -10,7 +10,7 @@ last_updated_session: authoring-run/bf52316d-35bd-43bf-810a-69d7afe3c606
 
 An operator checks a local Gateway archive against the selected Installation's
 provisioning prerequisites. The CLI can also review workspace files locally,
-validate an unsaved Agent draft,
+measure the target package without uploading, validate an unsaved Agent draft,
 enroll a fresh key or check a Source. It never uploads the backup, binds a
 Source or creates an Agent.
 
@@ -25,6 +25,16 @@ Source or creates an Agent.
 
 ```mermaid
 graph TD
+  Version{"Check target package?"} -->|Yes| Local["Verify archive locally"]
+  Version -->|No| Review
+  Local --> Metadata["POST version and request ID"]
+  Metadata --> Grants{"Agent and Configuration create?"}
+  Grants -->|Denied| C
+  Grants -->|Allowed| Queue["Queue actor-scoped work under Namespace lock"]
+  Queue --> Job["Worker reauthorizes and measures immutable image"]
+  Job --> Cleanup["Delete owned Job and wait for Pods to disappear"]
+  Cleanup --> Result["Recheck image and authority, then store version"]
+  Result --> Read["Owner polls and compares package versions"]
   Review{"Review workspace?"} -->|No| Enroll{"Fresh enrollment?"}
   Enroll -->|Yes| Access["Refuse a used receipt and check Source create access"]
   Enroll -->|No| A["Read selected Namespace"]
@@ -200,6 +210,34 @@ Cleanup precedes output. Review does not select or restore any file.
   For `docs/notes/week 1.md` it proposes `imported/notes/week 1.md`. A second
   file at `memory/notes/week 1.md` would cause a conflict.
 
+### 6. Measure the target without uploading
+
+`internal/occcli/agent_import_version.go:checkGatewayTargetVersion` verifies
+the full local archive before any POST. It prints a reusable request ID and
+sends only that ID and the version to the Namespace version-check route.
+`packages/occ/src/agent-provisioning-requests.ts:checkGatewayImportVersion`
+requires both create grants, Namespace readiness and Compute support. Under
+the Namespace lock it rejects changed inputs and reuses an exact request.
+The PostgreSQL queue admits one active check per Namespace and freezes the
+version and selected image digest. GET checks the actor, grants and 15-minute
+expiry without starting work.
+
+`apps/controller/src/worker.ts:processGatewayVersion` cleans up an earlier
+attempt, reauthorizes and invokes Compute under a renewable claim.
+`apps/controller/src/drivers/compute/kubernetes/gateway-version.ts:measureGatewayVersion`
+requires deny-all policy for the Pod, a fixed command and an immutable image.
+It checks the Job UID, Pod owner, successful exit and observed image digest.
+The Job has a 120-second active deadline, no retries, no service-account token
+or credential mounts and a read-only root. The fixed package read returns at
+most 64 characters, not helper logs. Only managed single-cluster placement is
+supported. One check can be active per Namespace. Other Compute Drivers refuse
+without the measurement and cleanup methods.
+The worker deletes the Job by UID and waits for its Pods to disappear before
+saving the version. A lost claim leaves cleanup for recovery. Expiry or a
+revoked grant prevents measurement but does not cancel cleanup responsibility.
+Only a completed, unexpired check with current authority and the same image
+can produce a CLI match. No Agent, Configuration or Source is created.
+
 ## Debugging and Verification
 
 - Inspect `occ installation get -o json` if the target lacks Dedicated support.
@@ -221,6 +259,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 10:42: Trace the metadata-only target package check and lease-owned cleanup (authoring-run/569585d4-3df7-4e43-ad84-e1b26f4b8d7b - 31cbf1e39404383f3b8c61638feae375cc49020e)
 
 - 2026-12-27 09:54: Check document eligibility on regular files and admit numeric text (authoring-run/bf52316d-35bd-43bf-810a-69d7afe3c606 - 5e0beff06ca600d9d90f8277af8953d831afa66c)
 

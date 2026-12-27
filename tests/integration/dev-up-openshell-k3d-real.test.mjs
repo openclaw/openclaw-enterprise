@@ -31,6 +31,7 @@ import {
 } from "../helpers/openshell-owner-session.mjs";
 import { firstAgentComposeImages } from "../helpers/local-first-agent-stack.mjs";
 import { localOpenShellGatewayOptions } from "../helpers/local-openshell-gateway.mjs";
+import { verifyGatewayTargetVersion } from "../helpers/gateway-import-version.ts";
 import { verifyGatewayImportSource } from "../helpers/gateway-import-source.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
@@ -836,6 +837,40 @@ test(
       imported: false,
     });
     assert.equal(report.stderr, "");
+    const versionProfile = await kubernetesProfile();
+    await verifyGatewayTargetVersion({
+      occ,
+      root,
+      archive,
+      namespaceId,
+      url: direct,
+      keyPath: state.keyPath,
+      verifierPath,
+      sourceVersion: JSON.parse(verified.stdout).runtimeVersion,
+      targetVersion: JSON.parse(verified.stdout).runtimeVersion,
+      inventory,
+      assertCleanup: async () => {
+        const jobs = JSON.parse(
+          (
+            await execute(
+              "kubectl",
+              [
+                ...versionProfile.kubectl,
+                "get",
+                "jobs,pods",
+                "--all-namespaces",
+                "--selector",
+                "openclaw.dev/version-check",
+                "-o",
+                "json",
+              ],
+              { env: versionProfile.environment },
+            )
+          ).stdout,
+        );
+        assert.deepEqual(jobs.items, []);
+      },
+    });
     await verifyGatewayWorkspace({ root, verifierPath, inventory });
     const preview = (url, file, ...extra) =>
       importBackup(

@@ -720,9 +720,12 @@ Deleting the revision removes its verifier.
 
 ### `controller_work`
 
-Queues and tracks controller work for Namespace and Agent lifecycle changes, Agent provisioning, and version deployments.
+Queues and tracks controller work for Namespace and Agent lifecycle changes, Agent provisioning, version deployments and pre-Agent Gateway package checks.
 
 - `work_kind`
+- `backup_version`
+- `gateway_image_digest`
+- `gateway_package_version`
 - `idempotency_key`
 - `namespace_id`
 - `agent_id`

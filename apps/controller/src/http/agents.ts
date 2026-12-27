@@ -386,6 +386,31 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       });
       reply.status(204).send();
     },
+    async checkGatewayImportVersion({
+      controller,
+      context,
+      request,
+      reply,
+      body,
+      namespaceId,
+      mutationEvent,
+    }) {
+      const data = await controller.checkGatewayImportVersion(
+        context.actorId,
+        namespaceId,
+        body as { requestId: string; backupVersion: string },
+        (id) => mutationEvent({ kind: "agent", namespaceId, id }),
+      );
+      reply.status(202).send({ data, meta: { requestId: request.id } });
+    },
+    async getGatewayImportVersion({ controller, context, request, reply, params, namespaceId }) {
+      const data = await controller.getGatewayImportVersion(
+        context.actorId,
+        namespaceId,
+        params.checkId!,
+      );
+      reply.send({ data, meta: { requestId: request.id } });
+    },
     async provisionAgent({
       controller,
       context,

@@ -1,0 +1,324 @@
+import type {
+  BatchV1Api,
+  CoreV1Api,
+  NetworkingV1Api,
+  V1Job,
+  V1LabelSelector,
+  V1Pod,
+} from "@kubernetes/client-node";
+import { setTimeout as delay } from "node:timers/promises";
+import { numericErrorStatus } from "@openclaw-enterprise/utils";
+import { OwnershipFailure, ConfigurationFailure } from "./failures.ts";
+import { NETWORK_PROFILE_LABEL } from "./resources/network.ts";
+
+interface InspectionContext {
+  readonly core: CoreV1Api;
+  readonly batch: BatchV1Api;
+  readonly networking: NetworkingV1Api;
+  readonly namespace: string;
+  readonly namespaceId: string;
+  readonly checkId: string;
+  readonly signal: AbortSignal;
+  readonly request: <T>(
+    operation: () => Promise<T>,
+    options?: { readonly mutating?: boolean },
+  ) => Promise<T>;
+}
+const CHECK = "openclaw.dev/version-check";
+const COMMAND = [
+  "node",
+  "--input-type=module",
+  "-e",
+  'import{readFileSync,writeFileSync}from"node:fs";const p=JSON.parse(readFileSync("/app/node_modules/openclaw/package.json","utf8"));if(p.name!=="openclaw"||typeof p.version!=="string"||p.version.length>64)process.exit(2);writeFileSync("/dev/termination-log",p.version);',
+];
+const VERSION = /^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$/u;
+function identity(ctx: InspectionContext) {
+  if (!/^ivc_[0-9a-f]{64}$/u.test(ctx.checkId)) {
+    throw new ConfigurationFailure("Invalid Gateway package check identity.");
+  }
+  const name = "version-" + ctx.checkId.slice(4, 44);
+  return {
+    name,
+    labels: {
+      [CHECK]: name,
+      [NETWORK_PROFILE_LABEL]: "version-inspection",
+      "openclaw.dev/namespace": ctx.namespaceId,
+    },
+    annotations: { [CHECK]: ctx.checkId },
+  };
+}
+function owned(ctx: InspectionContext, job: V1Job): string {
+  const { name, labels } = identity(ctx);
+  if (
+    job.metadata?.name !== name ||
+    job.metadata.namespace !== ctx.namespace ||
+    !job.metadata.uid ||
+    job.metadata.annotations?.[CHECK] !== ctx.checkId ||
+    Object.entries(labels).some(([k, v]) => job.metadata?.labels?.[k] !== v)
+  ) {
+    throw new OwnershipFailure("Refusing an unowned Gateway version Job.");
+  }
+  return job.metadata.uid;
+}
+async function find(ctx: InspectionContext): Promise<V1Job | undefined> {
+  try {
+    return await ctx.request(() =>
+      ctx.batch.readNamespacedJob({ name: identity(ctx).name, namespace: ctx.namespace }),
+    );
+  } catch (error) {
+    if (numericErrorStatus(error) === 404) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+async function pods(ctx: InspectionContext): Promise<V1Pod[]> {
+  const result = await ctx.request(() =>
+    ctx.core.listNamespacedPod({
+      namespace: ctx.namespace,
+      labelSelector: CHECK + "=" + identity(ctx).name,
+    }),
+  );
+  if (
+    result.metadata?._continue ||
+    result.metadata?.remainingItemCount ||
+    !Array.isArray(result.items)
+  ) {
+    throw new OwnershipFailure("Incomplete Gateway version Pod inventory.");
+  }
+  return result.items;
+}
+function selected(selector: V1LabelSelector | undefined, labels: Record<string, string>): boolean {
+  if (!selector) {
+    throw new OwnershipFailure("Missing Kubernetes policy selector.");
+  }
+  if (Object.entries(selector.matchLabels ?? {}).some(([key, value]) => labels[key] !== value)) {
+    return false;
+  }
+  return (selector.matchExpressions ?? []).every(({ key, operator, values }) => {
+    const value = labels[key];
+    switch (operator) {
+      case "In":
+        return value !== undefined && (values ?? []).includes(value);
+      case "NotIn":
+        return value === undefined || !(values ?? []).includes(value);
+      case "Exists":
+        return value !== undefined;
+      case "DoesNotExist":
+        return value === undefined;
+      default:
+        throw new OwnershipFailure("Unsupported Kubernetes policy selector.");
+    }
+  });
+}
+async function requireIsolation(ctx: InspectionContext): Promise<void> {
+  const list = await ctx.request(() =>
+    ctx.networking.listNamespacedNetworkPolicy({ namespace: ctx.namespace }),
+  );
+  if (list.metadata?._continue || list.metadata?.remainingItemCount || !Array.isArray(list.items)) {
+    throw new OwnershipFailure("Incomplete Gateway version network-policy inventory.");
+  }
+  let ingress = false;
+  let egress = false;
+  for (const policy of list.items) {
+    if (!selected(policy.spec?.podSelector, identity(ctx).labels)) {
+      continue;
+    }
+    if ((policy.spec?.ingress?.length ?? 0) > 0 || (policy.spec?.egress?.length ?? 0) > 0) {
+      throw new OwnershipFailure("Gateway version inspection requires deny-all network policy.");
+    }
+    ingress ||= policy.spec?.policyTypes?.includes("Ingress") ?? false;
+    egress ||= policy.spec?.policyTypes?.includes("Egress") ?? false;
+  }
+  if (!ingress || !egress) {
+    throw new OwnershipFailure("Gateway version isolation is unavailable.");
+  }
+}
+function verifyPod(ctx: InspectionContext, pod: V1Pod, uid: string, image: string): void {
+  const spec = pod.spec;
+  const container = spec?.containers[0];
+  const refs = pod.metadata?.ownerReferences;
+  if (
+    pod.metadata?.namespace !== ctx.namespace ||
+    pod.metadata.annotations?.[CHECK] !== ctx.checkId ||
+    !pod.metadata.uid ||
+    refs?.length !== 1 ||
+    refs[0]?.uid !== uid ||
+    refs[0]?.name !== identity(ctx).name ||
+    refs[0]?.kind !== "Job" ||
+    refs[0]?.controller !== true ||
+    spec?.containers.length !== 1 ||
+    (spec.initContainers?.length ?? 0) !== 0 ||
+    (spec.ephemeralContainers?.length ?? 0) !== 0 ||
+    spec.automountServiceAccountToken !== false ||
+    spec.hostNetwork === true ||
+    spec.hostPID === true ||
+    spec.hostIPC === true ||
+    (spec.volumes?.length ?? 0) !== 0 ||
+    container?.image !== image ||
+    JSON.stringify(container.command) !== JSON.stringify(COMMAND) ||
+    (container.args?.length ?? 0) !== 0 ||
+    (container.env?.length ?? 0) !== 0 ||
+    (container.envFrom?.length ?? 0) !== 0 ||
+    (container.volumeMounts?.length ?? 0) !== 0 ||
+    container.securityContext?.readOnlyRootFilesystem !== true ||
+    container.securityContext.allowPrivilegeEscalation !== false ||
+    container.securityContext.privileged === true ||
+    container.securityContext.runAsNonRoot !== true ||
+    container.securityContext.runAsUser !== 1000 ||
+    !container.securityContext.capabilities?.drop?.includes("ALL") ||
+    (container.securityContext.capabilities.add?.length ?? 0) !== 0
+  ) {
+    throw new OwnershipFailure("Gateway version Pod identity or isolation changed.");
+  }
+}
+
+/** Cleanup is lease-owned and retryable, including after the result expires. */
+export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<void> {
+  const job = await find(ctx);
+  if (job) {
+    const uid = owned(ctx, job);
+    await ctx.request(
+      () =>
+        ctx.batch.deleteNamespacedJob({
+          name: identity(ctx).name,
+          namespace: ctx.namespace,
+          body: { preconditions: { uid }, propagationPolicy: "Foreground" },
+        }),
+      { mutating: true },
+    );
+  }
+  const until = Date.now() + 60_000;
+  for (;;) {
+    ctx.signal.throwIfAborted();
+    const remaining = await find(ctx);
+    if (remaining) {
+      owned(ctx, remaining);
+    }
+    const children = await pods(ctx);
+    for (const pod of children) {
+      if (
+        pod.metadata?.annotations?.[CHECK] !== ctx.checkId ||
+        pod.metadata.namespace !== ctx.namespace ||
+        !pod.metadata.ownerReferences?.some(
+          (ref) => ref.kind === "Job" && ref.name === identity(ctx).name,
+        )
+      ) {
+        throw new OwnershipFailure("Refusing an ambiguous Gateway version Pod during cleanup.");
+      }
+    }
+    if (!remaining && children.length === 0) {
+      return;
+    }
+    if (Date.now() >= until) {
+      throw new Error("Gateway version cleanup is pending.");
+    }
+    await delay(500, undefined, { signal: ctx.signal });
+  }
+}
+
+/** Returns no logs or archived data. The worker must verify cleanup before publishing. */
+export async function measureGatewayVersion(
+  ctx: InspectionContext,
+  image: string,
+  imageDigest: string,
+  nodeSelector: Readonly<Record<string, string>>,
+): Promise<string> {
+  const { name, labels, annotations } = identity(ctx);
+  await requireIsolation(ctx);
+  let job = await find(ctx);
+  if (!job) {
+    job = await ctx.request(
+      () =>
+        ctx.batch.createNamespacedJob({
+          namespace: ctx.namespace,
+          body: {
+            apiVersion: "batch/v1",
+            kind: "Job",
+            metadata: { name, namespace: ctx.namespace, labels, annotations },
+            spec: {
+              backoffLimit: 0,
+              activeDeadlineSeconds: 120,
+              ttlSecondsAfterFinished: 600,
+              template: {
+                metadata: { labels, annotations },
+                spec: {
+                  restartPolicy: "Never",
+                  automountServiceAccountToken: false,
+                  enableServiceLinks: false,
+                  nodeSelector: { ...nodeSelector },
+                  securityContext: { seccompProfile: { type: "RuntimeDefault" } },
+                  containers: [
+                    {
+                      name: "measure",
+                      image,
+                      imagePullPolicy: "IfNotPresent",
+                      command: COMMAND,
+                      terminationMessagePolicy: "File",
+                      terminationMessagePath: "/dev/termination-log",
+                      securityContext: {
+                        runAsNonRoot: true,
+                        runAsUser: 1000,
+                        readOnlyRootFilesystem: true,
+                        allowPrivilegeEscalation: false,
+                        capabilities: { drop: ["ALL"] },
+                      },
+                      resources: {
+                        requests: { cpu: "100m", memory: "64Mi" },
+                        limits: { cpu: "500m", memory: "128Mi" },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      { mutating: true },
+    );
+  }
+  const uid = owned(ctx, job);
+  const until = Date.now() + 150_000;
+  for (;;) {
+    ctx.signal.throwIfAborted();
+    const current = await find(ctx);
+    if (!current || owned(ctx, current) !== uid) {
+      throw new OwnershipFailure("Gateway version Job identity changed.");
+    }
+    const children = await pods(ctx);
+    if (children.length > 1) {
+      throw new OwnershipFailure("Ambiguous Gateway version Job result.");
+    }
+    const pod = children[0];
+    if (pod) {
+      verifyPod(ctx, pod, uid, image);
+      const status = pod.status?.containerStatuses;
+      const terminated = status?.[0]?.state?.terminated;
+      if (terminated) {
+        const imageID = status?.[0]?.imageID ?? "";
+        const version = terminated.message;
+        if (
+          status?.length !== 1 ||
+          status[0]?.name !== "measure" ||
+          status[0]?.restartCount !== 0 ||
+          terminated.exitCode !== 0 ||
+          pod.status?.phase !== "Succeeded" ||
+          !imageID.endsWith("@" + imageDigest) ||
+          typeof version !== "string" ||
+          version.length > 64 ||
+          !VERSION.test(version)
+        ) {
+          throw new OwnershipFailure("Gateway package measurement was not verified.");
+        }
+        if (current.status?.conditions?.some((c) => c.type === "Complete" && c.status === "True")) {
+          await requireIsolation(ctx);
+          return version;
+        }
+      }
+    }
+    if (current.status?.failed || Date.now() >= until) {
+      throw new Error("Gateway package measurement failed or timed out.");
+    }
+    await delay(500, undefined, { signal: ctx.signal });
+  }
+}

@@ -26,6 +26,7 @@ export type WorkKind =
   | "namespace_ensure"
   | "namespace_delete"
   | "agent_provisioning"
+  | "gateway_version"
   | "agent_revision"
   | "agent_stop"
   | "agent_delete"

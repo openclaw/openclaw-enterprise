@@ -19,8 +19,8 @@ and reviewed settings to a new OpenClaw Enterprise (OCE) Agent. The operator
 retains the source.
 
 **Attach** is a separate design for managing a Gateway on its current host,
-including macOS. The [local check and settings preview](../../docs/guides/cli.md#check-a-gateway-backup)
-validate prerequisites and an unsaved draft. [Source preparation](../../docs/guides/cli.md#prepare-one-openai-credential-source)
+including macOS. The [local check, target comparison and settings preview](../../docs/guides/cli.md#check-a-gateway-backup)
+validate prerequisites, compare package versions and validate an unsaved draft. [Source preparation](../../docs/guides/cli.md#prepare-one-openai-credential-source)
 enrolls a fresh key or checks an existing Source. [Local workspace review](../../docs/guides/cli.md#review-workspace-files-locally) reports candidate metadata without selecting files. No mode uploads or imports a backup. The recommendations
 below are for review, not maintainer decisions.
 
