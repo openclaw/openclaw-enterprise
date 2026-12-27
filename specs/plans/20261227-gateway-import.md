@@ -19,7 +19,38 @@ Attach is not part of this plan.
 
 ## Implementation
 
-### 1. Preview a backup without creating an Agent
+### 1. Check the target version without uploading
+
+- Implement [the version check](../rfcs/20261227-gateway-import.md#check-versions-without-uploading)
+  separately from the archive preview. Verify locally before dispatch. Let the
+  operator retain the request ID for retry. Reject extra fields and invalid
+  versions. Never send the archive, its path, a client-selected image or a command.
+- Register the Namespace POST and GET in [the API](../../packages/contracts/src/api/routes.ts).
+  Use the existing IAM Driver and audit admission, dispatch, denials and outcomes
+  without request contents. Scope reads to the same Installation, Namespace and
+  actor. Recheck both create grants and Namespace readiness. Keep GET read-only.
+- Extend [durable work](../../packages/occ/src/controller-work.ts) with a pre-Agent
+  check. Under the Namespace lock, return the same handle on an exact replay,
+  conflict on changed input and bound concurrent checks. Expire results after
+  15 minutes. Refuse expired handles. Never turn a retry into provisioning.
+- Add optional [Compute](../../packages/contracts/src/drivers/compute/index.ts)
+  measurement and cleanup. The [worker](../../apps/controller/src/worker.ts)
+  owns the lease. Kubernetes Compute uses the configured Dedicated Gateway digest,
+  not an image tag or controller pin. The fixed command reads the installed
+  OpenClaw package version, not archived files. Use a read-only root, no network,
+  no service account token and no credential mounts. Bound time, retries and
+  output. Accept only a successful result from the owned Job and exact Pod.
+  Verify the observed image identity. Reject missing, mutable or changed images
+  at dispatch and before reporting. Never expose helper logs.
+- Reconcile cleanup by identity on failure, success, expiry and worker restart.
+  Do not publish a match before verified cleanup. Test the CLI on a disposable
+  stack before creating an Agent. Use real equal and older releases. Check refusal
+  with both versions and a remedy, a revoked grant, wrong actor, changed image,
+  lost reply, expired handle and cleanup after interruption. Verify unchanged
+  Agent and Source inventories. This does not complete AC-2: preview must repeat
+  the comparison against the verified staged bytes.
+
+### 2. Preview a backup without creating an Agent
 
 - Add the proposed preview command in [occ](../../internal/occcli/cli.go) and
   stream the archive through [the Go client](../../internal/occclient/client.go).
@@ -48,7 +79,7 @@ Attach is not part of this plan.
   layouts. Expire private staging even if the caller disconnects. Prove AC-2
   through the CLI and real API. Keep apply unavailable.
 
-### 2. Turn reviewed settings into provisioning inputs
+### 3. Turn reviewed settings into provisioning inputs
 
 - Accept only explicitly supported nonsecret fields from the complete archived
   configuration. Pass the result through the regular Configuration and Compute
@@ -96,7 +127,7 @@ Attach is not part of this plan.
   job with a fixed retention limit. Its expiry must stop restore and clean up,
   not extend the preview or permit a second admission.
 
-### 3. Restore once and start through normal provisioning
+### 4. Restore once and start through normal provisioning
 
 - First verify a supported state conversion against the [pinned runtime](../../deploy/runtime/openclaw-source.json).
   Full [backup restore](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md)
@@ -188,6 +219,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 10:25 UTC: Separate package measurement from archive preview before changing Compute.
 
 - 2026-12-27 05:58 UTC: Specify the archive digest and complete import request after review of `ec958d9d9490`.
 
