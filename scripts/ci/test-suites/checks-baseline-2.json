@@ -1061,6 +1061,7 @@
           "OpenShell persisted queue records survive the reporter's per-line limit": "agent/diagnose",
           "OpenShell activation diagnostics share one deadline and preserve the original failure": "agent/diagnose",
           "OpenShell replacement failure detail preserves denied and adjacent worker state": "agent/diagnose",
+          "OpenShell push failures retain only the target receipt and safe Gateway diagnostics": "drivers/sandbox/openshell/rotate-credential",
           "OpenShell turnover accepts established relay failures, not connection admission denials": "drivers/sandbox/openshell/enforce-policy",
           "a failed protected update reports its stored job state without disclosing Gateway text": "agent/diagnose",
           "OpenShell Helm chart image values use the registry and digest contract": "drivers/sandbox/openshell/provision",

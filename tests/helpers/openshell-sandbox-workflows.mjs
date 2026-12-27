@@ -6,7 +6,7 @@ import { runOpenShellStage } from "./openshell-stage.ts";
 import { startPrivateModel } from "./openshell-private-model.ts";
 import { caAndLeaf } from "./certificates.ts";
 import { modelAccount } from "./model-account.ts";
-import { waitForAppliedProvider } from "./openshell-applied-provider.ts";
+import { observeCredentialPush, waitForAppliedProvider } from "./openshell-applied-provider.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 import { hasOrderedDurableCommands } from "./openshell-durable-command-proof.ts";
 import {
@@ -22,6 +22,7 @@ import {
   redactLogLine,
 } from "../../scripts/ci/failure-redaction.ts";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readString, record } from "./egress-observation-values.ts";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -541,6 +542,9 @@ function throwOpenShellAbortReason(signal) {
   throw signal.reason ?? new Error("OpenShell management port-forward operation was aborted.");
 }
 
+// The injected API request and the background Worker share the same Gateway client.
+const credentialPush = new AsyncLocalStorage();
+
 function createIntegrationSandboxDriverFactory(
   GrpcOpenShellGatewayClient,
   OpenShellGateway,
@@ -571,6 +575,16 @@ function createIntegrationSandboxDriverFactory(
           return value;
         }
         return async (...args) => {
+          const push = credentialPush.getStore();
+          if (push) {
+            const result = await push.call(property, () => value.apply(target, args), args);
+            // Preparation returns the authenticated write. The Proxy calls it after authorization.
+            if (property === "prepareProviderCredentialUpdate") {
+              return (...write) =>
+                push.call("updateProviderCredentialsConditionally", () => result(...write));
+            }
+            return result;
+          }
           const annotations =
             observeScratchEffect !== undefined && property === "createSandbox"
               ? args[0].annotations
@@ -2808,11 +2822,16 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
 
   // Retry delivery on this revision, then update the static credential through its
   // write-only API. The running Harness must continue to serve authenticated turns.
-  const resynced = await request("POST", `${topology.agentPath}/credentials/push`, {
-    sources: [sourceId],
-  });
-  assert.equal(resynced.status, 200, JSON.stringify(resynced.error));
-  assert.deepEqual(resynced.data.results, [{ sourceId, outcome: "succeeded" }]);
+  const push = observeCredentialPush(topology.placement, topology.providerSandboxName, modelName);
+  const resynced = await credentialPush.run(push, () =>
+    request("POST", `${topology.agentPath}/credentials/push`, { sources: [sourceId] }),
+  );
+  assert.equal(resynced.status, 200, "OpenShell credential push must return HTTP 200");
+  assert.deepEqual(
+    resynced.data.results,
+    [{ sourceId, outcome: "succeeded" }],
+    `OpenShell credential push must succeed. ${push.detail()}`,
+  );
   const updateCredential = async (secret, previous) => {
     const response = await request(
       "PATCH",
