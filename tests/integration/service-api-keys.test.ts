@@ -18,6 +18,7 @@ import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/ind
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { jsonRequestInit } from "../helpers/inject-json.ts";
+import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
@@ -464,31 +465,47 @@ test("service API keys authenticate scoped automation without replacing sessions
       schedule: { kind: "every", everyMs: 60_000 },
       prompt: "This job stays disabled.",
     };
+    const targets = [id, `agt_${randomUUID()}`];
+    async function assertCronDenied(
+      action: "administer" | "operate",
+      credentials: Record<string, string>,
+      restrictionIds: string[],
+    ) {
+      for (const [method, url, payload] of [
+        ["GET", base],
+        ["GET", job],
+        ["GET", `${job}/runs`],
+        ["POST", base, create],
+        ["PATCH", job, { enabled: false, expectedConfigRevision: "revision" }],
+        ["DELETE", `${job}?expectedConfigRevision=revision`],
+      ] as const) {
+        const before = auditSink.events.length;
+        await assertSameAnswer(
+          (target) =>
+            request(method, url.replace(id, target), { headers: credentials, body: payload }),
+          targets,
+          { label: `${method} ${url}` },
+        );
+        const denials = auditSink.events
+          .slice(before)
+          .filter((event) => event.kind === "authorization_denial");
+        assert.equal(denials.length, targets.length);
+        for (const [index, denial] of denials.entries()) {
+          assert.equal(denial.actorId, principal.id);
+          assert.equal(denial.details?.actorServiceKeyId, stringField(issued.data, "id"));
+          const evidence = record(denial.details?.iamEvidence);
+          assert.equal(evidence.identityId, principal.id);
+          assert.deepEqual(evidence.restrictionIds, restrictionIds);
+          assert.deepEqual(denial.authorization, {
+            principalId: principal.id,
+            action,
+            resource: { kind: "agent", id: targets[index], namespaceId },
+          });
+        }
+      }
+    }
     // The key has operate. Even the administrator's cookie cannot supply administer.
-    const mixed = { ...headers, cookie: session.cookie };
-    const before = auditSink.events.length;
-    for (const [method, url, payload] of [
-      ["GET", base],
-      ["GET", job],
-      ["GET", `${job}/runs`],
-      ["POST", base, create],
-      ["PATCH", job, { enabled: false, expectedConfigRevision: "revision" }],
-      ["DELETE", `${job}?expectedConfigRevision=revision`],
-    ] as const) {
-      assert.equal((await request(method, url, { headers: mixed, body: payload })).status, 403);
-    }
-    const denials = auditSink.events.slice(before).filter((e) => e.kind === "authorization_denial");
-    assert.equal(denials.length, 6);
-    for (const denial of denials) {
-      assert.equal(denial.actorId, principal.id);
-      assert.equal(denial.details?.actorServiceKeyId, stringField(issued.data, "id"));
-      assert.equal(record(denial.details?.iamEvidence).identityId, principal.id);
-      assert.deepEqual(denial.authorization, {
-        principalId: principal.id,
-        action: "administer",
-        resource: { kind: "agent", id, namespaceId },
-      });
-    }
+    await assertCronDenied("administer", { ...headers, cookie: session.cookie }, []);
     assert.equal((await request("GET", base, { headers: {} })).status, 401);
     const foreign = base.replace(namespaceId, stringField(tenantB.data, "id"));
     assert.equal((await request("GET", foreign, { headers })).status, 403);
@@ -496,18 +513,14 @@ test("service API keys authenticate scoped automation without replacing sessions
     const { role, binding } = grantRole(policy, principal.id, {
       id: "cron-admin",
       namespaceId,
-      resource: { kind: "agent", id },
       permissions: { agent: ["administer"] },
     });
     try {
       assert.equal((await request("GET", base, { headers })).status, 503);
-      restrict(policy, "operate", "agent", { namespaceId, resourceId: id });
-      assert.equal((await request("GET", base, { headers })).status, 403);
-      const denied = auditSink.events.findLast((event) => event.kind === "authorization_denial");
-      assert.equal(denied?.authorization?.action, "operate");
-      assert.deepEqual(record(denied?.details?.iamEvidence).restrictionIds, [
-        policy.restrictions.at(-1)?.id,
-      ]);
+      // Namespace-wide administer alone must not reveal whether the requested Agent exists.
+      restrict(policy, "read", "agent", { namespaceId });
+      const restriction = restrict(policy, "operate", "agent", { namespaceId });
+      await assertCronDenied("operate", headers, [restriction.id]);
     } finally {
       policy.restrictions.length = 0;
       policy.bindings.splice(policy.bindings.indexOf(binding), 1);

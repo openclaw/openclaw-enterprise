@@ -75,16 +75,17 @@ export async function relayAgentAutomation(input: {
 }): Promise<void> {
   const { controller, request, reply, operation, admitted } = input;
   const p = request.params as Record<string, string>;
-  if (admitted?.method === "api_key" && isNonEmptyString(admitted.serviceKeyId)) {
-    // Native jobs run with the Gateway's authority, independent of the calling service.
-    await controller.getAdministerableAgent(input.actorId, p.namespaceId!, p.agentId!);
-  } else if (admitted?.method !== "session") {
+  if (
+    admitted?.method !== "session" &&
+    !(admitted?.method === "api_key" && isNonEmptyString(admitted.serviceKeyId))
+  ) {
     throw dependencyUnavailable();
   }
-  const selection = await controller.getOperableActiveAgentRevision(
+  const selection = await controller.getAgentAutomationRevision(
     input.actorId,
     p.namespaceId!,
     p.agentId!,
+    admitted.method === "session" ? "principal" : "service_principal",
   );
   if (selection.agent.desiredRuntimeState !== "running" || input.gatewayApiKey === undefined) {
     throw dependencyUnavailable();
