@@ -1,7 +1,9 @@
 package occcli
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -121,7 +123,7 @@ func promptFreshOpenAIKey(cmd *cobra.Command, origin, namespace, name string) (k
 		return "", errors.New("enter a fresh key in an interactive terminal; files, pipes and environment variables are not accepted")
 	}
 	// Disable terminal echo before showing the prompt. Do not restore terminal
-	// settings until the complete key has been consumed.
+	// settings until both key entry and the separate confirmation are finished.
 	state, err := term.MakeRaw(int(input.Fd()))
 	if err != nil {
 		return "", errors.New("cannot disable terminal echo")
@@ -135,54 +137,86 @@ func promptFreshOpenAIKey(cmd *cobra.Command, origin, namespace, name string) (k
 	if err != nil {
 		return "", errors.New("cannot prepare cancellable terminal input; no credential sent")
 	}
-	if _, err := fmt.Fprintf(output, "Transfer one fresh OpenAI project key to TokenService at %s, Namespace %s, Source %q. No archive credential is sent.\r\nEnter the key to consent, or press Enter to cancel: ", origin, namespace, name); err != nil {
+	if _, err := fmt.Fprintf(output, "Transfer one fresh OpenAI project key to TokenService at %s, Namespace %s, Source %q. No archive credential is sent. The key is not sent until you type the one-time confirmation.\r\nEnter the key, or press Enter to cancel: ", origin, namespace, name); err != nil {
 		return "", errors.New("cannot display enrollment prompt; no credential sent")
 	}
 	defer fmt.Fprint(output, "\r\n")
-	return readImportKey(cmd.Context(), reader)
+	return readConfirmedImportKey(cmd.Context(), reader, output)
 }
 
-// Raw mode delivers Enter as CR, and delivers tabs, escape sequences and
-// editing keys literally. Never register a prefix or silently edit a paste.
-// After invalid or oversized input, consume through Enter with echo still off.
-func readImportKey(ctx context.Context, reader io.Reader) (string, error) {
-	const maxBytes = 8192
-	var value [maxBytes]byte
+func readConfirmedImportKey(ctx context.Context, reader io.Reader, output io.Writer) (string, error) {
+	var key [8192]byte
+	defer clear(key[:])
+	invalidKey := errors.New("enter one complete project key without control characters, under 4096 characters and at most 8192 bytes; no credential sent")
+	n, err := readImportLine(ctx, reader, key[:], invalidKey)
+	if err != nil {
+		return "", err
+	}
+	value := key[:n]
+	if !utf8.Valid(value) || utf8.RuneCount(value) >= 4096 ||
+		len(bytes.TrimFunc(value, serviceKeyWhitespace)) == 0 || bytes.ContainsFunc(value, unicode.IsControl) {
+		return "", invalidKey
+	}
+
+	// Key entry alone never authorizes transfer. Ask once for a response that
+	// could not have been prepared from the key or a previous enrollment.
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", errors.New("cannot generate enrollment confirmation; no credential sent")
+	}
+	expected := fmt.Sprintf("ENROLL %x", nonce)
+	if _, err := fmt.Fprintf(output, "\r\nType %s to confirm: ", expected); err != nil {
+		return "", errors.New("cannot display enrollment confirmation; no credential sent")
+	}
+	reply := make([]byte, len(expected))
+	defer clear(reply)
+	unconfirmed := errors.New("enrollment not confirmed; no credential sent")
+	n, err = readImportLine(ctx, reader, reply, unconfirmed)
+	if err != nil {
+		return "", err
+	}
+	if string(reply[:n]) != expected {
+		return "", unconfirmed
+	}
+	return string(value), nil
+}
+
+// Raw mode delivers Enter as CR, and delivers editing keys literally. Consume
+// oversized or invalid lines through Enter with echo still disabled.
+func readImportLine(ctx context.Context, reader io.Reader, dst []byte, invalidInput error) (int, error) {
 	var chunk [512]byte
-	defer clear(value[:])
 	defer clear(chunk[:])
 	size, invalid := 0, false
 	canceled := errors.New("enrollment canceled; no credential sent")
 	for ctx.Err() == nil {
 		n, err := reader.Read(chunk[:])
 		if err != nil || ctx.Err() != nil {
-			return "", canceled
+			return 0, canceled
 		}
 		for i, b := range chunk[:n] {
 			switch b {
 			case 0x03, 0x04: // Ctrl-C and Ctrl-D
-				return "", canceled
+				return 0, canceled
 			case '\r':
-				if !invalid && size == 0 && i == n-1 {
-					return "", canceled
+				// Never discard trailing input and let a later line replace it.
+				if invalid || i != n-1 {
+					return 0, invalidInput
 				}
-				key := string(value[:size])
-				if invalid || i != n-1 || !utf8.ValidString(key) || utf8.RuneCountInString(key) >= 4096 ||
-					strings.TrimFunc(key, serviceKeyWhitespace) == "" || strings.ContainsFunc(key, unicode.IsControl) {
-					return "", errors.New("enter one complete project key without control characters, under 4096 characters and at most 8192 bytes; no credential sent")
+				if size == 0 {
+					return 0, canceled
 				}
-				return key, nil
+				return size, nil
 			default:
-				if size == maxBytes || b < 0x20 || b == 0x7f {
+				if size == len(dst) || b < 0x20 || b == 0x7f {
 					invalid = true
 				} else if !invalid {
-					value[size] = b
+					dst[size] = b
 					size++
 				}
 			}
 		}
 	}
-	return "", canceled
+	return 0, canceled
 }
 
 func (app *application) enrollImportOpenAI(cmd *cobra.Command, client *occclient.Client, namespace, name, receipt string) (string, error) {

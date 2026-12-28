@@ -27,7 +27,7 @@ func (app *application) agentImportCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import --archive FILE (--check | --preview-settings | --enroll-openai NAME | --openai-source ID)",
 		Short: "Check a Gateway backup, preview settings or prepare a model Source",
-		Long:  "Use --check for backup prerequisites, or --preview-settings to validate an unsaved draft with OCC. Use --openai-source to check a Source, or --enroll-openai with --enrollment-receipt to send a fresh project key to TokenService. No mode uploads the archive, restores sign-ins or creates an Agent.",
+		Long:  "Use --check for backup prerequisites, or --preview-settings to validate an unsaved draft with OCC. Use --openai-source to check a Source, or --enroll-openai with --enrollment-receipt to enter a fresh project key. Type the displayed one-time confirmation to send the key to TokenService. No mode uploads the archive, restores sign-ins or creates an Agent.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// TODO: Add the confirmed upload path when Compute supports initial Gateway state.
@@ -141,7 +141,7 @@ func (app *application) agentImportCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&check, "check", false, "Verify locally and check target prerequisites only")
 	_ = cmd.MarkFlagRequired("archive")
 	preview.flags(cmd)
-	cmd.Flags().StringVar(&sourceName, "enroll-openai", "", "Create a named static Source with a fresh OpenAI project key from a hidden terminal prompt (Linux or macOS)")
+	cmd.Flags().StringVar(&sourceName, "enroll-openai", "", "Enter a fresh OpenAI project key with echo off, then type the one-time confirmation to create a named static Source (Linux or macOS)")
 	cmd.Flags().StringVar(&sourceID, "openai-source", "", "Check one existing static OpenAI Source by ID without a write")
 	cmd.Flags().StringVar(&receipt, "enrollment-receipt", "", "New local attempt receipt for fresh enrollment; never overwritten or reused")
 	cmd.MarkFlagsMutuallyExclusive("check", "preview-settings", "enroll-openai", "openai-source")

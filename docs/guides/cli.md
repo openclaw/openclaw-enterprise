@@ -105,10 +105,13 @@ occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIV
   --enroll-openai "Gateway model" --enrollment-receipt ./gateway-model.jsonl
 ```
 
-Confirm the destination in the hidden terminal prompt. Enter the key to send it to
-TokenService, or press Enter with no key to cancel. The CLI does not edit the
-line. A tab or other control character causes a refusal, not a shortened key.
-Use Ctrl-C to cancel and start again if you mistype. Keep the metadata-only
+Check the destination, enter the fresh key at the hidden prompt, and press Enter.
+**Entering the key does not send it.** To authorize the transfer, type the
+`ENROLL` phrase shown by this invocation, including its one-time code, then
+press Enter. Neither input is echoed. An empty or incorrect confirmation
+cancels without creating a receipt or Source. Use Ctrl-C to cancel at either
+prompt. The CLI does not trim or edit the key; tabs and other controls are
+refused. Keep the metadata-only
 receipt. If OCC denies access, follow the printed remedy. If custody is unknown, **do not repeat
 enrollment**. List Sources in the same Namespace; if none matches, ask the
 TokenService operator to reconcile custody first.

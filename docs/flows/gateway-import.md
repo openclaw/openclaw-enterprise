@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/8c6d67dc-f94a-4a88-851a-08f704da2755
+last_updated_session: authoring-run/ce96587d-c283-4269-9cd0-8b36e86c8415
 ---
 
 # Gateway backup check flow
@@ -41,9 +41,11 @@ graph TD
   G -->|Yes| I{"Preview settings?"}
   I -->|No| S{"Source preparation?"}
   S -->|Existing ID| R["Check ready OpenAI Source metadata"]
-  S -->|Fresh key| T["Ask for consent in a hidden terminal prompt"]
+  S -->|Fresh key| T["Read the key without echo"]
+  T -->|Valid key| Confirm["Display a fresh enrollment phrase; keep echo off"]
+  Confirm -->|Cancel or mismatch| Stop
   T -->|Cancel or invalid input| Stop["No receipt or registration"]
-  T -->|Consent| P["Save attempt receipt before the single registration request"]
+  Confirm -->|Exact phrase| P["Save attempt receipt before the single registration request"]
   P --> Outcome["Record confirmed result or reconcile unknown custody"]
   S -->|No| J["Print backup version and check results"]
   I -->|Yes| K["Select preferences and construct a new draft"]
@@ -156,8 +158,11 @@ the CLI prompts for a key or returns a Source ID.
 `internal/occcli/agent_import_source.go:enrollImportOpenAI` takes input from a
 terminal with echo disabled. The CLI reads the raw line without editing or
 trimming it. It rejects control characters such as tabs, invalid UTF-8 and
-oversized input. Pressing Enter with an empty line, Ctrl-C or SIGTERM cancels
-enrollment. The CLI restores the terminal before writing a receipt or sending
+oversized input. Completing the key line does not authorize transfer. Only a
+valid key triggers a fresh one-time confirmation phrase. Echo stays disabled
+while the operator types the exact phrase. Empty input, a nonmatching phrase
+or interruption cancels without a receipt or Source. The CLI restores the
+terminal before writing a receipt or sending
 a key through
 `internal/occclient/client.go:CreateCredentialSource`, with the built-in OpenAI
 preset and no Connection Template. The client does not follow redirects.
@@ -200,6 +205,7 @@ checks provider-side validity or compares runtime image versions.
 
 ## Changelog
 
+- 2026-12-28 17:57: Separate hidden key entry from explicit consent to transfer it. (authoring-run/ce96587d-c283-4269-9cd0-8b36e86c8415 - 5b23c2ffd395fca598aa462110b0f3c771202925)
 - 2026-12-28 17:03: Refuse Windows enrollment before the key prompt. (authoring-run/8c6d67dc-f94a-4a88-851a-08f704da2755 - 9aa759ac0bd61bf4222e020acbed4eaf209ef77a)
 
 - 2026-12-28 08:47: Refuse mixed backups and invalid hidden input before enrollment (authoring-run/dc06869a-32a2-4ce0-a0f5-1bac8e6c4116 - b62edf5e59fbdb97a855d916637f8313f5c79edc)

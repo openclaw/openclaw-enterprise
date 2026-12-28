@@ -12,7 +12,7 @@ const execute = promisify(execFile);
 // The PTY hosts only occ. Generate the disposable value after the no-echo
 // prompt appears. Never return its bytes or a raw transcript to the test runner.
 const terminalProof = String.raw`
-import hashlib, json, os, pty, secrets, select, signal, subprocess, sys, termios, time
+import hashlib, json, os, pty, re, secrets, select, signal, subprocess, sys, termios, time
 
 mode = sys.argv[1]
 master, slave = pty.openpty()
@@ -37,17 +37,40 @@ try:
         raise RuntimeError("missing consent notice")
     if termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ECHONL | termios.ICANON):
         raise RuntimeError("credential prompt is not hidden")
+    confirmation = b""
+    if mode in ("enroll", "decline-confirmation", "interrupt-confirmation"):
+        if b"The key is not sent until you type the one-time confirmation." not in transcript:
+            raise RuntimeError("two-step enrollment is required")
     key = b""
+    refusal = b""
     if mode == "sigterm":
         child.send_signal(signal.SIGTERM)
     else:
-        if mode in ("enroll", "tab"):
+        if mode in ("enroll", "tab", "decline-confirmation", "interrupt-confirmation"):
             key = b" sk-proj-" + secrets.token_hex(24).encode() + " +/=é ".encode()
             if mode == "tab":
                 key = key[:16] + b"\t" + key[16:]
         elif mode == "interrupt":
             key = b"\x03"
         os.write(master, key if mode == "interrupt" else key + b"\r")
+        if mode in ("enroll", "decline-confirmation", "interrupt-confirmation"):
+            challenge = re.compile(rb"Type (ENROLL [0-9a-f]{16}) to confirm: ")
+            while not (shown := challenge.search(transcript)):
+                if child.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("separate confirmation was not offered")
+                receive(0.1)
+            if termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ECHONL | termios.ICANON):
+                raise RuntimeError("confirmation is not hidden")
+            if os.path.lexists(sys.argv[sys.argv.index("--enrollment-receipt") + 1]):
+                raise RuntimeError("enrollment receipt exists before confirmation")
+            confirmation = shown.group(1)
+            if mode == "enroll":
+                os.write(master, confirmation + b"\r")
+            elif mode == "interrupt-confirmation":
+                os.write(master, b"\x03")
+            else:
+                refusal = b"decline-" + secrets.token_hex(12).encode()
+                os.write(master, refusal + b"\r")
     try:
         stdout, _ = child.communicate(timeout=3 if mode == "sigterm" else 60)
     except subprocess.TimeoutExpired:
@@ -59,8 +82,12 @@ try:
         raise RuntimeError("credential prompt did not restore terminal settings")
     while receive(0):
         pass
-    if b"sk-proj-" in transcript or b"sk-proj-" in stdout or (mode in ("tab", "enroll") and (key in transcript or key in stdout)):
+    if (b"sk-proj-" in transcript or b"sk-proj-" in stdout or
+        (len(key) > 1 and (key in transcript or key in stdout)) or
+        (refusal and (refusal in transcript or refusal in stdout))):
         raise RuntimeError("unsafe credential output")
+    if confirmation and (transcript.count(confirmation) != 1 or confirmation in stdout):
+        raise RuntimeError("unexpected confirmation output")
     if mode == "enroll":
         if child.returncode != 0:
             raise RuntimeError("credential enrollment failed")
@@ -285,6 +312,11 @@ export async function verifyGatewayImportSource({
   await terminal("sigterm");
   assert.equal((await readdir(root)).includes(receiptName), false);
   assert.deepEqual(await inventory(), before);
+  for (const mode of ["decline-confirmation", "interrupt-confirmation"]) {
+    await terminal(mode);
+    assert.equal((await readdir(root)).includes(receiptName), false);
+    assert.deepEqual(await inventory(), before);
+  }
 
   // A real principal with no grants must be denied before the credential prompt.
   const principal = await json("iam", "service-principal", "create");
