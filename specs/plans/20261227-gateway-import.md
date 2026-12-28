@@ -19,84 +19,12 @@ Attach is not part of this plan.
 
 ## Implementation
 
-### 1. Check the target version without uploading
+### 1. Check the source locally
 
-- Verify locally before [checking the version](../rfcs/20261227-gateway-import.md#check-versions-without-uploading).
-  POST only version and reusable request ID. Reject invalid versions and extra
-  fields. Register Namespace routes in [the API](../../packages/contracts/src/api/routes.ts).
-  Audit admission, dispatch, denials and outcomes without contents. Read-only
-  GET rechecks Installation, ready Namespace, actor and both grants.
-- Apply the [recovery rules](../rfcs/20261227-gateway-import.md#database-entities)
-  to [durable work](../../packages/occ/src/controller-work.ts). Under Namespace
-  lock, return the handle on exact replay, conflict on changes and enforce one
-  execution and two unsettled checks. Lease loss after dispatch intent means
-  cleanup only. Never free a known-UID slot before verified cleanup. Never
-  reclaim a released slot. Report pending cleanup, interruption or expiry.
-  Advise private investigation without disclosing other checks.
-- Let Compute return pending during measurement and cleanup. Under lease,
-  atomically save a private checkpoint and defer with a delay. Consume it once
-  on the next claim. Preserve placement, deadline, Job and observed Pod UIDs,
-  gate state and any unpublished result. Reauthorize before continuing measurement.
-  Never repeat CREATE or gate release. Test one worker completing an unrelated
-  Agent stop during a slow pull and delayed cleanup. Crash after resumption;
-  verify cleanup only.
-- Add optional [Compute](../../packages/contracts/src/drivers/compute/index.ts)
-  measurement and cleanup. The [worker](../../apps/controller/src/worker.ts)
-  owns the lease. Kubernetes Compute uses the configured Dedicated Gateway digest,
-  not an image tag or controller pin. The fixed command reads the installed
-  OpenClaw package version, not archived files. Use a read-only root, no network,
-  no service account token and no credential mounts. Bound time, retries and
-  output. Require success from the owned Job and exact Pod.
-  Before CREATE, persist intent and opaque Compute evidence for the original
-  cluster and Namespace UID. Recheck physical placement on every cleanup attempt;
-  absence elsewhere proves nothing. Verify image identity at dispatch and before
-  reporting; refuse missing, mutable or changed images. Never expose helper logs.
-- Pre-upload inspection requires one serving API server, as in [OpenShell k3d](../../internal/occdev/openshell_k3d.go).
-  The Job controller might never contact other servers. An independent security
-  administrator verifies server inventory, not load-balancer addresses. Pin the
-  server, Installation, cluster and
-  [managed tenant](../../docs/reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant)
-  name and UID under Restricted, without the Box exception. Fence ordinary
-  writers, including workers. Drain Jobs, their Pods and recreating controllers.
-  Verify worker and scheduler identities. Reject shared Job controller identities.
-- Install the final Pod guard first. Match request Namespace and authenticated
-  Job controller, not labels or generated names. Reject UID drift, missing gates
-  and preassigned nodes. Protect Job and Pod updates, subresources and deletion.
-  Prevent OCE and release writers from changing the Namespace identity or
-  disabling the last effective Deny policy or binding.
-- During commissioning only, independently block node assignment and both
-  binding endpoints. Admit only the administrator's fixed, credential-free,
-  ungated probe Job. Require the pinned server's audit record linking its UID
-  and the real Job controller's Pod request to the named gate policy and binding
-  that denied it. Exclude dry runs, impersonation and unrelated denials. Keep
-  writers and scheduling blocked on admission or missing evidence.
-- Close probe admission, drain in-flight writes, delete probes by UID and verify
-  absence before enabling only the worker's fixed gated inspection Jobs. Keep
-  the Pod guard unchanged. Restrict `bindings` and `pods/binding` to the scheduler.
-  Only the worker removes gates after recording UID under lease. Verify gated
-  inspection, Deployment startup and unaffected Jobs elsewhere. Compute refuses
-  before CREATE on multiple servers or missing, stale or changed evidence. Test
-  those refusals. Fence dispatch before topology changes. Recommission after
-  server replacement. Protect late submissions. Before decommissioning, fence
-  writers, drain in-flight requests and maintain cleanup until verified.
-  Design preview and restore Jobs separately.
-- For offline k3d, fetch the platform manifest from containerd by digest.
-  Only the Installation supplies `images.gatewayManifestBase64` (canonical Base64,
-  64 KiB raw maximum). Compute verifies SHA-256, format and observed image as
-  for anonymous HTTPS. Test offline success and stale evidence without fallback.
-- On success, failure, expiry or restart, use the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml).
-  Delete the owning Job with its UID precondition and `Foreground` propagation.
-  Kubernetes removes dependent Pods. Verify Job absence and no Pods owned by
-  that UID before settlement. Test delayed deletion without Pod delete rights.
-  Absence alone cannot prove non-creation. Never retry CREATE. Retry fairly
-  with delays. Publish terminal results only after verified cleanup or confirmed
-  non-creation.
-- Run the [AC-2 interruption cases](../rfcs/20261227-gateway-import.md#acceptance-criteria),
-  including stale replay and a second crash while another check holds the slot.
-  Before Agent creation, test the shipping CLI with matching and older releases,
-  both versions and remedy on mismatch, revoked grant, IAM outage, wrong actor,
-  changed image, lost reply and expiry. Verify unchanged Agent and Source
-  inventories. Repeat comparison at preview against verified staged bytes.
+Keep the backup check, settings report, workspace review and Source enrollment
+independent of target inspection. [Defer the pre-upload check](../rfcs/20261227-gateway-import.md#pre-upload-target-inspection-deferred).
+Do not add its routes, controller work, database migrations or commissioning
+requirements. A local check leaves the runtime comparison open.
 
 ### 2. Preview a backup without creating an Agent
 
@@ -109,7 +37,12 @@ Attach is not part of this plan.
   for preview and initial state. Refuse unsupported Drivers, runtime images and
   placements before upload. Keep storage and helper execution inside
   [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts).
-  Use an isolated Job without a service account token or network access.
+  Give the offline verifier no service account token, network or Gateway
+  credentials. Use the exact Gateway image. Compare the package version with
+  the manifest before extraction. Reject missing versions, mismatches and
+  changed pins before provisioning. Recheck the verified manifest and pin at
+  restore. For AC-2, use two real releases. Require both versions and a remedy
+  for an older archive. Check that no Agent or Gateway was created.
 - Require [protected staging](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy)
   before upload. Verify `os.tmpdir()`, home, restore target and SQLite scratch
   on that encrypted mount. Require a read-only root and no node fallback. Test
@@ -174,8 +107,16 @@ Attach is not part of this plan.
 
 - First verify a supported state conversion against the [pinned runtime](../../deploy/runtime/openclaw-source.json).
   Full [backup restore](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md)
-  does not remove saved sign-ins. The runtime must preserve transcript links
-  while creating fresh local identities and a valid client store binding.
+  does not remove saved sign-ins. Read the verified snapshot catalog without
+  executing archived code. Inventory every session, generation, event and cold
+  reference, including records outside the active index. Refuse unknown schemas,
+  unreadable generations, missing parents, duplicate IDs, unsupported events
+  and attachments before provisioning. A list of visible sessions cannot
+  establish completeness. Match the inventory to the SDK records exactly.
+  Rebuild supported text histories with the runtime's strict append operation,
+  parents first. Preserve explicit IDs and timestamps. Compare the complete
+  stored graph and active path, including inactive siblings, before first start
+  and after restart. Keep fresh identities and a valid client store binding.
   If this cannot be demonstrated, block apply. Do not patch OpenClaw in OCE.
 - Bind one confirmed preview to one provisioning request in the same transaction.
   The [worker](../../packages/occ/src/agent-provisioning-worker.ts) creates the
@@ -234,18 +175,17 @@ Extend [First Agent](../../tests/integration/local-first-agent-real.test.mjs)'s
 with Dedicated native OpenClaw. Keep ordinary coverage. Neither Codex nor
 stock `occ dev up` proves import. The First Agent fixture owner must:
 
-- Extend [cluster creation](../../internal/occdev/openshell_k3d.go) before
-  `OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell occ dev up` with private API audit
-  capture scoped to commissioning. Use the Kubernetes control plane and in-cluster
-  PostgreSQL. Verify native Harness support. Require the administrator's
-  attributable denial and positive controls before AC-2.
-- Extend [Installation generation](../../internal/occdev/kubernetes.go) with
-  approved isolated helper placement outside the inspection tenant. Supply a
-  fresh, exclusive, hard-limited ext4 volume with [fscrypt v2](https://docs.kernel.org/filesystems/fscrypt.html)
-  per import, not `local-path`. Before AC-6, demonstrate scratch containment,
-  quota enforcement, verified key removal and volume disposal on a disposable
-  sample. Pod deletion is insufficient. Missing evidence blocks upload. Remove
-  fixture resources and private audit output on failure too.
+- Start the [disposable cluster](../../internal/occdev/openshell_k3d.go) with
+  `OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell occ dev up`. Verify native Harness
+  support, Kubernetes Compute and in-cluster PostgreSQL. Use the selected image
+  for verification and restore. Require the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml),
+  not administrator credentials, for provisioning.
+- Exercise the [Installation](../../internal/occdev/kubernetes.go) with private,
+  capacity-limited staging. Do not treat a `local-path` storage request as a quota.
+  Before AC-6, verify every scratch path, enforce a combined hard limit and prove
+  key removal and storage disposal on a disposable sample. Pod deletion alone
+  does not prove cleanup. Refuse upload without protection. Remove the fixture
+  resources on failure too.
 
 Extend [provisioning integration](../../tests/integration/kubernetes-compute-provisioning-api-case.ts)
 for admission, ownership and recovery. Register scenarios. Record behavioral
@@ -276,6 +216,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28: Defer pre-upload inspection. Check compatibility during protected restore and account for inactive history. Revises `ecea518e83a9`.
 
 - 2026-12-27: Distinguish deferred inspection from lease loss after reviewing `2b3149127eb1`.
 
