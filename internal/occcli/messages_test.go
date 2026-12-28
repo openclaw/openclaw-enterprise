@@ -11,8 +11,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -554,6 +556,27 @@ func TestMutationHTTPRepliesKeepTheirOutcome(t *testing.T) {
 					t.Errorf("refusal: error = %v, stdout = %q, stderr = %q", err, out, notices)
 				}
 			})
+		}
+	}
+}
+
+func TestLostMutationReplyWithWrappedNetworkError(t *testing.T) {
+	for _, test := range []struct {
+		op           string
+		wroteHeaders bool
+		want         bool
+	}{
+		{"remote error", true, true},
+		{"remote error", false, false},
+		{"dial", false, false},
+		{"read", false, true},
+		{"write", false, true},
+	} {
+		cause := &net.OpError{Op: test.op, Err: errors.New("transport stopped")}
+		request := &url.Error{Op: "Post", URL: "http://localhost", Err: cause}
+		err := fmt.Errorf("OCC operation failed: %w", request)
+		if got := lostMutationReply(err, test.wroteHeaders); got != test.want {
+			t.Errorf("op = %q, wroteHeaders = %t: lost reply = %t, want %t", test.op, test.wroteHeaders, got, test.want)
 		}
 	}
 }

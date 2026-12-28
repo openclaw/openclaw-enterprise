@@ -1129,15 +1129,17 @@ func traceMutation(ctx context.Context) (context.Context, func() bool) {
 }
 
 func lostMutationReply(err error, wroteHeaders bool) bool {
+	// A written POST can lose its reply even if the nested network operation
+	// isn't a read or write. Client.Do also wraps local failures in *url.Error.
+	var requestErr *url.Error
+	if wroteHeaders && errors.As(err, &requestErr) {
+		return true
+	}
 	var op *net.OpError
 	if errors.As(err, &op) {
 		return op.Op == "read" || op.Op == "write"
 	}
-	// An HTTP/2 stream can end without EOF or a socket error. Client.Do also
-	// returns *url.Error for local failures, so require evidence of a write.
-	var requestErr *url.Error
-	return (wroteHeaders && errors.As(err, &requestErr)) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
