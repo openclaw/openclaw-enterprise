@@ -645,6 +645,42 @@ for (const path of ["**/auth/session", "**/namespaces"]) {
   });
 }
 
+for (const stepwise of [false, true]) {
+  const path = stepwise ? "through both searches" : "directly";
+  void test(`Forward ${path} restores the original offline Agents link`, async (t) => {
+    const { page, first, second, listShown, detailShown } = await openFilteredVisits(t);
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await page.context().setOffline(true);
+    try {
+      await page.getByRole("link", { name: "Plugins", exact: true }).click();
+      await retry.waitFor();
+      await Promise.all([
+        page.waitForEvent("requestfailed", (request) => request.url().endsWith("/auth/session")),
+        goBackToList(page, "Agents navigation"),
+      ]);
+      await retry.waitFor();
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await page.evaluate(() => globalThis.history.go(-5));
+    await listShown(first);
+    if (stepwise) {
+      await page.goForward();
+      await detailShown(first);
+      await page.goForward();
+      await listShown(second);
+      await page.goForward();
+      await detailShown(second);
+      await page.goForward();
+      await page.getByRole("heading", { name: "Plugins", level: 1, exact: true }).waitFor();
+      await page.goForward();
+    } else {
+      await page.evaluate(() => globalThis.history.go(5));
+    }
+    await listShown(second);
+  });
+}
+
 void test("Forward restores an Agents link interrupted before its first read settles", async (t) => {
   const { page, second, listRead, listShown, detailShown, search } = await openFilteredVisits(t);
   const pending = await holdRequests(t, page, listRead, {

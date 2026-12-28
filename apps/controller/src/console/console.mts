@@ -169,6 +169,7 @@ interface RetainedEntry {
   scrollY: number;
   returnFocus: ReturnFocus | null;
   view: RetainedView | null;
+  pendingPlaces?: Map<string, Pick<RetainedEntry, "agentSearch" | "scrollY" | "returnFocus">>;
 }
 
 // Retry can cross a public admission panel, which clears every preview.
@@ -1141,6 +1142,7 @@ function clearRetainedViewsForNamespace(selection: string | null) {
     return;
   }
   for (const [key, entry] of retainedViews) {
+    entry.pendingPlaces?.delete(selection);
     if (retainedViewNamespace(entry.route) === selection) {
       retainedViews.delete(key);
     }
@@ -1157,6 +1159,11 @@ function clearRetainedViewsOutsideNamespaces(readable: readonly Namespace[]) {
   drafts.retainNamespaces(allowed);
   const accessRemoved = namespaces.some((item) => !allowed.has(item.id));
   for (const [key, entry] of retainedViews) {
+    for (const id of entry.pendingPlaces?.keys() ?? []) {
+      if (!allowed.has(id)) {
+        entry.pendingPlaces?.delete(id);
+      }
+    }
     const selection = retainedViewNamespace(entry.route);
     // The global collection represents every readable Namespace, not just its URL selection.
     const revokedCollection =
@@ -1340,6 +1347,29 @@ function peekRetainedView(address: string | null, list?: "current" | "latest") {
     return null;
   }
   return { key, retained };
+}
+
+// The offline sidebar has no Namespace. Freeze the available places when
+// the link is followed, before a jump through history can change the drafts.
+function pendingListPlaces(current: Route) {
+  const places: NonNullable<RetainedEntry["pendingPlaces"]> = new Map();
+  const ids = new Set(drafts.namespacesWith("create", "agent-search"));
+  for (const entry of retainedViews.values()) {
+    const id = entry.agentSearch !== undefined && retainedViewNamespace(entry.route);
+    if (id) {
+      ids.add(id);
+    }
+  }
+  for (const id of ids) {
+    const entry = peekRetainedView(routeKey(current, id), "latest")?.retained;
+    const { query } = responseFields(drafts.scope(id, "create").get("agent-search"));
+    places.set(id, {
+      agentSearch: entry?.agentSearch ?? (typeof query === "string" ? query : undefined),
+      scrollY: entry?.scrollY ?? 0,
+      returnFocus: entry?.returnFocus ?? null,
+    });
+  }
+  return places;
 }
 
 function forgetRetainedView(taken: ReturnType<typeof peekRetainedView>, keepVisit = false) {
@@ -2409,8 +2439,15 @@ async function loadPage({
     }
     discardCreationOnExit = null;
   }
-  const listVisit =
-    (fromNavigation && !restoreHistory) || (!listRoute && savedPosition) ? "latest" : "current";
+  const freshListLink = agentList && fromNavigation && !restoreHistory;
+  const listVisit = freshListLink && listRoute ? "latest" : "current";
+  const pendingOwner = draftUserId;
+  const pendingPlaces =
+    freshListLink && !listRoute && pendingOwner && pendingOwner === sessionOwnerKey(session)
+      ? pendingListPlaces(current)
+      : savedPosition
+        ? positionEntry.pendingPlaces
+        : undefined;
   let taken = knownPrivateState
     ? peekRetainedView(targetRetainedViewKey, listRoute ? listVisit : undefined)
     : null;
@@ -2437,7 +2474,7 @@ async function loadPage({
   const retainedView = initialEntry?.view ?? null;
   let retained = initialEntry;
   const listPlace = (entry: RetainedEntry | null): ListRetry["visit"] => {
-    const unresolved = agentList && !listRoute && listVisit === "latest";
+    const unresolved = !listRoute && pendingPlaces && pendingOwner === draftUserId;
     const destination = unresolved ? targetAddress : listRoute;
     if (
       !destination ||
@@ -2458,11 +2495,12 @@ async function loadPage({
       scrollY: entry?.scrollY ?? 0,
       returnFocus: entry?.returnFocus ?? null,
       view: null,
+      ...(unresolved ? { pendingPlaces } : {}),
     };
   };
   // Back can cancel a fresh link before admission or the first list read
   // settles. Forward will look up this position, not the one it borrowed.
-  if (agentList && listVisit === "latest") {
+  if (freshListLink) {
     retainListDestination({ position: listPosition, visit: listPlace(retained) });
   }
   // An Agent link opens its destination immediately. Other visits keep the shown page inert
@@ -2562,7 +2600,7 @@ async function loadPage({
   // the visit only after the account and Namespace checks have succeeded.
   const trackListReturn =
     agentList &&
-    (returningToList || listVisit === "latest") &&
+    (returningToList || freshListLink) &&
     (initialEntry !== null || savedPosition || !listRoute);
   const trackReturnFocus = returningToDraft || trackListReturn;
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
@@ -2591,11 +2629,12 @@ async function loadPage({
   }
   if (returningToDraft && retainedView?.agentReturnControl && shownPage?.agentId === agentId) {
     // Only the interrupted history load can offer its place to the next check of this draft.
-    retainedView.pendingDraftFocus = () => !returnFocusMoved && heldHeadingHasFocus();
+    const draftView = retainedView;
+    draftView.pendingDraftFocus = () => !returnFocusMoved && heldHeadingHasFocus();
     lifetime.signal.addEventListener(
       "abort",
       () => {
-        delete retainedView.pendingDraftFocus;
+        delete draftView.pendingDraftFocus;
       },
       { once: true },
     );
@@ -2983,10 +3022,17 @@ async function loadPage({
       // The offline sidebar has no Namespace. A public error panel has no
       // account. Resolve either visit only after both checks succeed.
       listRoute = routeKey(current, selectedNamespace);
-      taken = peekRetainedView(listRoute, listVisit);
-      retained = taken?.retained ?? null;
-      if (listVisit === "latest") {
+      if (pendingPlaces && listRoute) {
+        const place = pendingPlaces.get(selectedNamespace);
+        retained =
+          place && owner && owner === pendingOwner
+            ? { ...place, owner, route: listRoute, view: null }
+            : null;
+        taken = null;
         retainListDestination({ position: listPosition, visit: listPlace(retained) });
+      } else {
+        taken = peekRetainedView(listRoute, listVisit);
+        retained = taken?.retained ?? null;
       }
     }
     if (current.namespace !== null && (!held || shownFeature === current.feature)) {
@@ -3080,9 +3126,11 @@ async function loadPage({
       observabilityOwner = access.settled ? owner : null;
       administrationConfirmed = access.admin === true;
     }
-    const retainedState = retainedView?.state;
+    // Keep the old state local to validation and reuse. Otherwise callbacks
+    // on a rebuilt list can keep a chain of replaced tables alive.
     let unchanged = false;
-    if (retained && reuseView && retainedState && !scopedNamespaceUnavailable) {
+    if (retained && reuseView && retainedView?.state && !scopedNamespaceUnavailable) {
+      const retainedState = retainedView.state;
       const fresh = new Map<string, unknown>([["/namespaces", namespaces]]);
       if (firstAgent && agentPath !== null) {
         fresh.set(agentPath, firstAgent);
@@ -3203,7 +3251,8 @@ async function loadPage({
         !listScroll.signal.aborted &&
         (window.scrollY === listScroll.y || (retained !== null && atListScroll(retained.scrollY)));
     }
-    if (unchanged && retained && retainedView && retainedState) {
+    if (unchanged && retained && retainedView?.state) {
+      const retainedState = retainedView.state;
       stopLoadingTimer();
       forgetRetainedView(taken);
       if (firstAgent) {
@@ -3246,9 +3295,9 @@ async function loadPage({
       writeInFlight = retainedState.writeInFlight ?? null;
       mountedAgent = retainedState.agent;
       markMountedRoute(current);
+      const control = retainedView.agentReturnControl;
       restoreRefocus = () => {
         (restoreFocus ?? namespaceShellFocus ?? headerFocus)?.restore(restoredShell.view);
-        const control = retainedView.agentReturnControl;
         if (returningToDraft && !returnFocusMoved && document.activeElement === document.body) {
           if (mayReturnFocus()) {
             control?.restore();
