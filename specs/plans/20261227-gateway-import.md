@@ -80,10 +80,10 @@ Attach is not part of this plan.
   server replacement. Protect late submissions. Before decommissioning, fence
   writers, drain in-flight requests and maintain cleanup until verified.
   Design preview and restore Jobs separately.
-- For offline k3d, fetch the platform manifest from containerd by digest.
-  Only the Installation supplies `images.gatewayManifestBase64` (canonical Base64,
-  64 KiB raw maximum). Compute verifies SHA-256, format and observed image as
-  for anonymous HTTPS. Test offline success and stale evidence without fallback.
+- Commissioned offline inspection may accept `images.gatewayManifestBase64`
+  from the Installation (canonical Base64; maximum 64 KiB decoded). Verify the
+  containerd digest, format and observed image as for HTTPS. Qualify
+  offline success and stale evidence without fallback before adding this option.
 - On success, failure, expiry or restart, use the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml).
   Delete the owning Job with its UID precondition and `Foreground` propagation.
   Kubernetes removes dependent Pods. Verify Job absence and no Pods owned by
@@ -261,14 +261,14 @@ only disposable resources. Leave the source untouched.
 
 [#9065](https://github.com/openclaw/openclaw-enterprise/pull/9065)
 [checks backups, reviews workspace metadata, previews settings with archived JSON includes and prepares an unbound OpenAI Source](../../docs/flows/gateway-import.md).
-Stock `--check-target-version` refuses before Job creation: no commissioning
-verifier ships. Runtime qualification remains pending.
+Stock `--check-target-version` refuses before CREATE. Commissioning and offline
+manifest input remain deferred; this installer needs qualification.
 
 Before that guard, [comparison](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52116542803/job/161151346898)
 matched 2026.12.14 and refused a 2026.12.6 backup.
 [One worker](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52183939446/job/161367683134)
 completed a draft Agent’s Stop between gate release and settlement.
-Neither result qualifies commissioned inspection.
+Neither qualifies commissioned inspection.
 
 [PostgreSQL](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52181994904/job/161361415925) verified single-use checkpoints.
 [Standalone conversion](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52168343522/job/161317302942) preserved indexed text branches.

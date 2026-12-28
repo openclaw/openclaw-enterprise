@@ -26,11 +26,6 @@ to the same Source. Review
 [Agent and Source permissions](../../reference/drivers/strands-box.md#use-a-managed-openai-source)
 and verify a migration and rollback procedure before changing the Installation.
 
-If the Installation sets `images.gatewayManifestBase64`, changing the Gateway
-digest would invalidate the manifest. Keep the digest or review the image and
-matching manifest together as an [Installation change](production-installation-changes.md).
-This applies to both the CLI and `scripts/upgrade-production-images`.
-
 If Strands Box uses separate Gateway and companion images, skip the
 `imagePublication` and `images.runtime` examples. Both select one runtime for
 both image fields. The published Gateway image lacks the Box companion files.

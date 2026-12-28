@@ -655,15 +655,12 @@ matches_yaml() {
   [[ "$actual_text" == "$yaml_object_text" ]]
 }
 
-# Check the same protected image inputs as the profile preview, also for direct callers.
-check_runtime_images() {
+# Match the bundled driver selection, including both dedicated and managed stock launchers.
+check_stock_box_images() {
   [[ -n "$runtime_image" ]] || return 0
   local selection
-  if ! yaml_json "$1" 2>/dev/null || ! selection=$(jq -ser --arg runtime "$runtime_image" '
-    if any(.[] | objects | .drivers.compute.configuration.images | objects;
-      has("gatewayManifestBase64") and ((.gateway | split("@") | last) != ($runtime | split("@") | last)))
-    then "stale"
-    elif any(.[] | objects;
+  if ! yaml_json "$1" 2>/dev/null || ! selection=$(jq -ser '
+    if any(.[] | objects;
       .drivers.sandbox as $sandbox | .drivers.compute.configuration.images as $images |
       $sandbox.id == "strands-box-sandbox" and ($sandbox | has("package") | not) and
       ($sandbox.configuration.kubernetes.stockLauncher | type) == "object" and
@@ -672,8 +669,6 @@ check_runtime_images() {
   ' <<<"$yaml_text" 2>/dev/null); then
     die "cannot inspect the Installation runtime image settings."
   fi
-  [[ "$selection" != stale ]] ||
-    die "The runtime would leave a stale Gateway manifest. Keep the Gateway digest or update the image and images.gatewayManifestBase64 together as an Installation change."
   [[ "$selection" == ok ]] ||
     die "The stock Strands Box baseline has separate Gateway and Agent images. A runtime upgrade would replace both with one image. Omit the runtime for a controller-only upgrade, or follow docs/guides/deploy/production-installation-changes.md to update the image pair and keep the admission policy in sync."
 }
@@ -1284,7 +1279,7 @@ check_kubectl_preferences
 
 umask 077
 if ((resume == 0)); then
-  check_runtime_images "$installation"
+  check_stock_box_images "$installation"
   mkdir -m 700 "$evidence_dir"
 fi
 upgrade_evidence_dir=$evidence_dir
@@ -2750,7 +2745,7 @@ matches_yaml "$evidence_dir/before-installation.yaml" "$evidence_dir/before-live
 
 # Direct callers can replace the local input between the initial check and the copy.
 # Check the exact baseline that matched the live Secret before building the candidate.
-check_runtime_images "$evidence_dir/before-installation.yaml"
+check_stock_box_images "$evidence_dir/before-installation.yaml"
 
 # The bundled Collector reads an operator-created Secret that Helm never
 # updates. Stop before mutation when it still holds another revision's shared

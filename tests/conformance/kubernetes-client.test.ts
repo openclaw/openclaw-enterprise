@@ -257,27 +257,24 @@ test("Gateway version inspection reads manifests from uppercase and IPv6 registr
   }
 });
 
-test("Gateway version inspection verifies offline manifest bytes without registry fallback", async (t) => {
+test("Gateway version inspection rejects registry bytes that differ from the pinned manifest", async (t) => {
   const directory = await temporaryDirectory(t, "occ-manifest-");
   const { manifest, digest } = inspectionManifest();
-  // A working registry must not conceal stale evidence or receive the lookup.
+  // Still valid JSON with the same descriptor, but not the pinned bytes.
   const api = await recordingApiServer(t, directory, (_request, response) =>
-    response.end(manifest),
+    response.end(manifest + "\n"),
   );
   const original = getCACertificates();
   t.after(() => setDefaultCACertificates(original));
   setDefaultCACertificates([...original, await readFile(api.caPath, "utf8")]);
   const image = new URL(api.url).host + "/runtime@" + digest;
-  const inspect = (encoded: string) =>
-    gatewayPlatformManifest(image, digest, AbortSignal.timeout(5_000), encoded);
-  const encoded = Buffer.from(manifest).toString("base64");
-  assert.equal(await inspect(encoded), "sha256:" + createHash("sha256").update("{}").digest("hex"));
   await assert.rejects(
-    inspect(Buffer.from(manifest + " ").toString("base64")),
+    gatewayPlatformManifest(image, digest, AbortSignal.timeout(5_000)),
     /platform manifest/u,
   );
-  await assert.rejects(inspect(encoded + "\n"), /platform manifest/u);
-  assert.equal(api.requests.length, 0);
+  assert.deepEqual(api.requests, [
+    { path: "/v2/runtime/manifests/" + digest, authorization: undefined },
+  ]);
 });
 
 test("Gateway version inspection records non-creation only for definitive Job rejections", async (t) => {

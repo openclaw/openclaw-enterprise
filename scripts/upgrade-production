@@ -856,14 +856,6 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
         elif policy == "omitted":
             effects.append("If the Agent chat migration is pending, append agent:interact to every Role "
                            "that grants agent:operate and supply --controller-compatibility-results.")
-        runtime = setting(profile, "images", "runtime")
-        images = setting(before_installation, "drivers", "compute", "configuration", "images")
-        if (runtime and isinstance(images, dict) and "gatewayManifestBase64" in images
-                and str(images.get("gateway")).rpartition("@")[2] != runtime.rpartition("@")[2]):
-            parser.error(
-                "The runtime would leave a stale Gateway manifest. Keep the Gateway digest or "
-                "update the image and images.gatewayManifestBase64 together as an Installation change."
-            )
         if "runtime" in profile.get("images", {}) and separate_stock_box_images(before_installation):
             parser.error(
                 "The local stock Strands Box baseline has separate Gateway and Agent images. "

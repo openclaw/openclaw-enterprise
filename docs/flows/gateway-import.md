@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/317bb558-e357-49b0-82e1-ed3fbdae7670
+last_updated_session: authoring-run/af714123-16fa-41eb-ba85-ce97aba37084
 ---
 
 # Gateway backup check and credential preparation flow
@@ -221,14 +221,14 @@ Cleanup precedes output. Review does not select or restore any file.
 ### 6. Measure the target without uploading
 
 `internal/occcli/agent_import_version.go:checkGatewayTargetVersion` verifies locally.
-POST sends only the version and request ID. Generated IDs require a complete stderr
-notice first; explicit IDs remain recoverable without it.
-`packages/occ/src/agent-provisioning-requests.ts:checkGatewayImportVersion`
-checks both create grants, Namespace readiness and Compute support. The Namespace
-lock serializes replay: changed input conflicts; competing requests cannot learn
-the holder's ID. [0166](../../migrations/0166_gateway_version_checks.sql) bounds
-active checks without changing ordinary writes. GET rechecks actor, grants and
-15-minute expiry. Fixed remedies omit Driver diagnostics.
+POST sends version and request ID. Generated IDs require a complete stderr notice.
+`checkGatewayImportVersion` checks both create grants, Namespace readiness and
+Compute support. Namespace locking serializes replay; changed input conflicts.
+Competing requests never learn the holder’s ID. [0166](../../migrations/0166_gateway_version_checks.sql)
+bounds active checks without changing ordinary writes. GET rechecks actor,
+grants and 15-minute expiry. Fixed remedies omit Driver diagnostics.
+The installer supplies no manifest bytes. Offline evidence awaits commissioning;
+the registry reader verifies the pinned platform manifest.
 
 `apps/controller/src/worker.ts:processGatewayVersion` renews the claim and
 rechecks both Namespace create grants at dispatch, immediately before CREATE,
@@ -287,6 +287,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 05:20: Defer offline manifest input until commissioning (authoring-run/af714123-16fa-41eb-ba85-ce97aba37084 - 002a7eb474885fe86ee75077925bbda762a97248)
 
 - 2026-12-28 04:43: Match shared workspace ownership and explain legacy roster refusal (authoring-run/317bb558-e357-49b0-82e1-ed3fbdae7670 - d0cf890e6d588b9a03a91bcf90cbc80f9b5659eb)
 

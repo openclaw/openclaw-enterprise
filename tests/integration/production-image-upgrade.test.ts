@@ -7,7 +7,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { offlineGatewayImages } from "../fixtures/gateway-platform-manifest.ts";
 import { immutableImageAccepted, imageReferenceCases } from "../fixtures/image-reference-cases.ts";
 import { writeCommand } from "../helpers/fake-commands.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
@@ -661,23 +660,6 @@ fi
       return true;
     },
   );
-
-  // Direct invocations must reject a changed digest before recording evidence.
-  const pinned = {
-    drivers: {
-      compute: { id: "compute-kubernetes", configuration: { images: offlineGatewayImages() } },
-    },
-  };
-  await writeFile(protectedFiles.installation, JSON.stringify(pinned));
-  const stale = join(directory, "stale-gateway-manifest");
-  await assert.rejects(
-    execute(upgradeScript, upgradeArguments(stale, ["runtime"]), {
-      cwd: repository,
-      env: environment,
-    }),
-    /stale Gateway manifest.*gatewayManifestBase64/u,
-  );
-  await assert.rejects(stat(stale), { code: "ENOENT" });
 
   // Direct callers bypass the profile. Refuse even an empty fleet and a rehearsal
   // before reserving evidence or dispatch state, regardless of the selected digest.

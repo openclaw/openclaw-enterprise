@@ -20,7 +20,6 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-import { offlineGatewayImages } from "../fixtures/gateway-platform-manifest.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import {
   clusterExclusions,
@@ -1840,33 +1839,6 @@ test("controller upgrades refuse the retired Box grant list before approval", as
   const invalid = run("plan", f, options);
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /candidate Installation.*stockLauncher\.agentGrants/);
-});
-
-test("runtime upgrades cannot carry a Gateway manifest to another digest", async (t) => {
-  const f = await fixture(t);
-  const images = offlineGatewayImages();
-  await writeFile(
-    join(f.rendered, "installation.yaml"),
-    JSON.stringify({
-      drivers: { compute: { id: "compute-kubernetes", configuration: { images } } },
-    }),
-  );
-  await selectCheckout(f, runtimeImage);
-  const before = (await readdir(f.directory)).sort();
-  for (const action of ["plan", "apply", "preflight"]) {
-    const result = run(action, f, [], { automaticEvidence: true });
-    assert.equal(result.status, 2, result.stderr);
-    assert.match(result.stderr, /stale Gateway manifest.*gatewayManifestBase64/u);
-    assert.equal(result.stdout, "");
-  }
-  assert.deepEqual((await readdir(f.directory)).sort(), before);
-  // Neither a controller-only change nor a different repository for the same
-  // platform manifest invalidates the stored bytes.
-  for (const runtime of [undefined, images.gateway.replace("/runtime@", "/mirror@")]) {
-    await selectCheckout(f, runtime);
-    const result = run("plan", f);
-    assert.equal(result.status, 0, result.stderr);
-  }
 });
 
 test("fresh runtime selection preserves separate stock Box images", async (t) => {

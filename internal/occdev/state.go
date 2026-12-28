@@ -65,7 +65,6 @@ type developmentState struct {
 	directory              string
 	pulledChartPath        string
 	clusterExclusions      []string // Discovered from the new cluster, never restored from disk.
-	gatewayManifestBase64  string   // Selected node manifest, never restored from a previous cluster.
 	// openShellExternal replaces the pinned in-cluster gateway with an operator's
 	// external gateway; it is transient and re-read from the environment on each start.
 	openShellExternal *externalOpenShell

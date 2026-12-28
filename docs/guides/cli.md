@@ -44,8 +44,7 @@ occ agent import --check-target-version --archive "$ARCHIVE" \
 ```
 
 Stock k3d and other unverified Installations return `commissioning`: no Job,
-comparison or upload. This release cannot verify independent admission
-commissioning. Grants, [image pins](../reference/drivers/kubernetes-compute/configuration.md#images-and-resources)
+comparison or upload. No commissioning verifier or offline manifest input ships. Grants, [image pins](../reference/drivers/kubernetes-compute/configuration.md#images-and-resources)
 and flags cannot enable inspection. Recover within 15 minutes using the same
 destination, archive and `--version-request-id`. Supply the ID yourself if stderr
 is unwritable; a generated ID must be printed before submission.

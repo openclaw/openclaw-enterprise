@@ -206,6 +206,21 @@ export function registerStartupDiagnosticsCases({
       ]),
       [
         (configuration) => {
+          Object.assign(configuration.drivers.compute.configuration.images, {
+            gatewayManifestBase64: "e30=",
+          });
+        },
+        [
+          {
+            path: "/images",
+            code: "UNKNOWN_FIELD",
+            message: "Configuration does not satisfy additionalProperties.",
+          },
+        ],
+        { bootProcesses: true },
+      ],
+      [
+        (configuration) => {
           Object.assign(configuration.drivers.compute.configuration.authentication, {
             mode: "kubeconfig",
             kubeconfigPath: "/etc/kube/config",

@@ -31,7 +31,6 @@ interface InspectionContext {
   readonly creationReceipt?: string;
   readonly observeOnce?: true;
   readonly released?: ReleasedGatewayInspection;
-  readonly gatewayManifestBase64?: string;
   readonly recordCreation: (receipt: string | null) => Promise<void>;
   readonly beginCreation: () => Promise<void>;
   readonly releaseGate: (pod: V1Pod) => Promise<void>;
@@ -421,12 +420,7 @@ export async function measureGatewayVersion(
   let creationAttempted = false;
   try {
     const { name, labels, annotations } = identity(ctx);
-    const configDigest = await gatewayPlatformManifest(
-      image,
-      imageDigest,
-      ctx.signal,
-      ctx.gatewayManifestBase64,
-    ).catch(() => {
+    const configDigest = await gatewayPlatformManifest(image, imageDigest, ctx.signal).catch(() => {
       ctx.signal.throwIfAborted();
       throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_MANIFEST");
     });

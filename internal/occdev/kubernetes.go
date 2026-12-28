@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -237,27 +236,6 @@ func developmentImageGCArgs() []string {
 const runtimeFirstBuildNote = "Building the runtime image. With no build cache, this can take several minutes; later builds reuse the cache."
 
 func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string, error) {
-	reference, err := r.loadRuntimeImage(ctx, s)
-	if err != nil {
-		return "", err
-	}
-	// Local aliases can outlive their registry. Keep the exact bytes, not a
-	// re-encoded manifest or a version inferred from the source image's tag.
-	s.gatewayManifestBase64 = ""
-	_, digest, pinned := strings.Cut(reference, "@")
-	if pinned && imageDigest.MatchString(digest) {
-		data, _, readErr := r.imageCommand(ctx, "exec", "k3d-"+s.Cluster+"-server-0", "ctr", "-n", "k8s.io", "content", "get", digest)
-		if readErr == nil && len(data) <= 64<<10 && fmt.Sprintf("sha256:%x", sha256.Sum256(data)) == digest {
-			s.gatewayManifestBase64 = base64.StdEncoding.EncodeToString(data)
-		}
-	}
-	if s.gatewayManifestBase64 == "" {
-		fmt.Fprintln(r.opts.Err, "Gateway manifest unavailable. Offline target version checks require a verified platform manifest.")
-	}
-	return reference, nil
-}
-
-func (r *runner) loadRuntimeImage(ctx context.Context, s *developmentState) (string, error) {
 	if r.opts.Repository == "" {
 		images, err := r.resolveDevelopmentImages()
 		if err != nil {
@@ -540,10 +518,6 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 				"runtime":                     map[string]any{"gatewayStorageClassName": "local-path", "transportSecretPrefix": "openclaw-agent-transport", "gatewayNodeSelector": map[string]string{"kubernetes.io/hostname": "k3d-" + s.Cluster + "-server-0"}},
 			}},
 		},
-	}
-	if s.gatewayManifestBase64 != "" {
-		compute := config["drivers"].(map[string]any)["compute"].(map[string]any)["configuration"].(map[string]any)
-		compute["images"].(map[string]any)["gatewayManifestBase64"] = s.gatewayManifestBase64
 	}
 	s.addSandboxNetworkPolicyDefaults(config)
 	if len(s.SandboxNetworkPolicyCeiling) == 0 {

@@ -115,36 +115,16 @@ async function registryManifest(
   return bytes(response, 4 * 1024 * 1024);
 }
 
-const INLINE_BYTES = 64 * 1024;
-export const GATEWAY_MANIFEST_BASE64_LIMIT = Math.ceil(INLINE_BYTES / 3) * 4;
-
-function inlineManifest(value: string): Buffer {
-  if (typeof value !== "string" || !value || value.length > GATEWAY_MANIFEST_BASE64_LIMIT) {
-    throw unavailable();
-  }
-  const blob = Buffer.from(value, "base64");
-  if (blob.length > INLINE_BYTES || blob.toString("base64") !== value) {
-    throw unavailable();
-  }
-  return blob;
-}
-
-/** The node may have imported an alias with no reachable registry. Never replace
- * supplied evidence with a registry read if it is stale or malformed. */
 export async function gatewayPlatformManifest(
   image: string,
   digest: string,
   signal: AbortSignal,
-  manifestBase64?: string,
 ): Promise<string> {
   signal.throwIfAborted();
   if (!DIGEST.test(digest) || !image.endsWith("@" + digest)) {
     throw unavailable();
   }
-  const blob =
-    manifestBase64 === undefined
-      ? await registryManifest(image, digest, signal)
-      : inlineManifest(manifestBase64);
+  const blob = await registryManifest(image, digest, signal);
   if ("sha256:" + createHash("sha256").update(blob).digest("hex") !== digest) {
     throw unavailable();
   }

@@ -56,7 +56,6 @@ workloads. This setting does not select the identity of provider-owned Sandboxes
 | Setting                                 | Type       | Requirement | Value, default, and constraints                                                                                         |
 | --------------------------------------- | ---------- | ----------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `images.gateway`, `images.agent`        | string     | Required    | Approved image references with lowercase repository paths.                                                              |
-| `images.gatewayManifestBase64`          | string     | Optional    | Exact Gateway platform manifest in standard Base64. Up to 64 KiB before encoding.                                       |
 | `images.requireImmutableDigest`         | boolean    | Required    | Must be `true` in production, requiring lowercase `@sha256:` digests.                                                   |
 | `resources.gateway`, `resources.agent`  | object     | Required    | Each has `requests` and `limits`, both with non-negative `cpu` and `memory` quantity strings. Requests must fit limits. |
 | `resources.namespace.quota`             | string map | Required    | Nonempty Kubernetes resource quota; non-negative quantity strings.                                                      |
@@ -64,7 +63,9 @@ workloads. This setting does not select the identity of provider-owned Sandboxes
 
 [Version inspection](../../../flows/gateway-import.md#6-measure-the-target-without-uploading)
 requires independently verified commissioning. No verifier ships; stock k3d
-refuses before CREATE. Manifest bytes and digest pins do not enable it.
+refuses before CREATE. The images schema does not accept inline manifest bytes.
+The inspection reader requires verified HTTPS registry metadata for the selected
+platform digest; a k3d alias with no reachable registry is insufficient.
 Cleanup reads `kube-system`, the original Namespace and exact Pod UID;
 replacement does not prove absence.
 

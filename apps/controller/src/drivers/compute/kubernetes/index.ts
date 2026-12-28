@@ -9,7 +9,6 @@ import {
   cleanupGatewayVersion,
   observeReleasedGatewayVersion,
 } from "./gateway-version.ts";
-import { GATEWAY_MANIFEST_BASE64_LIMIT } from "./gateway-version-image.ts";
 import { gatewaySystemPromptDocument, SYSTEM_PROMPT_FILE } from "./gateway-system-prompt.ts";
 import { GatewayPlatformPolicy, platformResource } from "../../platform/gateway-policy.ts";
 import { checkConsumer, digest as platformDigest } from "../../platform/manifest.ts";
@@ -671,7 +670,6 @@ export interface KubernetesComputeDriverOptions {
   };
   readonly images: {
     readonly gateway: string;
-    readonly gatewayManifestBase64?: string;
     readonly agent: string;
     readonly requireImmutableDigest: boolean;
   };
@@ -4034,11 +4032,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
         additionalProperties: false,
         properties: {
           gateway: { type: "string" },
-          gatewayManifestBase64: {
-            type: "string",
-            minLength: 1,
-            maxLength: GATEWAY_MANIFEST_BASE64_LIMIT,
-          },
           agent: { type: "string" },
           requireImmutableDigest: { type: "boolean" },
         },
@@ -12519,9 +12512,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
         }
         await input.recordCreation(uid);
       },
-      ...(this.options.images.gatewayManifestBase64 === undefined
-        ? {}
-        : { gatewayManifestBase64: this.options.images.gatewayManifestBase64 }),
       beginCreation: async () => {
         requireGatewayVersionCommissioning();
         if (!input.beginCreation) {

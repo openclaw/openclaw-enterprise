@@ -850,7 +850,7 @@
           "Kubernetes API clients do not follow a redirect from the API server (finding 1347)": "agent/deploy",
           "Kubernetes API clients send write bodies and honor cancellation through the shared library": "agent/deploy",
           "Gateway version inspection reads manifests from uppercase and IPv6 registries": "agent/recover",
-          "Gateway version inspection verifies offline manifest bytes without registry fallback": "agent/recover",
+          "Gateway version inspection rejects registry bytes that differ from the pinned manifest": "agent/recover",
           "Gateway version inspection records non-creation only for definitive Job rejections": "agent/recover",
           "Kubernetes dispatch retains the parent deadline through child and per-attempt scopes": "agent/deploy"
         }
