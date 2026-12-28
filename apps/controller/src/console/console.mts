@@ -171,6 +171,13 @@ interface RetainedEntry {
   view: RetainedView | null;
 }
 
+// Admission failures clear every preview. Only the Retry action can carry the
+// failed visit's place. A missing or refused visit must still start unfiltered.
+interface ListRetry {
+  position: number | null;
+  visit: (RetainedEntry & { view: null }) | null;
+}
+
 interface RetainedView {
   snapshot: HTMLDivElement;
   state: MountedView | null;
@@ -2167,7 +2174,7 @@ async function loadPage({
   chatLinkFailure = null,
   agentsLanding = null,
   retrySearch = null,
-  retryListReturn = false,
+  retryListReturn = null,
 }: {
   fromNavigation?: boolean;
   reuseView?: boolean;
@@ -2178,7 +2185,7 @@ async function loadPage({
   chatLinkFailure?: keyof typeof chatLinkFailures | null;
   agentsLanding?: AgentsLanding | null;
   retrySearch?: AgentSearchFocus | null;
-  retryListReturn?: boolean;
+  retryListReturn?: ListRetry | null;
 } = {}) {
   noteConsoleLoad();
   if (loggingOut) {
@@ -2245,7 +2252,8 @@ async function loadPage({
   const targetAddress = routeKey(current, current.namespace);
   const targetRetainedViewKey = targetAddress && navigation.retainedViewKey(targetAddress);
   const listRoute = isAgentList(current) && current.namespace ? targetAddress : null;
-  const returningToList = listRoute !== null && (restoreHistory !== null || retryListReturn);
+  const returningToList =
+    listRoute !== null && (restoreHistory !== null || retryListReturn !== null);
   // Capture the current history return before resetting the previous load and its listeners.
   const continuingDraftFocus =
     resumingView &&
@@ -2362,7 +2370,13 @@ async function loadPage({
     // Refresh and save/reload discard the shown view even if the load is abandoned.
     forgetRetainedView(taken);
   }
-  const retainedEntry = taken?.retained ?? null;
+  const retryVisit =
+    retryListReturn &&
+    retryListReturn.position === navigation.position &&
+    retryListReturn.visit?.route === listRoute
+      ? retryListReturn.visit
+      : null;
+  const retainedEntry = retryVisit ?? taken?.retained ?? null;
   const retainedView = retainedEntry?.view ?? null;
   const retainedFocus = retainedEntry?.returnFocus;
   let retained = retainedEntry !== null;
@@ -2461,21 +2475,7 @@ async function loadPage({
     current.url.searchParams.get("revision") === "draft" &&
     (current.url.searchParams.get("tab") ?? "configuration") === "configuration";
   const trackReturnFocus = returningToDraft || (returningToList && retainedEntry);
-  const listScroll =
-    returningToList && retainedEntry
-      ? {
-          y: window.scrollY,
-          ...watchForReaderMovement(["touchstart", "visibilitychange"], () => expectedHeading),
-        }
-      : null;
-  let restoreListScroll = false;
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
-  const mayReturnFocus = () =>
-    !trackReturnFocus ||
-    (!returnFocusMoved &&
-      (!listScroll || restoreListScroll) &&
-      document.hasFocus() &&
-      (!returningToDraft || !document.hidden));
   const onFocus = (event: FocusEvent) => {
     // Chrome can refocus the same control before or after visibilitychange.
     // A move to any other control still cancels the return, even if focus comes back here.
@@ -2593,6 +2593,22 @@ async function loadPage({
       shell = pendingNamespaceShell = renderPendingNamespaceShell(privatePage);
     }
   }
+  // Replacing the public admission panel can blur its Retry button. Start
+  // watching after that transfer, before any asynchronous admission check.
+  const listScroll =
+    returningToList && retainedEntry
+      ? {
+          y: window.scrollY,
+          ...watchForReaderMovement(["touchstart", "visibilitychange"], () => expectedHeading),
+        }
+      : null;
+  let restoreListScroll = false;
+  const mayReturnFocus = () =>
+    !trackReturnFocus ||
+    (!returnFocusMoved &&
+      (!listScroll || restoreListScroll) &&
+      document.hasFocus() &&
+      (!returningToDraft || !document.hidden));
   // A return or refocus that can reuse its retained view keeps the shown page and, past
   // stillCheckingDelayMs, says it is still checking. Other loads, Refresh included, show
   // loading after loadingDelayMs (finding 1442).
@@ -2859,6 +2875,11 @@ async function loadPage({
     const scopedNamespaceUnavailable =
       namespaceScoped &&
       (namespacePath === null || !namespaces.some((item) => item.id === selectedNamespace));
+    if (retryVisit) {
+      // A public Retry starts with no loaded session. Check the newly admitted
+      // owner and Namespace before using the place, never the previous rows.
+      retained = owner === retryVisit.owner && !scopedNamespaceUnavailable;
+    }
     if (current.namespace !== null && (!held || shownFeature === current.feature)) {
       // Namespace admission is done, so the header selector, when the shown page has one, is
       // usable while the destination's first read runs. A switch resets the lifetime, discarding
@@ -3819,10 +3840,16 @@ async function loadPage({
       return;
     }
     stopLoadingTimer();
-    // A temporary failure after admission keeps the visit, not its rows. Retry
-    // rechecks the current entry; a refusal leaves a miss, not a fresh visit.
-    const keepVisit = returningToList && accessResolved && !isAccessRefusal(status);
-    forgetRetainedView(taken, keepVisit);
+    const visit =
+      returningToList &&
+      navigation.position !== null &&
+      retainedEntry &&
+      retainedEntry.owner === draftUserId &&
+      !isAccessRefusal(status)
+        ? { ...retainedEntry, view: null }
+        : null;
+    const listRetry = returningToList ? { position: navigation.position, visit } : null;
+    forgetRetainedView(taken, accessResolved && visit !== null);
     shownStandIn = null;
     if (status === 401) {
       if (confirming !== null) {
@@ -3844,6 +3871,7 @@ async function loadPage({
         error,
         account,
         confirmAgentPermissions && Boolean(current.agentId),
+        listRetry,
       );
       return;
     }
@@ -3963,7 +3991,7 @@ async function loadPage({
             void loadPage({
               confirmAgentPermissions,
               retrySearch: searchForRetry,
-              retryListReturn: returningToList,
+              retryListReturn: listRetry,
             }),
       status === 403 ? null : requestId,
     );
@@ -4868,9 +4896,10 @@ function showAdmissionUnavailable(
   error: unknown,
   account: Session | null,
   confirmAgentPermissions = false,
+  retryListReturn: ListRetry | null = null,
 ) {
   const current = route();
-  const retryAdmission = () => void loadPage({ confirmAgentPermissions });
+  const retryAdmission = () => void loadPage({ confirmAgentPermissions, retryListReturn });
   if (unreachable(error) && account && hasKey(pages, current.feature)) {
     // The account alone stays known, so Retry, Refresh and a refocus hold this shell while they
     // check again, and a 401 then still signs the tab out.

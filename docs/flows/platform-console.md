@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
 updated: "2026-12-28"
-last_updated_session: "authoring-run/84791c87-afb2-4e90-b3fe-65764979bbac"
+last_updated_session: "authoring-run/1b09dca4-b7d2-4cf2-8498-ca0460f4cf4e"
 ---
 
 # Platform console request flow
@@ -187,9 +187,10 @@ retains 403s. Reused deployment cells show **Reading deployment…** after 250 m
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
 
-`loadPage` restores the admitted visit's search. After a temporary list error,
-**Retry** rechecks access and rows. Evicted visits start unfiltered. Reader
-movement cancels scroll and focus restoration; the loading heading does not.
+`loadPage` clears previews on admission failure. **Retry** requires the same
+session, readable Namespace and fresh rows before restoring a visit. Evicted
+visits start unfiltered. Reader movement, not the loading heading, cancels
+scroll and focus restoration.
 
 Namespace switches recall the `renderAgentList` search draft after eviction.
 `discardForward` removes searches from discarded branches.
@@ -393,6 +394,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-28 03:30: Readmit Agents visits on Retry. (authoring-run/1b09dca4-b7d2-4cf2-8498-ca0460f4cf4e - 1a1194eba23002d01e2ad1b96d1656f929d8efb5)
 - 2026-12-28 02:59: Preserve Agents returns through loading, Retry and Namespace switches. (authoring-run/84791c87-afb2-4e90-b3fe-65764979bbac - 0c5ae694218500ec2da4d8e74713e86684eb5d79)
 - 2026-12-28 01:48: Respect history misses and reader movement. (authoring-run/e3ea4c55-c0be-4121-aa5e-2caedb3b1b91 - da114b11edabccfd8f1b7c6324562e98b26c89cc)
 - 2026-12-28 01:17: Restore scroll and expire searches. (authoring-run/b32db139-f5c5-4ca9-884a-7b06c5d04690 - b96c31271e2ac6c6945d3872443aef46c303b2fc)

@@ -489,34 +489,47 @@ void test("Enter after a Back menu jump opens the Agent from the earlier search"
   assert.deepEqual(focused, [first.name]);
 });
 
-void test("Retry returns to the requested Agents visit after a failed history read", async (t) => {
-  const { page, listRead, jumpToList, first, second, listShown, detailShown } =
-    await openFilteredVisits(t);
-  const retry = page.locator(settledView).getByRole("button", { name: "Retry", exact: true });
-  let failNext = false;
-  await page.route(listRead, (route) => {
-    if (!failNext || route.request().method() !== "GET") {
-      return route.fallback();
-    }
-    failNext = false;
-    return route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."));
-  });
+// A failed Namespace check clears every preview, so each jump starts from
+// its own pair of visits. Neither error panel may supply rows to Retry.
+for (const read of ["Namespace access", "the Agents list"]) {
+  for (const delta of [-1, -3]) {
+    const title = `Retry restores the Agents visit after ${read} fails on history.go(${delta})`;
+    void test(title, async (t) => {
+      const { page, listRead, first, second, listShown, detailShown } = await openFilteredVisits(t);
+      const agent = delta === -3 ? first : second;
+      const path = read === "Namespace access" ? "**/namespaces" : listRead;
+      const failure = await holdRequests(t, page, path, {
+        once: true,
+        method: "GET",
+        fulfill: apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."),
+      });
+      await page.evaluate((by) => globalThis.history.go(by), delta);
+      await failure.requested;
+      failure.release();
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await retry.waitFor();
+      const table = page.locator(".agent-table");
+      assert.equal(await table.count(), 0);
 
-  // Enter on the newer visit returns to the second detail, ready for the longer jump.
-  for (const [delta, agent] of [
-    [-1, second],
-    [-3, first],
-  ] as const) {
-    failNext = true;
-    await jumpToList(delta);
-    await retry.waitFor();
-    assert.equal(await page.getByRole("table", { name: "Agents" }).count(), 0);
-    await retry.click();
-    await listShown(agent);
-    await page.keyboard.press("Enter");
-    await detailShown(agent);
+      // Even after readmission the old table must stay hidden until fresh rows arrive.
+      const fresh = await holdRequests(t, page, listRead, {
+        once: true,
+        method: "GET",
+        afterServer: true,
+      });
+      try {
+        await Promise.all([page.waitForRequest("**/namespaces"), retry.click()]);
+        assert.equal((await fresh.requested)?.status(), 200);
+        assert.equal(await table.count(), 0);
+      } finally {
+        fresh.release();
+      }
+      await listShown(agent);
+      await page.keyboard.press("Enter");
+      await detailShown(agent);
+    });
   }
-});
+}
 
 void test("Back and Forward keep each Agents search and focused row through rechecks", async (t) => {
   const {

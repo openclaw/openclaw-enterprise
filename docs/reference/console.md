@@ -96,7 +96,7 @@ or unknown outcomes without Agent names, IDs or replay. Session expiry requires
 sign-in. Clearing search cannot restore rows.
 
 **Back to Agents** can restore your place. Back and Forward restore searches by
-visit, including on **Retry** after temporary errors. Evicted visits start
+visit. **Retry** rechecks Namespace access and reloads rows. Evicted visits start
 unfiltered. Moving cancels scroll and focus restoration. Missing rows focus the heading.
 
 Retained views stay visible but inactive. **Still checking…** appears after
