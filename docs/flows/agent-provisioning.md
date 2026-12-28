@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-28"
-last_updated_session: "authoring-run/29d4c24f-56de-4360-8d73-73e0e1b55842"
+last_updated_session: "authoring-run/82d78145-15f4-4aa1-a7e3-21c51c9cae3e"
 ---
 
 # Agent provisioning flow
@@ -193,7 +193,7 @@ are [resent](configuration-driver.md#2-resolve-singleton-state-and-select-driver
 fresh admission still permits the write. An expired Gateway import can inspect and settle
 its recorded exact target, and compensate a confirmed but unrecorded Configuration.
 It cannot start or resend a write or hand off a revision.
-For imports, [the selected Configuration Driver](../reference/drivers/configuration.md) owns dispatch evidence. Before the first call, OCC pins the selected Driver and its original operation to the job. Only that live sender can report definite non-dispatch. A lost reply, an incomplete reservation or a missing object remains unresolved. Never resend that create. A positive inspection recovers an opaque, bounded receipt; OCC records it and marks cleanup before asking the same Driver to conditionally delete the unchanged document. A failed delete retains the receipt. Namespace deletion waits until the owner confirms deletion or authoritative absence with that receipt. A changed target, missing owner, or legacy write without evidence stays held. Private receipts are not returned by the status API.
+For imports, [the selected Configuration Driver](../reference/drivers/configuration.md) owns dispatch evidence. Before the first call, OCC pins the selected Driver and its original operation to the job. Only that live sender can report definite non-dispatch. A lost reply, an unconfirmed reservation or a missing object remains unresolved. Never resend that create. A positive inspection recovers an opaque, bounded receipt; OCC records it and marks cleanup before asking the same Driver to conditionally delete the unchanged document. A failed delete retains the receipt. Namespace deletion waits until the owner confirms deletion or authoritative absence with that receipt. A changed target, missing owner, or legacy write without evidence stays held. If the original sender confirms an empty reservation and never sent the document, its receipt permits only conditional cleanup on authorized retry. Status and exact request replay disclose no private receipt.
 
 Provisioning blocks conflicting edits and manual deployment. Stale workers
 cannot hand off. Stop or Delete stages `openclaw.agents.provision.cancelled`
@@ -215,7 +215,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 - Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). Before handoff, POST an empty body to that URL plus `/retry`. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
 - Configuration compensation rechecks the initiator, Namespace, transactional IAM, selected Driver and live claim. It reads no staging or Sources.
 - Status skips repository, Plugin, image, Compute and Harness admission checks. For Source-backed jobs, it checks the ready Namespace Source, TokenService owner, selected Sandbox and exact caller and existing Agent grants. Retry revalidates the plan, including Agent repositories before lifecycle checks. Readable jobs can fail retry.
-- Deleted Sources or ServiceAccounts on failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
+- After Source retirement, the initiator can still read the original job and replay its exact request while it owes only import cleanup. Both operations check Namespace access and the recorded Driver; neither requeues work. Deleted Sources or ServiceAccounts on other failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
 - Inspect `worker.completed`, `worker.error` and the `agent_provisioning` work metric. PostgreSQL job state lives in `occ.controller_work` and `occ.agent_provisioning_work`.
 - Use `tests/integration/postgres-agent-provisioning.test.ts` for persisted admission, deduplication, safe retry, retained outputs and authorization behavior.
 - Console tests cover channel Source selection, reuse after failure and deployment navigation. The Kubernetes fixture proves Driver handoff, not native enrollment, model execution or Slack replies.
@@ -234,6 +234,8 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 21:49: Document reserved-only compensation and read-only recovery after Source retirement. (authoring-run/82d78145-15f4-4aa1-a7e3-21c51c9cae3e - b8fb883d5c1d2ce661b507fe447e8b0c46724f59)
 
 - 2026-12-28 19:09: Explain provider-owned import receipts, expiry and cleanup-only retry. (authoring-run/29d4c24f-56de-4360-8d73-73e0e1b55842 - 3c40a2b8035c28f49a831177b58388868f182b5c)
 

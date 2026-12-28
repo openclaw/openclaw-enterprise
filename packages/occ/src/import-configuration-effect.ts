@@ -6,7 +6,7 @@ import { ResourceStateConflictError } from "./errors.ts";
 
 export type ImportEffectTransition =
   | { kind: "inspect" | "not-sent" | "mark-cleanup" }
-  | { kind: "stored" | "cleaned"; receipt: string };
+  | { kind: "stored" | "reserved" | "cleaned"; receipt: string };
 
 export function validImportReceipt(value: unknown): value is string {
   return (
@@ -48,10 +48,25 @@ export function importConfigurationEffect(record: Readonly<AgentProvisioningReco
   ) {
     return undefined;
   }
+  const original = asRecord(record.progress.pendingEffect);
+  const reservationReceipt = original?.reservationReceipt;
+  const cleanupRequested = original?.cleanupRequested;
+  if (
+    (reservationReceipt !== undefined &&
+      (!validImportReceipt(reservationReceipt) ||
+        raw !== undefined ||
+        record.progress.importCleanupOnly !== true)) ||
+    (cleanupRequested !== undefined &&
+      (cleanupRequested !== true || reservationReceipt === undefined))
+  ) {
+    return undefined;
+  }
   return {
     owner: pending.owner,
     targetId: pending.targetId,
     receipt: settled?.driverReceipt as string | undefined,
+    reservationReceipt,
+    cleanupRequested: cleanupRequested === true,
   };
 }
 
@@ -74,9 +89,12 @@ export function transitionImportEffect(
   }
   const progress = { ...record.progress };
   const marked = progress.unrecordedConfigurationId === effect.targetId;
+  const cleanupReceipt =
+    effect.receipt ?? (effect.cleanupRequested ? effect.reservationReceipt : undefined);
   switch (step.kind) {
     case "inspect":
       return progress;
+    case "reserved":
     case "not-sent":
       if (
         effect.receipt ||
@@ -86,11 +104,24 @@ export function transitionImportEffect(
       ) {
         break;
       }
+      if (step.kind === "reserved") {
+        if (!validImportReceipt(step.receipt)) {
+          break;
+        }
+        // A reservation is not a settled Configuration. Keep its receipt on the
+        // pending operation. Only an explicit retry can authorize its cleanup.
+        return {
+          ...progress,
+          pendingEffect: { ...asRecord(progress.pendingEffect), reservationReceipt: step.receipt },
+          importCleanupOnly: true,
+        };
+      }
       delete progress.importSender;
       delete progress.pendingEffect;
       return progress;
     case "stored":
       if (
+        effect.reservationReceipt ||
         !validImportReceipt(step.receipt) ||
         (effect.receipt !== undefined && step.receipt !== effect.receipt)
       ) {
@@ -106,12 +137,12 @@ export function transitionImportEffect(
         },
       };
     case "mark-cleanup":
-      if (!effect.receipt) {
+      if (!cleanupReceipt) {
         break;
       }
       return { ...progress, unrecordedConfigurationId: effect.targetId, importCleanupOnly: true };
     case "cleaned":
-      if (!marked || !effect.receipt || step.receipt !== effect.receipt) {
+      if (!marked || !cleanupReceipt || step.receipt !== cleanupReceipt) {
         break;
       }
       delete progress.effectReceipt;

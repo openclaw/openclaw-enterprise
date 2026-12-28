@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { GatewayConfigurationOperation } from "../../packages/contracts/src/index.ts";
-import { kubernetesGatewayNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import {
+  KubernetesComputeDriver,
+  kubernetesNamespaceName,
+  resolveKubernetesControlNamespaceIdentity,
+} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import {
   KubernetesConfigurationDriver,
   kubernetesConfigurationName,
 } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
 import { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { numericErrorStatus } from "../../packages/utils/src/index.ts";
 import {
   explicitK3dSelection,
@@ -39,13 +44,17 @@ test(
     );
     const api = new sdk.CoreV1Api(clientConfiguration);
     const namespaceId = "ns_" + randomUUID();
-    const namespace = kubernetesGatewayNamespaceName(namespaceId);
+    const namespace = kubernetesNamespaceName(namespaceId);
     const owned = await api.createNamespace({
       body: {
         metadata: {
           name: namespace,
           labels: {
+            "openclaw.dev/namespace": namespaceId,
             "openclaw.dev/gateway-namespace": namespaceId,
+            "pod-security.kubernetes.io/enforce": "restricted",
+            "pod-security.kubernetes.io/audit": "restricted",
+            "pod-security.kubernetes.io/warn": "restricted",
             "app.kubernetes.io/managed-by": "openclaw-enterprise",
           },
           annotations: { "openclaw.dev/namespace-id": namespaceId },
@@ -73,6 +82,19 @@ test(
         { timeoutMs: 60_000 },
       );
     });
+    assert.deepEqual(await resolveKubernetesControlNamespaceIdentity(api, namespaceId), {
+      name: namespace,
+      uid,
+    });
+    // The shared CI lane deliberately creates a legacy Namespace in another test.
+    // A dedicated fixture cluster can also run the global, read-only startup preflight here.
+    if (process.env.OCC_TEST_KUBERNETES_CONFIGURATION_PREFLIGHT === "1") {
+      const compute = new KubernetesComputeDriver({
+        ...createInstallationDriverConfiguration().drivers.compute.configuration,
+        authentication,
+      });
+      await compute.preflight();
+    }
     // Use only the already-authorized fixture identity. No role, token or account
     // is created and neither the Driver nor the SDK is monkey-patched.
     const recovery = new KubernetesConfigurationDriver({ authentication }).gatewayImportRecovery;

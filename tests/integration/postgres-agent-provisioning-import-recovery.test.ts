@@ -26,7 +26,12 @@ import { importStorage } from "./postgres-agent-provisioning-import-storage.ts";
 
 // One real worker pass per call. Expedite only the queue's retry backoff; never
 // edit attempts, dispatch evidence, the staging deadline or the claim clock.
-async function admitted(t: TestContext, unsupported = false, leaseDurationMs = 30_000) {
+async function admitted(
+  t: TestContext,
+  unsupported = false,
+  leaseDurationMs = 30_000,
+  retentionSeconds = 10,
+) {
   const backend = await importStorage(t);
   const openShell = await openShellDelivery(t, true);
   const compute = createRuntimeComputeDriver(openShell);
@@ -54,8 +59,12 @@ async function admitted(t: TestContext, unsupported = false, leaseDurationMs = 3
     await fixture.state.read((s) => s.installations.getInstallation()),
   ).id;
   const deadline = required(
-    (await fixture.pool.query<{ at: Date }>("SELECT clock_timestamp()+interval '10 seconds' AS at"))
-      .rows[0],
+    (
+      await fixture.pool.query<{ at: Date }>(
+        "SELECT clock_timestamp() + $1::int * interval '1 second' AS at",
+        [retentionSeconds],
+      )
+    ).rows[0],
   ).at.toISOString();
   const preview = {
     installationId,
@@ -74,16 +83,16 @@ async function admitted(t: TestContext, unsupported = false, leaseDurationMs = 3
     archiveDigest: "a".repeat(64),
   };
   await fixture.state.transact((s) => s.provisioning.insertGatewayImportPreview(preview));
-  const start = await fixture.request("POST", `/namespaces/${ns}/agents/provision`, {
-    body: {
-      kind: "gatewayImport",
-      requestId: "req_" + randomUUID(),
-      previewId: preview.previewId,
-      inventoryDigest: preview.inventoryDigest,
-      development: true,
-      optionIds: ["omit:1"],
-    },
-  });
+  const body = {
+    kind: "gatewayImport",
+    requestId: "req_" + randomUUID(),
+    previewId: preview.previewId,
+    inventoryDigest: preview.inventoryDigest,
+    development: true,
+    optionIds: ["omit:1"],
+  };
+  const provision = `/namespaces/${ns}/agents/provision`;
+  const start = await fixture.request("POST", provision, { body });
   if (unsupported) {
     if (start.status === 202) {
       const old = fixture.readResponse(AgentProvisioningResponse, start).data.provisioning;
@@ -152,7 +161,24 @@ async function admitted(t: TestContext, unsupported = false, leaseDurationMs = 3
     assert.equal(compute.calls.length, 0);
     assert.equal((await retry()).status, 409);
   };
-  return { backend, fixture, ns, workId, job, expire, pass, retry, status, held, calls, finished };
+  return {
+    backend,
+    fixture,
+    ns,
+    workId,
+    job,
+    expire,
+    pass,
+    retry,
+    status,
+    held,
+    calls,
+    finished,
+    sourceId,
+    body,
+    url,
+    provision,
+  };
 }
 const options = { ...requiresPostgres, timeout: 60_000 };
 
@@ -372,6 +398,154 @@ test("expired import never publishes after a delayed backend reservation", optio
   assert.equal(f.calls("DELETE").length, 0);
 });
 
+// Let the original dispatch budget pass on the database clock while heartbeat
+// renewal keeps the same sender live. Return the actual successful POST reply:
+// the sender can now attest it never issued a PUT. No database evidence is edited.
+async function confirmedReservation(t: TestContext) {
+  const f = required(await admitted(t, false, 3_000, 120));
+  f.backend.faults.reserved = async () => {
+    const { rows } = await f.fixture.pool.query<{ at: string }>(
+      "SELECT lease_expires_at::text AS at FROM occ.controller_work WHERE idempotency_key=$1 AND state='claimed'",
+      [f.workId],
+    );
+    const cutoff = required(rows[0]).at;
+    await waitFor("a renewed live claim past its original send budget", async () => {
+      const renewed = await f.fixture.pool.query(
+        `SELECT 1 FROM occ.controller_work WHERE idempotency_key=$1 AND state='claimed'
+           AND clock_timestamp() >= $2::timestamptz AND lease_expires_at > clock_timestamp()`,
+        [f.workId, cutoff],
+      );
+      return renewed.rowCount === 1 || undefined;
+    });
+  };
+  const first = await f.pass();
+  assert.equal(f.calls("POST").length, 1);
+  assert.equal(f.calls("PUT").length, 0);
+  const pending = readPendingEffect(first.record.progress.pendingEffect);
+  const receipt = (pending as { reservationReceipt?: unknown }).reservationReceipt;
+  assert.equal(
+    typeof receipt,
+    "string",
+    "the live sender must persist its confirmed reservation for cleanup",
+  );
+  assert.ok(typeof receipt === "string" && /^[!-~]{1,1024}$/.test(receipt));
+  assert.equal(first.record.progress.effectReceipt, undefined, "the document was never published");
+  assert.equal(first.record.progress.importCleanupOnly, true);
+  assert.equal(await f.held(), true);
+  // Automatic claims cannot delete this reservation or start a fresh create.
+  let held = first;
+  for (let attempt = 2; attempt <= 3 && held.work?.state === "queued"; attempt++) {
+    held = await f.pass();
+    assert.deepEqual(readPendingEffect(held.record.progress.pendingEffect), pending);
+    assert.equal(held.record.progress.effectReceipt, undefined);
+  }
+  assert.equal(held.work?.state, "failed_permanent");
+  assert.equal(held.gatewayRestoreExpired, undefined, "staging expiry did not block publication");
+  assert.equal(f.calls("DELETE").length, 0);
+  assert.equal(f.calls("POST").length, 1);
+  assert.equal(f.calls("PUT").length, 0);
+  assert.equal(held.record.agentId, undefined);
+  assert.equal(held.record.configurationId, undefined);
+  await f.fixture.restartApi();
+  assert.equal(JSON.stringify(await f.status()).includes(receipt), false);
+  assert.equal((await f.retry()).status, 202);
+  return { f, receipt };
+}
+
+test(
+  "authorized retry removes only the unchanged confirmed import reservation",
+  options,
+  async (t) => {
+    const { f, receipt } = await confirmedReservation(t);
+    const map = required([...f.backend.maps.values()][0]);
+    assert.equal(map.data?.["openclaw.json"], undefined);
+    f.backend.faults.remove = async () => 503;
+    const interrupted = await f.pass();
+    assert.ok(interrupted.record.progress.unrecordedConfigurationId);
+    assert.partialDeepStrictEqual(interrupted.record.progress.pendingEffect, {
+      reservationReceipt: receipt,
+    });
+    assert.equal(await f.held(), true);
+    assert.equal(f.backend.maps.size, 1);
+    delete f.backend.faults.remove;
+    await f.pass();
+    await f.finished();
+    assert.equal(f.backend.maps.size, 0);
+    const preconditions = {
+      uid: map.metadata?.uid,
+      resourceVersion: map.metadata?.resourceVersion,
+    };
+    assert.ok(preconditions.uid && preconditions.resourceVersion);
+    assert.deepEqual(
+      f.calls("DELETE").map((r) => (r.body as { preconditions: object }).preconditions),
+      [preconditions, preconditions],
+    );
+    assert.equal(f.calls("POST").length, 1);
+    assert.equal(f.calls("PUT").length, 0);
+  },
+);
+
+test(
+  "confirmed import reservation preserves edits and replacements but settles absence",
+  options,
+  async (t) => {
+    const { f, receipt } = await confirmedReservation(t);
+    const [key, original] = required([...f.backend.maps.entries()][0]);
+    for (const change of [
+      // The same object is still empty, but an intervening edit changed its version.
+      { ...original, metadata: { ...original.metadata, resourceVersion: "71" } },
+      // The replacement carries every original owner label and operation marker.
+      { ...original, metadata: { ...original.metadata, uid: randomUUID(), resourceVersion: "72" } },
+    ]) {
+      f.backend.maps.set(key, change);
+      const held = await f.pass();
+      assert.equal(f.backend.maps.get(key), change);
+      assert.partialDeepStrictEqual(held.record.progress.pendingEffect, {
+        reservationReceipt: receipt,
+      });
+      assert.equal(held.record.progress.effectReceipt, undefined);
+      assert.equal(f.calls("DELETE").length, 0);
+      assert.equal(await f.held(), true);
+    }
+    f.backend.maps.delete(key);
+    await f.pass();
+    await f.finished();
+    assert.equal(f.calls("DELETE").length, 0);
+    assert.equal(f.calls("POST").length, 1);
+    assert.equal(f.calls("PUT").length, 0);
+  },
+);
+
+test(
+  "a lost reservation response authorizes neither deletion nor settlement on absence",
+  options,
+  async (t) => {
+    const f = required(await admitted(t));
+    f.backend.faults.reserved = async () => 503;
+    const first = await f.pass();
+    assert.equal(f.backend.maps.size, 1);
+    const original = readPendingEffect(first.record.progress.pendingEffect);
+    assert.ok(original.owner);
+    assert.equal(Object.hasOwn(original, "reservationReceipt"), false);
+    await f.expire();
+    await f.pass();
+    const exhausted = await f.pass();
+    assert.equal(exhausted.work?.state, "failed_permanent");
+    assert.equal((await f.retry()).status, 202);
+    const stillEmpty = await f.pass();
+    assert.deepEqual(stillEmpty.record.progress.pendingEffect, original);
+    assert.equal(f.backend.maps.size, 1);
+    f.backend.maps.delete(required([...f.backend.maps.keys()][0]));
+    const missing = await f.pass();
+    assert.deepEqual(missing.record.progress.pendingEffect, original);
+    assert.equal(missing.record.progress.effectReceipt, undefined);
+    assert.equal(await f.held(), true);
+    assert.equal(f.calls("DELETE").length, 0);
+    assert.equal(f.calls("POST").length, 1);
+    assert.equal(f.calls("PUT").length, 0);
+  },
+);
+
 test(
   "lost import claim cannot record a late Configuration reply or compensate it",
   options,
@@ -554,5 +728,124 @@ test(
     } finally {
       await fixture.stopWorker();
     }
+  },
+);
+
+async function retiredSourceCleanup(t: TestContext, operation: "status" | "replay") {
+  const f = required(await admitted(t));
+  // The accepted document lands but its reply is lost. Expiry and a delete outage
+  // leave a terminal job whose only permitted future operation is compensation.
+  f.backend.faults.create = async (_map, land) => {
+    land();
+    return 503;
+  };
+  await f.pass();
+  await f.expire();
+  f.backend.faults.remove = async () => 503;
+  await f.pass();
+  const terminal = await f.pass();
+  assert.equal(terminal.work?.state, "failed_permanent");
+  assert.equal(terminal.record.progress.importCleanupOnly, true);
+  assert.ok(terminal.record.progress.effectReceipt);
+  const before = await f.status();
+  assert.equal(before.workId, f.workId);
+  assert.equal(
+    before.error?.message,
+    "Configuration cleanup is incomplete. Retry this job for cleanup only.",
+  );
+  assert.ok(
+    [200, 204].includes(
+      (await f.fixture.request("DELETE", `/namespaces/${f.ns}/credential-sources/${f.sourceId}`))
+        .status,
+    ),
+  );
+  assert.equal(
+    await f.fixture.state.read((s) => s.credentialSources.findCredentialSource(f.ns, f.sourceId)),
+    undefined,
+  );
+  const writes = ["POST", "PUT", "DELETE"].map((method) => f.calls(method).length);
+  const response =
+    operation === "status"
+      ? await f.fixture.request("GET", f.url)
+      : await f.fixture.request("POST", f.provision, { body: f.body });
+  // Only the old, specific missing-Source refusal at this site is a behavioral red.
+  if (response.status === 409) {
+    assertApiError(response, 409, "RESOURCE_CONFLICT");
+    assert.equal(
+      provisioningError(response).message,
+      `Credential source ${f.sourceId}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`,
+    );
+  }
+  if (operation === "status") {
+    assert.equal(response.status, 200, "cleanup status must not require the retired Source");
+    assert.deepEqual(
+      f.fixture.readResponse(AgentProvisioningStatusResponse, response).data,
+      before,
+    );
+  } else {
+    assert.equal(response.status, 202, "exact cleanup replay must not require the retired Source");
+    assert.deepEqual(
+      f.fixture.readResponse(AgentProvisioningResponse, response).data.provisioning,
+      before,
+    );
+  }
+  const conflict = await f.fixture.request("POST", f.provision, {
+    body: { ...f.body, inventoryDigest: "e".repeat(64) },
+  });
+  assertApiError(conflict, 409, "RESOURCE_CONFLICT");
+  assert.equal(
+    provisioningError(conflict).message,
+    "The Agent provisioning request ID has a different plan.",
+  );
+  // An authenticated account with no Namespace grant cannot recover the initiator's handle.
+  const credentials = {
+    email: `cleanup-${randomUUID()}@example.test`,
+    password: randomUUID() + randomUUID(),
+  };
+  assert.equal(
+    (await f.fixture.request("POST", "/api/auth/accounts", { body: credentials })).status,
+    201,
+  );
+  const { signInToControllerApp } = await import("../helpers/auth-session.ts");
+  const session = await signInToControllerApp(f.fixture.app, credentials);
+  assertApiError(await f.fixture.request("GET", f.url, { session }), 403, "FORBIDDEN");
+  assertApiError(
+    await f.fixture.request("POST", f.provision, { body: f.body, session }),
+    403,
+    "FORBIDDEN",
+  );
+  assert.deepEqual(await f.job(), terminal);
+  assert.deepEqual(
+    ["POST", "PUT", "DELETE"].map((method) => f.calls(method).length),
+    writes,
+  );
+  assert.deepEqual(await storedProvisioningCounts(f.fixture.pool, f.ns), { jobs: 1, agents: 0 });
+  delete f.backend.faults.remove;
+  assert.equal((await f.retry()).status, 202);
+  await f.pass();
+  assert.equal(await f.held(), false);
+  assert.equal(f.backend.maps.size, 0);
+  assert.equal(f.calls("PUT").length, writes[1]);
+  const final = await f.status();
+  assert.equal(final.workId, f.workId);
+  assert.equal(final.status, "failed");
+  const replay = await f.fixture.request("POST", f.provision, { body: f.body });
+  assert.equal(replay.status, 202);
+  assert.deepEqual(
+    f.fixture.readResponse(AgentProvisioningResponse, replay).data.provisioning,
+    final,
+  );
+  assert.equal((await f.retry()).status, 409);
+}
+
+test("initiator reads cleanup-only import status after Source retirement", options, async (t) => {
+  await retiredSourceCleanup(t, "status");
+});
+
+test(
+  "initiator recovers the exact cleanup-only import handle after Source retirement",
+  options,
+  async (t) => {
+    await retiredSourceCleanup(t, "replay");
   },
 );

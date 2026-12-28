@@ -190,14 +190,26 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     requestFingerprint: string,
     auditEvent?: ProvisionAudit,
   ) {
-    await authorizeProvisioningRecord(state, principalId, replay, { replayOnly: true });
+    // A committed import can owe only cleanup. Read its job, queue and DB-clock
+    // expiry together, under the same initiator checks as the original status URL.
+    const found = replay.plan.gatewayRestore
+      ? await exactProvisioningWork(state, principalId, replay.namespaceId, replay.workId, "replay")
+      : undefined;
+    if (!found) {
+      await authorizeProvisioningRecord(state, principalId, replay, { replayOnly: true });
+    }
     if (replay.requestFingerprint !== requestFingerprint) {
       throw new ResourceStateConflictError(
         "The Agent provisioning request ID has a different plan.",
       );
     }
-    const work = await state.operations.findWork(replay.workId);
-    const result = await provisioningResultForWork(state, principalId, replay, work);
+    const work = found ? found.work : await state.operations.findWork(replay.workId);
+    const result = await provisioningResultForWork(
+      state,
+      principalId,
+      found?.record ?? replay,
+      work,
+    );
     if (auditEvent) {
       await state.audit.append(auditEvent(result));
     }
@@ -1011,10 +1023,23 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       );
     }
     const acceptedDrivers = asRecord(record.plan.drivers);
-    if (cleanupOnly) {
+    // A cleaned import keeps a terminal no-forward marker after the Driver receipt
+    // is consumed. Reading that result must not require a retired Source either.
+    const settledCleanupRead =
+      (statusRead !== undefined || replayOnly) &&
+      record.plan.gatewayRestore !== undefined &&
+      record.progress.importCleanupOnly === true &&
+      record.completedPhase === "admitted" &&
+      record.progress.pendingEffect === undefined &&
+      record.progress.effectReceipt === undefined &&
+      record.progress.unrecordedConfigurationId === undefined &&
+      record.agentId === undefined &&
+      record.configurationId === undefined &&
+      record.revisionId === undefined;
+    if (cleanupOnly || settledCleanupRead) {
       const selected = settings.selectedDriver();
       if (
-        !importConfigurationEffect(record) ||
+        (!settledCleanupRead && !importConfigurationEffect(record)) ||
         acceptedDrivers?.iam !== dependencies.selectedIAM().id ||
         acceptedDrivers.configuration !== selected.id ||
         acceptedDrivers.configurationImplementation !== selected.implementation ||
@@ -1218,7 +1243,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     principalId: string,
     namespaceId: string,
     workId: string,
-    operation: "status" | "retry" = "status",
+    operation: "status" | "retry" | "replay" = "status",
   ) {
     if (!isNonEmptyString(workId)) {
       throw new ScopeViolationError("The exact provisioning work identity is missing.");
@@ -1241,9 +1266,8 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     // Retry repeats the full check, native support, plugin policy, the Compute plan and Harness
     // authentication checks included, after its lifecycle checks.
     await authorizeProvisioningRecord(state, principalId, found.record, {
-      statusRead: operation,
+      ...(operation === "replay" ? { replayOnly: true } : { statusRead: operation }),
       cleanupOnly: Boolean(
-        operation === "retry" &&
         (found.gatewayRestoreExpired || found.record.progress.importCleanupOnly === true) &&
         importConfigurationEffect(found.record),
       ),

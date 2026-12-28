@@ -1158,8 +1158,11 @@ export function postgresProvisioning(
         // in the same transaction, before the requeued work can be claimed.
         const [pinned] = decodeQueryRows(
           await client.query(
-            `UPDATE occ.agent_provisioning_work SET progress=progress || '{"importCleanupOnly":true}'::jsonb
-           WHERE work_id=$1 AND status='queued' RETURNING *`,
+            `UPDATE occ.agent_provisioning_work
+             SET progress = (CASE WHEN (progress->'pendingEffect') ? 'reservationReceipt'
+                               THEN jsonb_set(progress, '{pendingEffect,cleanupRequested}', 'true'::jsonb)
+                               ELSE progress END) || '{"importCleanupOnly":true}'::jsonb
+             WHERE work_id=$1 AND status='queued' RETURNING *`,
             [workId],
           ),
         );

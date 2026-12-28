@@ -40,6 +40,12 @@ interface StoredConfiguration {
   readonly receipt: string;
 }
 
+interface ReservedConfiguration {
+  readonly outcome: "reserved";
+  /** Cleanup only. The original reservation succeeded and no document write was issued. */
+  readonly receipt: string;
+}
+
 interface UnknownConfiguration {
   readonly outcome: "unknown";
 }
@@ -52,11 +58,13 @@ interface UnsentConfiguration {
   readonly outcome: "not-sent";
 }
 
-type ConfigurationCreateOutcome = StoredConfiguration | UnsentConfiguration | UnknownConfiguration;
+type ConfigurationCreateOutcome =
+  StoredConfiguration | ReservedConfiguration | UnsentConfiguration | UnknownConfiguration;
 type ConfigurationInspection = StoredConfiguration | UnknownConfiguration | ChangedConfiguration;
 
 export interface GatewayConfigurationRecovery {
-  /** First send only. Once a mutation can have reached storage, failure is unknown, not unsent. */
+  /** First sender only. Report a confirmed reservation only when no document write was sent.
+   * Once a mutation might have landed without confirmation, its outcome is unknown. */
   create(
     operation: GatewayConfigurationOperation,
     dispatch: {
@@ -68,7 +76,7 @@ export interface GatewayConfigurationRecovery {
   ): Promise<ConfigurationCreateOutcome>;
   /** Inspect only. A missing object cannot exclude a late create. */
   inspect(operation: GatewayConfigurationOperation): Promise<ConfigurationInspection>;
-  /** Verify the receipt and document; delete only with an atomic identity and version check. */
+  /** Verify the receipted document or empty reservation; delete only its unchanged identity and version. */
   compensate(
     operation: GatewayConfigurationOperation,
     receipt: string,

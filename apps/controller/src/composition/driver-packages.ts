@@ -1,4 +1,3 @@
-import { isGatewayConfigurationRecovery } from "@openclaw-enterprise/contracts";
 import { InstalledDriver } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -441,13 +440,6 @@ function validateExternalDriver<Capability extends ExternalDriverCapability | "s
           : ["cleanup"];
   if (methods.some((method) => typeof created[method] !== "function")) {
     throw new Error(`drivers.${capability} factory returned an invalid Driver contract.`);
-  }
-  if (
-    capability === "configuration" &&
-    created.gatewayImportRecovery !== undefined &&
-    !isGatewayConfigurationRecovery(created.gatewayImportRecovery)
-  ) {
-    throw new Error("drivers.configuration factory returned incomplete Gateway import recovery.");
   }
   if (
     capability === "sandbox" &&

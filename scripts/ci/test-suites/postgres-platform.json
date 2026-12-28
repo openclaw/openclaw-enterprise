@@ -683,8 +683,13 @@
         "expired import preserves a replacement and its original cleanup receipt",
         "expired import status explains recovery before any external write",
         "expired import never publishes after a delayed backend reservation",
+        "authorized retry removes only the unchanged confirmed import reservation",
+        "confirmed import reservation preserves edits and replacements but settles absence",
+        "a lost reservation response authorizes neither deletion nor settlement on absence",
         "lost import claim cannot record a late Configuration reply or compensate it",
-        "ordinary provisioning with import recovery still writes its Configuration once"
+        "ordinary provisioning with import recovery still writes its Configuration once",
+        "initiator reads cleanup-only import status after Source retirement",
+        "initiator recovers the exact cleanup-only import handle after Source retirement"
       ],
       "ownership": {
         "scenario": "agent/first-start"

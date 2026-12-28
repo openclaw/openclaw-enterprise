@@ -74,18 +74,60 @@ const IMPORT_OPERATION = "openclaw.dev/configuration-import-operation";
 const IMPORT_UID = "openclaw.dev/configuration-import-uid";
 const MAX_CONFIGMAP_BYTES = 1_048_576;
 
-function importReceipt(mark: string, versionDigest: string): string {
+type ReceiptKind = "reserved" | "stored";
+
+function importReceipt(kind: ReceiptKind, mark: string, versionDigest: string): string {
+  if (kind === "reserved") {
+    return `r1.${versionDigest}.${sha256Hex(JSON.stringify([kind, mark, versionDigest]))}`;
+  }
   return `g1.${versionDigest}.${sha256Hex(JSON.stringify([mark, versionDigest]))}`;
 }
 
-function matchesImportReceipt(receipt: string, mark: string): boolean {
-  // Check the whole receipt even when the object no longer exists. A damaged
-  // version digest, or the receipt for another operation, cannot prove absence.
-  const digest =
+function importReceiptKind(receipt: string, mark: string): ReceiptKind | undefined {
+  // Validate the whole receipt, including its purpose, even for confirmed absence.
+  const parts =
     typeof receipt === "string" && receipt.length === 132
-      ? /^g1\.([a-f0-9]{64})\.[a-f0-9]{64}$/.exec(receipt)?.[1]
+      ? /^(g1|r1)\.([a-f0-9]{64})\.[a-f0-9]{64}$/.exec(receipt)
       : undefined;
-  return digest !== undefined && receipt === importReceipt(mark, digest);
+  if (!parts?.[2]) {
+    return undefined;
+  }
+  const kind = parts[1] === "r1" ? "reserved" : "stored";
+  return receipt === importReceipt(kind, mark, parts[2]) ? kind : undefined;
+}
+
+function exactReservation(
+  observed: V1ConfigMap,
+  expected: NonNullable<V1ConfigMap["metadata"]>,
+  mark: string,
+) {
+  const metadata = observed.metadata;
+  if (
+    !metadata ||
+    !isNonEmptyString(metadata.uid) ||
+    !isNonEmptyString(metadata.resourceVersion) ||
+    metadata.name !== expected.name ||
+    metadata.namespace !== expected.namespace ||
+    metadata.deletionTimestamp !== undefined ||
+    !Object.entries(expected.labels ?? {}).every(
+      ([key, value]) => metadata.labels?.[key] === value,
+    ) ||
+    !Object.entries(expected.annotations ?? {}).every(
+      ([key, value]) => metadata.annotations?.[key] === value,
+    ) ||
+    metadata.annotations?.[IMPORT_OPERATION] !== mark ||
+    metadata.annotations[IMPORT_UID] !== undefined ||
+    Object.keys(observed.data ?? {}).length !== 0 ||
+    Object.keys(observed.binaryData ?? {}).length !== 0
+  ) {
+    return undefined;
+  }
+  const { uid, resourceVersion } = metadata;
+  return {
+    uid,
+    resourceVersion,
+    receipt: importReceipt("reserved", mark, sha256Hex(JSON.stringify([uid, resourceVersion]))),
+  };
 }
 
 function requiredString(value: unknown, description: string): string {
@@ -397,6 +439,7 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
         }
       };
       let sent = false;
+      let confirmedReservation: string | undefined;
       try {
         const target = await this.importTarget(operation);
         const { client, namespace, name, mark } = target;
@@ -420,28 +463,17 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
           "reserve import",
           { mutating: true },
         );
-        const { uid, resourceVersion } = reserved.metadata ?? {};
-        if (
-          !isNonEmptyString(uid) ||
-          !isNonEmptyString(resourceVersion) ||
-          reserved.metadata?.name !== name ||
-          reserved.metadata.namespace !== namespace ||
-          reserved.metadata.deletionTimestamp !== undefined ||
-          !Object.entries(metadata.labels ?? {}).every(
-            ([key, value]) => reserved.metadata?.labels?.[key] === value,
-          ) ||
-          !Object.entries(metadata.annotations).every(
-            ([key, value]) => reserved.metadata?.annotations?.[key] === value,
-          ) ||
-          reserved.metadata.annotations?.[IMPORT_UID] !== undefined ||
-          Object.keys(reserved.data ?? {}).length !== 0 ||
-          Object.keys(reserved.binaryData ?? {}).length !== 0
-        ) {
+        const reservation = exactReservation(reserved, metadata, mark);
+        if (!reservation) {
           return { outcome: "unknown" };
         }
+        const { uid, resourceVersion } = reservation;
+        confirmedReservation = reservation.receipt;
         const stored = await this.request(
           () => {
             permit();
+            // From this point on a lost response cannot exclude a late publication.
+            confirmedReservation = undefined;
             return client.replaceNamespacedConfigMap({
               name,
               namespace,
@@ -466,6 +498,9 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
         const result = await this.importEvidence(stored, operation, target);
         return result.outcome === "stored" ? result : { outcome: "unknown" };
       } catch {
+        if (confirmedReservation && !dispatch.signal.aborted) {
+          return { outcome: "reserved", receipt: confirmedReservation };
+        }
         return { outcome: sent ? "unknown" : "not-sent" };
       }
     },
@@ -483,7 +518,8 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
       try {
         signal.throwIfAborted();
         const target = await this.importTarget(operation);
-        if (!matchesImportReceipt(receipt, target.mark)) {
+        const kind = importReceiptKind(receipt, target.mark);
+        if (!kind) {
           return { outcome: "changed" };
         }
         let current: V1ConfigMap;
@@ -492,12 +528,19 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
         } catch (error) {
           return { outcome: numericErrorStatus(error) === 404 ? "absent" : "unknown" };
         }
-        const evidence = await this.importEvidence(current, operation, target);
-        if (evidence.outcome !== "stored") {
-          return evidence;
-        }
-        if (receipt !== evidence.receipt) {
-          return { outcome: "changed" };
+        if (kind === "reserved") {
+          const expected = this.manifest(operation.configuration, target.namespace).metadata!;
+          if (exactReservation(current, expected, target.mark)?.receipt !== receipt) {
+            return { outcome: "changed" };
+          }
+        } else {
+          const evidence = await this.importEvidence(current, operation, target);
+          if (evidence.outcome !== "stored") {
+            return evidence;
+          }
+          if (receipt !== evidence.receipt) {
+            return { outcome: "changed" };
+          }
         }
         const { uid, resourceVersion } = current.metadata!;
         try {
@@ -602,7 +645,11 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
     }
     return {
       outcome: "stored",
-      receipt: importReceipt(target.mark, sha256Hex(JSON.stringify([uid, resourceVersion]))),
+      receipt: importReceipt(
+        "stored",
+        target.mark,
+        sha256Hex(JSON.stringify([uid, resourceVersion])),
+      ),
     };
   }
 

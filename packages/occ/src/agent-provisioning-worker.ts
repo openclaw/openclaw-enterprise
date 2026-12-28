@@ -447,13 +447,20 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     if (expired && observed?.plan.gatewayRestore) {
       message = gatewayImportExpiryGuidance(observed.agentId);
     }
+    const importEffect = observed?.plan.gatewayRestore
+      ? importConfigurationEffect(observed)
+      : undefined;
     if (
-      observed?.plan.gatewayRestore &&
-      importConfigurationEffect(observed) &&
+      observed &&
+      importEffect &&
       (expired || observed.progress.importCleanupOnly || disposition === "permanent")
     ) {
       const result = await compensateImport(claim, observed, runEffect);
       if (result === "cleaned") {
+        if (!expired && importEffect.reservationReceipt) {
+          message =
+            "The Configuration reservation was cleaned up. Obtain a new preview and submit it with a new request ID.";
+        }
         disposition = "permanent";
         code = "PROVISIONING_REJECTED";
       } else {
@@ -591,7 +598,11 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         ) {
           return "pending";
         }
-        let receipt = importConfigurationEffect(current)?.receipt;
+        const pinned = importConfigurationEffect(current);
+        if (!pinned || (pinned.reservationReceipt && !pinned.cleanupRequested)) {
+          return "pending";
+        }
+        let receipt = pinned.receipt ?? pinned.reservationReceipt;
         if (!receipt) {
           signal.throwIfAborted();
           const inspected = await recovery.inspect(operation);
@@ -1388,6 +1399,17 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
             );
             await transactions.transact((state) => state.provisioning.requireLiveGatewayJob(claim));
             throw new DependencyUnavailableError("The import Configuration create was not sent.");
+          }
+          if (first && result.outcome === "reserved" && validImportReceipt(result.receipt)) {
+            await transactions.transact((state) =>
+              state.provisioning.importConfigurationEffect(claim, pin, {
+                kind: "reserved",
+                receipt: result.receipt,
+              }),
+            );
+            throw new DependencyUnavailableError(
+              "The import Configuration reservation needs cleanup.",
+            );
           }
           if (result.outcome !== "stored" || !validImportReceipt(result.receipt)) {
             throw new DependencyUnavailableError("The import Configuration create is unresolved.");

@@ -58,7 +58,7 @@ which a Preset save runs too. The Driver owns storage identity. The [bundled Kub
 
 Each published ConfigMap has a deterministic name, ownership labels, kind, generation, creation time and one data entry, `openclaw.json`, with the native document and unresolved SecretRefs. Reads reject malformed objects, extra entries and oversized documents. Ordinary create, get, replace and delete use namespaced ConfigMap calls. Replace checks the observed resource version; delete checks object identity when available. Creation starts at generation 1; PATCH replaces the document and increments generation. A document ahead of OCC metadata after rollback makes GET and fresh deployment return `503 DEPENDENCY_UNAVAILABLE`. See [PATCH recovery](../../reference/drivers/configuration.md#troubleshooting).
 
-Gateway import has a separate [operation receipt and conditional cleanup](../../reference/drivers/configuration.md#gateway-import-recovery).
+For stored documents and empty reservations, see [import cleanup](../../reference/drivers/configuration.md#gateway-import-recovery).
 
 OCC registers compensation before ordinary Driver writes, skipping it on unknown PostgreSQL
 commit outcome. After a lost reply, `inspectExact` permits undoing a

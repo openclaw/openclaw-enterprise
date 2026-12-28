@@ -84,14 +84,18 @@ OCC stores the receipt unchanged. Only the selected Driver interprets it.
 - `create(operation, dispatch)` is the first send. Check `dispatch.signal` and
   its local monotonic deadline (`dispatch.until`, in `performance.now()`
   milliseconds) immediately before each mutation. Return `stored` with a receipt only for
-  confirmed storage. Return `not-sent` only if no mutating request was issued.
-  If a write might have reached storage, return `unknown`.
+  confirmed storage. If the original sender confirms an empty reservation and knows
+  it did not send the document, return `reserved` with a cleanup-only receipt.
+  Return `not-sent` only if no mutation was issued. Return `unknown` if the
+  reservation reply was lost or an unconfirmed document write might still land.
 - `inspect(operation)` makes no changes. Return `stored` with the receipt for
   the matching object, `changed` for a different document or owner, or
   `unknown` without proof. A missing document cannot exclude a late write.
-  Do not resend an uncertain import create.
-- `compensate(operation, receipt, signal)` honors live-claim cancellation and verifies the receipt and exact document.
-  Delete only with an atomic check of the backend identity and version.
+  Inspection cannot prove that an empty reservation will stay empty. Do not
+  issue a reservation receipt on inspection or resend an uncertain create.
+- `compensate(operation, receipt, signal)` honors live-claim cancellation.
+  Match the receipt to the original document or empty reservation. Delete only
+  with an atomic check of that object's identity and version.
   Report `deleted` or `absent` only when cleanup is confirmed. Return
   `changed` for a mismatch or `unknown` for an unresolved result.
 

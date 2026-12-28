@@ -22,7 +22,7 @@ export async function importStorage(t: TestContext) {
   const maps = new Map<string, V1ConfigMap>();
   const faults: {
     refuseLookup?: boolean;
-    reserved?: () => Promise<void>;
+    reserved?: () => Promise<void | number>;
     create?: (value: V1ConfigMap, land: () => void) => Promise<number>;
     remove?: (value: V1ConfigMap) => Promise<number>;
   } = {};
@@ -107,7 +107,11 @@ export async function importStorage(t: TestContext) {
         } else {
           land();
           if (post && !v.data && faults.reserved) {
-            await faults.reserved();
+            const reply = await faults.reserved();
+            if (typeof reply === "number") {
+              // The POST landed. The caller never receives the successful object response.
+              return status(reply);
+            }
           }
         }
         return { status: post ? 201 : 200, body: stored };
