@@ -2739,10 +2739,19 @@ async function loadPage({
   // watching after that transfer, before any asynchronous admission check.
   const listScroll = trackListReturn
     ? {
-        y: window.scrollY,
+        y: restoreHistory && initialEntry?.view === null ? null : window.scrollY,
         ...watchForReaderMovement(["touchstart", "visibilitychange"], () => expectedHeading),
       }
     : null;
+  if (listScroll && listScroll.y === null) {
+    // An interrupted visit can inherit the held detail's native scroll
+    // offset after popstate. Watch input immediately, but measure after it.
+    requestAnimationFrame(() => {
+      if (!listScroll.signal.aborted) {
+        listScroll.y = window.scrollY;
+      }
+    });
+  }
   let restoreListScroll = false;
   const mayReturnFocus = () =>
     !trackReturnFocus ||
@@ -3262,7 +3271,9 @@ async function loadPage({
     if (listScroll) {
       restoreListScroll =
         !listScroll.signal.aborted &&
-        (window.scrollY === listScroll.y || (retained !== null && atListScroll(retained.scrollY)));
+        (listScroll.y === null ||
+          window.scrollY === listScroll.y ||
+          (retained !== null && atListScroll(retained.scrollY)));
     }
     if (unchanged && retained && retainedView?.state) {
       const retainedState = retainedView.state;
