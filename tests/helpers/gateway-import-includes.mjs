@@ -221,29 +221,28 @@ async function stockIncludeManifest({ stock, primary, file, home, owner }) {
 
 // A baseline Agent directory can already contain SQLite state. Never remove it:
 // only the private subdirectory returned by mkdtemp belongs to this probe.
-export async function verifyAgentCoveredIncludes({
-  root,
-  home,
-  marker,
-  sourceConfig,
-  stock,
-  observe,
-}) {
+export function verifyAgentCoveredIncludes(options) {
+  return verifyAgentLayouts(options, ["state-agent", "agent"]);
+}
+
+async function verifyAgentLayouts({ root, home, marker, sourceConfig, stock, observe }, layouts) {
   const state = dirname(sourceConfig);
   assert.ok(state.startsWith(home + "/"), "expected fixture-owned state");
   const scratch = await mkdtemp(join(root, "agent-cover-archives-"));
   try {
-    for (const layout of ["state-agent", "agent"]) {
-      const external = layout === "agent";
-      const directory = external
-        ? await mkdtemp(join(home, "external-main-"))
+    for (const layout of layouts) {
+      const shared = layout === "shared" || layout === "state-shared";
+      const external = layout === "agent" || layout === "shared";
+      const ownDirectory = external || shared;
+      const directory = ownDirectory
+        ? await mkdtemp(join(external ? home : state, "covered-main-"))
         : join(state, "agents", "main", "agent");
       let fragmentRoot;
       let ownedPrimary = false;
       const primary = join(home, "agent-cover-" + randomUUID() + ".json");
       const file = join(scratch, layout + ".tar.gz");
       try {
-        if (!external) {
+        if (!ownDirectory) {
           await mkdir(directory, { recursive: true, mode: 0o700 });
         }
         fragmentRoot = await mkdtemp(join(directory, "config-fragment-"));
@@ -262,7 +261,10 @@ export async function verifyAgentCoveredIncludes({
           await handle.writeFile(
             JSON.stringify({
               $include: relative(home, fragment),
-              agents: { entries: { main: external ? { agentDir: directory } : {} } },
+              agents: {
+                ...(shared && { defaults: { workspace: directory } }),
+                entries: { main: ownDirectory ? { agentDir: directory } : {} },
+              },
               gateway: { mode: "local" },
             }),
           );
@@ -296,7 +298,23 @@ export async function verifyAgentCoveredIncludes({
             covered("config", fragment),
           "expected declared main Agent and covered config",
         );
-        if (external) {
+        if (shared) {
+          const roles = (rows) =>
+            rows.filter((row) => row.sourcePath === directory).map((row) => row.kind);
+          assert.ok(
+            manifest.options.includeWorkspace === true &&
+              manifest.paths.workspaceDirs.filter((dir) => dir === directory).length === 1 &&
+              isDeepStrictEqual(roles(manifest.assets), external ? ["workspace"] : []) &&
+              isDeepStrictEqual(roles(manifest.skipped), external ? [] : ["workspace"]),
+            "expected the workspace to win the shared main directory tie",
+          );
+          assert.ok(
+            external
+              ? hasAsset("workspace", directory)
+              : hasAsset("state", state) && covered("workspace", directory),
+            "expected one shared config owner",
+          );
+        } else if (external) {
           assert.ok(hasAsset("agent", directory), "expected included Agent asset");
         } else {
           assert.ok(
@@ -317,11 +335,64 @@ export async function verifyAgentCoveredIncludes({
         if (fragmentRoot) {
           await rm(fragmentRoot, { recursive: true, force: true });
         }
-        if (external) {
+        if (ownDirectory) {
           await rm(directory, { recursive: true, force: true });
         }
       }
     }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+// Backup discovery may repair the roster in memory. The captured authored file
+// remains legacy JSON; verify those exact bytes before asking OCC to preview it.
+export async function verifySharedAndLegacyIncludes({
+  root,
+  home,
+  marker,
+  sourceConfig,
+  stock,
+  observe,
+  refuseLegacy,
+}) {
+  await verifyAgentLayouts({ root, home, marker, sourceConfig, stock, observe }, [
+    "shared",
+    "state-shared",
+  ]);
+  const scratch = await mkdtemp(join(root, "legacy-backup-"));
+  try {
+    const primary = join(scratch, "openclaw.json");
+    const file = join(scratch, "legacy.tar.gz");
+    const original =
+      JSON.stringify({
+        agents: {
+          list: [{ id: "main" }],
+          defaults: { verboseDefault: "full", thinkingDefault: "high" },
+        },
+        gateway: { mode: "local" },
+        env: { vars: { IMPORT_MARKER: marker } },
+      }) + "\n";
+    await writeFile(primary, original, { flag: "wx", mode: 0o600 });
+    const { manifest, hasAsset } = await stockIncludeManifest({ stock, primary, file, home });
+    assert.ok(
+      manifest.options.onlyConfig === false &&
+        manifest.paths.configPath === primary &&
+        manifest.paths.agentRoots?.length === 1 &&
+        manifest.paths.agentRoots[0].agentId === "main" &&
+        hasAsset("config", primary),
+      "expected full stock backup with one main Agent",
+    );
+    const archived = await promisify(execFile)(
+      "tar",
+      ["-xzOf", file, "--", manifest.archiveRoot + "/payload/posix" + primary],
+      { env: { PATH: process.env.PATH }, maxBuffer: 1024 * 1024, timeout: 30000 },
+    ).catch(() => {
+      throw new Error("cannot read archived fixture config");
+    });
+    assert.ok(archived.stdout === original, "stock must retain the authored legacy bytes");
+    await rm(primary);
+    await refuseLegacy(file);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

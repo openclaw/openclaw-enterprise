@@ -62,7 +62,8 @@ Use a protected local temporary directory with space for a private copy and
 uncompressed database snapshots. Check it after an interruption.
 
 Preview needs Namespace read and Agent create access, not Installation read.
-It accepts a single native Agent ID that normalizes to `main`, such as `Main`.
+Use an implicit main or one native `agents.entries` key normalized to `main`.
+For legacy `agents.list`, normalize a copy, then create a new full verified backup.
 For an `unresolved` model, check the original alias or profile on the source.
 Preview uses your selected model. It cannot confirm that the two match.
 A kept model ID does not preserve its Harness. The draft replaces source

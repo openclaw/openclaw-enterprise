@@ -98,7 +98,7 @@ var gatewayIDSeparators = regexp.MustCompile(`[^a-z0-9_-]+`)
 
 func gatewayMainEntry(agents map[string]any) (map[string]any, bool) {
 	entries, ok := agents["entries"].(map[string]any)
-	if agents["list"] != nil || (agents["entries"] != nil && !ok) || len(entries) > 1 {
+	if (agents["entries"] != nil && !ok) || len(entries) > 1 {
 		return nil, false
 	}
 	for key, value := range entries {
@@ -151,6 +151,9 @@ func hasGatewayRuntimePolicy(scope map[string]any) bool {
 // themselves contain private data, so never interpolate them into diagnostics.
 func projectGatewaySettings(config map[string]any, model string) (map[string]any, []any, error) {
 	agents, _ := config["agents"].(map[string]any)
+	if _, legacy := agents["list"]; legacy {
+		return nil, nil, errors.New("settings preview requires agents.entries instead of legacy agents.list; normalize a copy of the source configuration, then create a new full verified backup")
+	}
 	defaults, _ := agents["defaults"].(map[string]any)
 	main, ok := gatewayMainEntry(agents)
 	if !ok {

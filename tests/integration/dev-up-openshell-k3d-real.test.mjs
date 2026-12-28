@@ -37,6 +37,7 @@ import { firstAgentComposeImages } from "../helpers/local-first-agent-stack.mjs"
 import { localOpenShellGatewayOptions } from "../helpers/local-openshell-gateway.mjs";
 import {
   verifyAgentCoveredIncludes,
+  verifySharedAndLegacyIncludes,
   verifyArchivedIncludes,
   verifyWorkspaceCoveredIncludes,
 } from "../helpers/gateway-import-includes.mjs";
@@ -142,7 +143,15 @@ async function waitForNamespaceReady(environment, apiPort, keyPath, namespaceId)
 
 // Forward only the CLI's three calls to this test's real OCC. The report alone
 // cannot prove which optional values were in the draft that OCC accepted.
-async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run, thinking) {
+async function observeGatewayDraft(
+  apiPort,
+  namespaceId,
+  marker,
+  verbosity,
+  run,
+  thinking,
+  expectLocalRefusal = false,
+) {
   const namespace = "/namespaces/" + namespaceId;
   const allowed = new Set([
     "GET " + namespace,
@@ -153,11 +162,11 @@ async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run,
   const observations = [];
   const server = createServer((req, res) => {
     const operation = req.method + " " + req.url;
-    if (!allowed.has(operation)) {
+    requests.push(operation);
+    if (!allowed.has(operation) || (expectLocalRefusal && req.method !== "GET")) {
       res.destroy();
       return;
     }
-    requests.push(operation);
     const target = httpRequest(
       {
         hostname: "127.0.0.1",
@@ -200,6 +209,11 @@ async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run,
   try {
     const result = await run("http://127.0.0.1:" + server.address().port);
     // An Installation read would reject ordinary Namespace creators before validation.
+    if (expectLocalRefusal) {
+      assert.deepEqual(requests, ["GET " + namespace, "GET " + namespace + "/agent-capabilities"]);
+      assert.deepEqual(observations, []);
+      return result;
+    }
     assert.deepEqual(requests, [...allowed]);
     assert.deepEqual(
       observations,
@@ -749,6 +763,32 @@ test(
     await verifyArchivedIncludes(includeOptions);
     await verifyWorkspaceCoveredIncludes(includeOptions);
     await verifyAgentCoveredIncludes(includeOptions);
+    await verifySharedAndLegacyIncludes({
+      ...includeOptions,
+      refuseLegacy: (file) =>
+        observeGatewayDraft(
+          apiPort,
+          namespaceId,
+          privateMarker,
+          undefined,
+          (url) =>
+            assert.rejects(preview(url, file), (err) => {
+              assert.ok(
+                err.code === 1 &&
+                  err.stdout === "" &&
+                  err.stderr.includes("agents.entries instead of legacy agents.list") &&
+                  err.stderr.includes("normalize a copy") &&
+                  err.stderr.includes("new full verified backup") &&
+                  !err.stderr.includes(file) &&
+                  !err.stderr.includes(privateMarker),
+                "expected bounded legacy-roster remedy",
+              );
+              return true;
+            }),
+          undefined,
+          true,
+        ),
+    });
     assert.deepEqual(await readdir(scratch), []);
     // A well-formed but absent Source must reach OCC. A local-only projection
     // cannot establish the caller's right to use it in this Namespace.

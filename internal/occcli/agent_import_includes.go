@@ -96,8 +96,11 @@ func (m importManifest) configDirectory(kind, source string) bool {
 	}
 	switch kind {
 	case "workspace":
+		// Stock sorts workspace before agent, then deduplicates canonical paths.
+		// Accept that winning role only for the exact sole main root. An agent
+		// asset cannot win the reverse tie (checked below).
 		for _, a := range m.Paths.Agents {
-			if same(a.Source) {
+			if same(a.Source) && (len(m.Paths.Agents) != 1 || a.ID != "main" || a.Source != source) {
 				return false
 			}
 		}

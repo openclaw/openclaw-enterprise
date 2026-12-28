@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/d0573e4b-81fc-4d2c-acb1-9a8f68e01994
+last_updated_session: authoring-run/0003fcf0-c77b-4efd-aab8-210fbf9a564f
 ---
 
 # Gateway backup check flow
@@ -89,7 +89,8 @@ For `$include`, `internal/occcli/agent_import_includes.go:readArchivedIncludes`
 scans the same copy once more. It selects explicit configuration assets and
 config files explicitly declared under state, workspace or the sole main Agent
 payload. An enclosing covered Agent or workspace directory must match its
-manifest scope and the file's owner; it never makes another file eligible.
+manifest scope and the file's owner. If workspace and the sole main Agent
+share a canonical directory, stock records only the workspace role.
 Overlapping asset roots, conflicting skipped declarations and tar members
 that alias a selected file are refused. Other payload files are not configuration. Resolution uses archived POSIX names
 only. Missing, ambiguous, cyclic, non-JSON or unsupported references stop
@@ -101,7 +102,8 @@ repeat visits, and the final encoded object each have a 4 MiB limit.
 
 `internal/occcli/agent_import_settings.go:projectGatewaySettings` copies
 the effective verbosity and thinking preferences into a new document. It accepts
-one entry that normalizes to `main`, including `Main`. Each setting overrides only its own default. A fallback list alone does not replace the default primary. The draft uses the operator's model and
+a native `agents.entries` roster with one key normalized to `main`, or an implicit main.
+Legacy `agents.list` stops before draft validation: normalize a copy and recapture. Each setting overrides only its own default. A fallback list alone does not replace the default primary. The draft uses the operator's model and
 the native OpenClaw Harness. No archived endpoint or credential is a draft input.
 Preview refuses an ACP main Agent before it sends a native draft. It compares
 literal OpenAI model IDs. It marks aliases and other indirect model references
@@ -140,6 +142,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 04:42: Match shared workspace ownership and explain legacy roster refusal (authoring-run/0003fcf0-c77b-4efd-aab8-210fbf9a564f - 4aa2ad464a8b7bb19fc021586803b7d4bfd0e21e)
 
 - 2026-12-28 03:50: Verify main Agent covers for explicit config fragments (authoring-run/d0573e4b-81fc-4d2c-acb1-9a8f68e01994 - 541a928cb37be8a8f50c93282f7f47f553eb5fff)
 

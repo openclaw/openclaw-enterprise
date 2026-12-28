@@ -194,3 +194,11 @@ func TestGatewaySettingsMainIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestGatewaySettingsRefusesLegacyRoster(t *testing.T) {
+	config := map[string]any{"agents": map[string]any{"list": []any{map[string]any{"id": "main"}}}}
+	values, decisions, err := projectGatewaySettings(config, "openai/gpt-5.1")
+	if err == nil || values != nil || decisions != nil || err.Error() != "settings preview requires agents.entries instead of legacy agents.list; normalize a copy of the source configuration, then create a new full verified backup" {
+		t.Fatal("legacy roster must stop projection with the supported format and recapture remedy")
+	}
+}
