@@ -83,13 +83,25 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"Apply both limits: 0<x && y>10.",
 		"Outside the window: now<start||now>end.",
 		"Warn when depth<minimum\n|| height>maximum.",
+		"Apply both limits: 0<x && y>=10.",
+		"Outside the window: now<start || now>=end.",
+		"Check bounds: -12<temperature\n\t&& margin >= -2.5.",
+		"Check the positive bound: start<now && now>=+10.",
 	} {
 		if hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("omitted comparison %q", input)
 		}
 	}
-	if !hasExcludedDocumentSyntax([]byte("0<x && y>10. Form: <input [name]=summary>")) {
-		t.Error("a comparison must not hide a later tag")
+	for _, input := range []string{
+		"0<x && y>10. Form: <input [name]=summary>",
+		`0<x && y>=10. Form: <note [limit]=">=10">`,
+		"Form: <note && ready>=10",
+		"0<x && y> =10", // A separated equals sign cannot start a bound.
+		"0<x && y>=",    // Nor can a missing operand.
+	} {
+		if !hasExcludedDocumentSyntax([]byte(input)) {
+			t.Errorf("did not omit markup %q", input)
+		}
 	}
 }
 

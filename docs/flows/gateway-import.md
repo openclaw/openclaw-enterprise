@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/e4db990d-b019-4a3c-90af-cb165753d683
+last_updated_session: authoring-run/4c1f4ca7-8cf0-43a6-a059-edbf657a6246
 ---
 
 # Gateway backup check flow
@@ -164,7 +164,8 @@ Cleanup precedes output. Review does not select or restore any file.
   bootstrap file containing any other C0 control, DEL, a C1 control or a
   Unicode format character (`Cf`).
 - Under `docs/` and `memory/`, regular Markdown and text files can contain
-  numeric data and comparisons such as `latency < 20 ms` or `0<x && y>10`.
+  numeric data and comparisons such as `latency < 20 ms` or `0<x && y>=10`.
+  Paired bounds can use `&&` or `||`, with either `>` or `>=`.
   Names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -200,6 +201,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 18:42: Recognize `>=` in paired comparisons in ordinary documents. (authoring-run/4c1f4ca7-8cf0-43a6-a059-edbf657a6246 - a00f94ca8a985e81478ef2c5e139db3abbd2f5e6)
 
 - 2026-12-28 17:05: Accept explicitly disabled shell imports in workspace review. (authoring-run/e4db990d-b019-4a3c-90af-cb165753d683 - 5ac934f8e78d14defda8519b81c12ddbea018981)
 

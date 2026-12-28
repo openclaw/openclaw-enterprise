@@ -347,7 +347,10 @@ var (
 	reviewTagStart    = regexp.MustCompile(`^` + reviewMarkupName)
 	reviewTagEnd      = regexp.MustCompile(`^\s*/?>`)
 	reviewAttribute   = regexp.MustCompile(`^\s+` + reviewAttrName + `(?:\s*=\s*` + reviewAttrValue + `)?`)
-	reviewLogicalTail = regexp.MustCompile(`^\s*(?:&&|\|\|)\s*[\pL\pM\pN_.:-]+\s*>\s*[+-]?[\pL\pN_(]`)
+	// Only the closing angle of > or >= can be mistaken for the end of
+	// this tag. Require a logical connector, an operand and the start
+	// of a (possibly signed) bound; never consume attributes or later tags.
+	reviewLogicalTail = regexp.MustCompile(`^\s*(?:&&|\|\|)\s*[\pL\pM\pN_.:-]+\s*>=?\s*[+-]?[\pL\pN_(]`)
 )
 
 func hasReviewMarkup(data []byte) bool {

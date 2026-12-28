@@ -42,6 +42,21 @@ export const workspaceConformanceExpected = {
   ],
 };
 
+export const workspaceRelationalExpected = {
+  activate: [...workspaceConformanceExpected.activate],
+  copy: [
+    ...workspaceConformanceExpected.copy,
+    ["memory/relational-all.md", "imported/relational-all.md"],
+    ["memory/relational-either.txt", "imported/relational-either.txt"],
+    ["memory/relational-margin.md", "imported/relational-margin.md"],
+  ],
+  omit: [
+    ...workspaceConformanceExpected.omit,
+    "docs/relational-attribute.md",
+    "docs/relational-tag.txt",
+  ],
+};
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -77,7 +92,7 @@ function corpus(marker) {
   return files;
 }
 
-function expectedReport(files) {
+function expectedReport(files, decisions = workspaceConformanceExpected) {
   const metadata = (path) => {
     const { body } = files.get(path);
     return {
@@ -86,7 +101,7 @@ function expectedReport(files) {
       sha256: createHash("sha256").update(body).digest("hex"),
     };
   };
-  const { activate, copy, omit } = workspaceConformanceExpected;
+  const { activate, copy, omit } = decisions;
   assert.ok(
     isDeepStrictEqual(
       [...files.keys()].sort(),
@@ -232,6 +247,33 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       mode: 0o600,
     });
     await expectConflict("alias");
+
+    // Keep the original corpus, config and stock stores; remove only the
+    // conflict file before capturing this independent set of comparisons.
+    stage = "relational setup";
+    await rm(join(workspace, "memory/notes/second.txt"));
+    const relationalFiles = new Map(files);
+    for (const [name, body] of [
+      ["memory/relational-all.md", "Both limits: 0<x && y>=10.\n"],
+      ["memory/relational-either.txt", "Outside the window: now<start || now>=end.\n"],
+      ["memory/relational-margin.md", "Check bounds: -12<temperature\n\t&& margin >= -2.5.\n"],
+      ["docs/relational-attribute.md", 'Both limits: 0<x && y>=10. Form: <note [limit]=">=10">\n'],
+      ["docs/relational-tag.txt", "Form: <note && ready>=10\n"],
+    ]) {
+      relationalFiles.set(name, { body, mode: 0o600 });
+      await writeFile(join(workspace, name), body, { flag: "wx", mode: 0o600 });
+    }
+    stage = "relational capture";
+    const relational = await capture(source, home, "conformance-relational.tar.gz", original);
+    stage = "relational review";
+    const { stdout, stderr } = await review(home, relational);
+    assert.equal(stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(stdout),
+        expectedReport(relationalFiles, workspaceRelationalExpected),
+      ),
+    );
   } catch {
     // Never forward an exec error, assertion diff, archive manifest or private path.
     throw new Error("Stock workspace conformance failed: " + stage);
