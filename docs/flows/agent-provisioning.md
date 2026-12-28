@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: "2026-12-14"
-last_updated_session: "authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed"
+updated: "2026-12-27"
+last_updated_session: "authoring-run/dedc2572-076f-4209-a492-a2fa45c3d82a"
 ---
 
 # Agent provisioning flow
@@ -105,13 +105,18 @@ The `202` response contains `data.provisioning`, with the work ID and status URL
 
 `packages/occ/src/agent-provisioning-worker.ts:processAgentProvisioning`
 
-Before effects and commits, `fenceAgentProvisioning` checks the claim, Namespace readiness and requester permissions. It holds the account through commit. A disabled account stops further work.
-Retries reuse completed outputs. The worker saves the inline Configuration and bindings,
-creates a stopped Agent and records authentication, provider, plugin, repository and
-workspace selections. It grants the Agent's service principal access to the planned Sources
-under the Source locks from the same claim check.
+Before effects and commits, `fenceAgentProvisioning` checks the claim, Namespace
+readiness and requester permissions. It holds the account through commit.
+A disabled account stops work. Retries reuse completed outputs.
+The worker saves inline Configuration and bindings, creates a stopped Agent
+and records authentication, provider, plugin, repository and workspace selections.
+It grants the Agent's service principal access to planned Sources under the
+Source locks from that claim check.
 
-The bundled worker uses Installation repository policy for saved selections and first deployment. A programmatic controller without this binding uses its registered repository Driver. After checking the claim and Namespace readiness, the worker checks saved selections. A refusal prevents Agent and revision creation. If the Configuration Driver already wrote the Configuration, normal recovery rules apply.
+After claim and Namespace checks, the worker rechecks saved repository selections.
+For this and first deployment, the bundled worker uses Installation policy.
+Programmatic controllers without that binding use their registered repository Driver.
+Refusal blocks Agent and revision creation. Prior Configuration writes follow normal recovery.
 
 Compute prepares runtime credentials without loopback HTTP. Kubernetes
 `apps/controller/src/drivers/compute/kubernetes/index.ts:provisionAgentRuntimeCredentials` confirms complete owned Secrets after
@@ -135,50 +140,58 @@ Kubernetes Configuration requests.
 
 `packages/occ/src/agent-provisioning-worker.ts:observeProvisioningDeployment`
 
-Handoff records the first revision in its Read Committed admission transaction.
-Provisioning waits without using attempts. On success, PostgreSQL
-marks provisioning `succeeded`.
-If the claim has an audit attempt ID, State stages `openclaw.controller_work.completed`
-for [delivery after commit](audit-ledger.md).
+Handoff records the first revision in the Read Committed admission transaction.
+The worker checks its deployment in a separate transaction. Waiting consumes no attempts.
 
-The job reports the wait, success, or a safe deployment error. During rollout,
-Stop gives `REVISION_STOPPED`. Stop or Delete before handoff gives
-`PROVISIONING_CANCELLED` with its action. Agent and revision IDs survive restart.
+On success, `packages/occ/src/state/postgres-provisioning.ts:postgresProvisioning`
+locks the claimed work row, then the provisioning row, and rechecks the lease
+against PostgreSQL time. Expiry during either wait raises `WorkClaimLostError`: OCC rolls
+back without changing either row or auditing success. Otherwise, both commit as
+`succeeded`. For claims with an audit attempt ID, State stages
+`openclaw.controller_work.completed` for [delivery after commit](audit-ledger.md).
 
-Create Agent (`apps/controller/src/console/agents/create.mts:waitForProvisioning`) polls the job.
-When a pending job names its Agent and first revision, Create gives the deployment read one
-second to finish. If it succeeds, Create stops polling and opens that revision's Deployment tab
-for progress, Stop, and recovery. A 403 or 404 keeps Create on the job with generic status and
-ends deployment checks for this attempt. If the read is unavailable or times out, Create shows
-any wait reported by the job and checks the deployment again on the next poll. A 401 sends the
-caller to sign in again. If Create sees job success before opening Deployment, it opens Configuration.
+Agent and revision IDs survive restart. The job reports waits, success or safe
+errors: `REVISION_STOPPED` for Stop during rollout, `PROVISIONING_CANCELLED` with
+the action for Stop or Delete before handoff.
 
-The **Latest visible deployment** summary shows the version's recorded wait, even with Deployment
-details folded. A temporary read failure labels a retained wait as last recorded. A refused read
-clears it.
+Create Agent (`apps/controller/src/console/agents/create.mts:waitForProvisioning`)
+polls the job. If a pending job names both IDs, Create allows one second to read
+the first deployment:
 
-Admission, status, and retry report the stored client `requestId`.
-If absent or different, Create keeps the original request and any confirmed job.
-`meta.requestId` identifies each HTTP request. Leaving stops polling, not provisioning.
-If Create sees that a newer deployment took over, it explains what happened without a retry
-or a link. The job identifies only the deployment that ended. For a failure, follow the linked
-version's recovery guidance. After a Stop, deploy when ready.
-Reconciliation owns startup and activation; later versions use Deploy.
+- Success: stop polling and open that revision's Deployment tab for progress, Stop and recovery.
+- 401: sign in again.
+- 403 or 404: keep polling generic job status without further deployment checks this attempt.
+- Timeout or outage: show any reported wait and retry the read next poll.
 
-Console parses each reply in
-`apps/controller/src/console/agents/provisioning-job.mts:provisioningJob` before
-`apps/controller/src/console/agents/create.mts:submitProvisioningAttempt` selects
-recovery. A malformed present `agentId` or `revisionId` makes even a terminal
-`failed` reply unknown. The form keeps the accepted job URL and original request,
-disables Create, and offers Retry without a recovery link. Retry posts to the same
-job's `/retry`. `packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` refuses a changed
-Agent lifecycle or an existing deployment handoff with `409`. After refusal during
-unknown-outcome recovery, the form enables a resend of the original request ID.
+If the job succeeds first, Create opens Configuration. Leaving stops polling,
+not provisioning.
 
-With valid IDs, a failure whose message is absent or not a nonempty string stays
-confirmed. `ProvisioningFailure` uses “Provisioning did not complete.” while keeping
-the failure code and any applicable recovery link. For a confirmed failure with a linked
-version, follow its [recovery guidance](../reference/console/create-and-deploy.md).
+**Latest visible deployment** shows the revision's wait even with Deployment
+details folded. Temporary read failures label it last recorded; refusal clears it.
+
+Admission, status and retry echo the stored client `requestId`. If missing or
+mismatched, Create keeps the original request and any confirmed job.
+`meta.requestId` identifies each HTTP request.
+
+Create reports a newer deployment taking over without offering a link or retry.
+The job identifies only the deployment that ended. Reconciliation owns startup
+and activation. Use Deploy for later versions or when ready after Stop.
+
+`apps/controller/src/console/agents/provisioning-job.mts:provisioningJob` parses
+replies before `apps/controller/src/console/agents/create.mts:submitProvisioningAttempt`
+selects recovery:
+
+- An invalid `agentId` or `revisionId` in a reply makes even a `failed` outcome unknown.
+  The form keeps the original request and accepted job URL, disables Create and
+  offers Retry without a recovery link.
+- With valid IDs, failure stays confirmed. `ProvisioningFailure` keeps the code
+  and any link, substituting “Provisioning did not complete.” for missing, blank
+  or non-string messages. Follow the linked version's [recovery guidance](../reference/console/create-and-deploy.md).
+
+Retry posts to the accepted job's `/retry`.
+`packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` returns
+`409` after handoff or an Agent lifecycle change. Refusal during unknown-outcome
+recovery lets Create resend the original request ID.
 
 Dedicated OpenClaw admission requires native worker support and a Sandbox Driver
 with all required containment facets. The pinned runtime declares native support;
@@ -220,12 +233,13 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Debugging and Verification
 
-- Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). For a pre-handoff retry, POST an empty body to that URL plus `/retry`. Retry revalidates the plan. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
-- Status skips write-admission checks for repository selections, Plugin policy, runtime-image support, Compute planning and Harness compatibility. For a stored Source-backed job, it checks the caller's exact Source grant, a ready Source in the same Namespace, its TokenService owner and the selected Sandbox. If the Agent exists, status also checks its exact Source grant. Retry rechecks that Agent's repository selections before lifecycle checks and can refuse a readable job.
-- If a failed job's Credential Source or ServiceAccount was deleted, status and retry return `409`. Changed Driver IDs or Sandbox containment can give `503`. Caller-owned Configuration refusals name the setting without its value. Other Compute refusals use fixed public text. A worker refusal fails that attempt with `PROVISIONING_REJECTED` after inspecting earlier unsettled writes. An unobservable write still retries. Kubernetes provisioning requires explicit `dedicated`, because omission defaults to `embedded`.
-- Inspect `worker.completed`, `worker.error` and the `agent_provisioning` work metric. PostgreSQL job state lives in `occ.controller_work` and `occ.agent_provisioning_work`.
-- Use `tests/integration/postgres-agent-provisioning.test.ts` for persisted admission, deduplication, safe retry, retained outputs and authorization behavior.
-- Use Console browser coverage for channel Source selection before provisioning, reference reuse after failure and job-to-deployment navigation. The disposable Kubernetes fixture proves actual Driver handoff, not native enrollment, model execution or Slack replies.
+- Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). Before handoff, POST an empty body to that URL plus `/retry` to revalidate the plan. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
+- Status skips write-admission checks for repository selections, Plugin policy, runtime-image support, Compute planning and Harness compatibility. For Source-backed jobs it verifies a ready same-Namespace Source, its TokenService owner, the selected Sandbox and exact Source grants for the caller and any existing Agent. Retry rechecks that Agent's repository selections before lifecycle checks and can refuse readable jobs.
+- Status and retry return `409` for a failed job's deleted Credential Source or ServiceAccount. Changed Driver IDs or Sandbox containment can cause `503`. Caller-owned Configuration refusals name settings, not values; other Compute refusals use fixed public text. After checking unsettled writes, the worker fails a refused attempt with `PROVISIONING_REJECTED` but retries unobservable writes. Kubernetes provisioning requires explicit `dedicated`; omission defaults to `embedded`.
+- Inspect `worker.completed`, `worker.error`, the `agent_provisioning` metric and PostgreSQL rows in `occ.controller_work` and `occ.agent_provisioning_work`.
+- `tests/integration/postgres-agent-provisioning.test.ts` covers persisted admission, deduplication, safe retries, retained outputs and authorization.
+- In a fresh disposable database, run `tests/integration/postgres-agent-provisioning-completion.test.ts` for lease expiry during a lock wait and recovery on the same revision.
+- Use Console browser coverage for channel Source selection before provisioning, reference reuse after failure and job-to-deployment navigation. The disposable Kubernetes fixture proves Driver handoff, not native enrollment, model execution or Slack replies.
 
 ## Related docs
 
@@ -242,6 +256,8 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-27 17:21: Condense provisioning and recovery. (authoring-run/dedc2572-076f-4209-a492-a2fa45c3d82a - 47e4e95ba4bc93badd96bf2f6dd6bdd248b413ef)
+- 2026-12-27 16:23: Trace the lease check after both provisioning checkpoint locks. (authoring-run/ad0e220c-836d-46ce-bda4-ac795908adf4 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 - 2026-12-14 16:56: Trace member admission and account checks (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 - 2026-12-11 11:24: Trace the Worker model grant. (authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8 - 075de117df3b85c8091acf4089e3f297dfc7e7d7)
 - 2026-12-11 01:38: Trace Source grants during Agent creation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)

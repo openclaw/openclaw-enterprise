@@ -15,6 +15,7 @@
     "tests/integration/postgres-agent-provisioning-ownership.test.ts",
     "tests/integration/postgres-agent-provisioning-member.test.ts",
     "tests/integration/postgres-agent-provisioning-handoff.test.ts",
+    "tests/integration/postgres-agent-provisioning-completion.test.ts",
     "tests/integration/postgres-agent-provisioning-retry.test.ts",
     "tests/integration/postgres-device-authorization.test.ts",
     "tests/integration/postgres-codex-pat-source.test.ts",
@@ -738,6 +739,16 @@
       ],
       "ownership": {
         "scenario": "agent/deploy"
+      }
+    },
+    {
+      "path": "tests/integration/postgres-agent-provisioning-completion.test.ts",
+      "expectedTests": [
+        "Agent provisioning loses its claim when the deployment success checkpoint waits past expiry"
+      ],
+      "ownership": {
+        "scenario": "agent/first-start",
+        "isolationReason": "Claim and recovery scan the queue. The per-file database keeps interrupted attempts out of other workers' queues."
       }
     },
     {
