@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/0003fcf0-c77b-4efd-aab8-210fbf9a564f
+last_updated_session: authoring-run/b04cec08-9629-46cc-b663-664d7786362e
 ---
 
 # Gateway backup check flow
@@ -90,7 +90,9 @@ scans the same copy once more. It selects explicit configuration assets and
 config files explicitly declared under state, workspace or the sole main Agent
 payload. An enclosing covered Agent or workspace directory must match its
 manifest scope and the file's owner. If workspace and the sole main Agent
-share a canonical directory, stock records only the workspace role.
+share a canonical directory, stock records only the workspace role. A different
+configured spelling does not locate files: preview requires one canonical workspace
+row matching the sole main root and never resolves a link on the host.
 Overlapping asset roots, conflicting skipped declarations and tar members
 that alias a selected file are refused. Other payload files are not configuration. Resolution uses archived POSIX names
 only. Missing, ambiguous, cyclic, non-JSON or unsupported references stop
@@ -142,6 +144,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 06:01: Use canonical workspace evidence without resolving aliases (authoring-run/b04cec08-9629-46cc-b663-664d7786362e - 27a1fc338ac9e5823029e9d2675c08f98516515b)
 
 - 2026-12-28 04:42: Match shared workspace ownership and explain legacy roster refusal (authoring-run/0003fcf0-c77b-4efd-aab8-210fbf9a564f - 4aa2ad464a8b7bb19fc021586803b7d4bfd0e21e)
 

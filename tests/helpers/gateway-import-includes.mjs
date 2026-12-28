@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 
@@ -225,18 +225,56 @@ export function verifyAgentCoveredIncludes(options) {
   return verifyAgentLayouts(options, ["state-agent", "agent"]);
 }
 
+// Only stock discovery sees the lexical symlink. Preview receives its archived
+// spelling as metadata, never as an include path or a filesystem capability.
+export function verifyCanonicalWorkspaceIncludes(options) {
+  const reports = new Map();
+  return verifyAgentLayouts(
+    {
+      ...options,
+      observe: async (file, layout) => {
+        const result = await options.observe(file, layout);
+        assert.ok(
+          result.stderr === "" &&
+            ![options.marker, "IMPORT_MARKER", file, options.home, '"full"', '"high"'].some((v) =>
+              result.stdout.includes(v),
+            ),
+          "expected redacted settings report",
+        );
+        const report = JSON.parse(result.stdout);
+        assert.ok(
+          report.draftValidated === true && report.imported === false,
+          "expected unsaved validated draft",
+        );
+        if (reports.has(layout)) {
+          assert.ok(
+            isDeepStrictEqual(report, reports.get(layout)),
+            "report changed after source removal",
+          );
+        } else {
+          reports.set(layout, report);
+        }
+      },
+    },
+    ["canonical-workspace", "state-canonical-workspace"],
+  );
+}
+
 async function verifyAgentLayouts({ root, home, marker, sourceConfig, stock, observe }, layouts) {
   const state = dirname(sourceConfig);
   assert.ok(state.startsWith(home + "/"), "expected fixture-owned state");
   const scratch = await mkdtemp(join(root, "agent-cover-archives-"));
   try {
     for (const layout of layouts) {
-      const shared = layout === "shared" || layout === "state-shared";
-      const external = layout === "agent" || layout === "shared";
+      const aliased = layout === "canonical-workspace" || layout === "state-canonical-workspace";
+      const shared = aliased || layout === "shared" || layout === "state-shared";
+      const external =
+        layout === "agent" || layout === "shared" || layout === "canonical-workspace";
       const ownDirectory = external || shared;
       const directory = ownDirectory
         ? await mkdtemp(join(external ? home : state, "covered-main-"))
         : join(state, "agents", "main", "agent");
+      const spelling = aliased ? join(scratch, layout + "-link") : directory;
       let fragmentRoot;
       let ownedPrimary = false;
       const primary = join(home, "agent-cover-" + randomUUID() + ".json");
@@ -244,6 +282,9 @@ async function verifyAgentLayouts({ root, home, marker, sourceConfig, stock, obs
       try {
         if (!ownDirectory) {
           await mkdir(directory, { recursive: true, mode: 0o700 });
+        }
+        if (aliased) {
+          await symlink(directory, spelling, "dir");
         }
         fragmentRoot = await mkdtemp(join(directory, "config-fragment-"));
         const fragment = join(fragmentRoot, "preferences.json");
@@ -262,7 +303,7 @@ async function verifyAgentLayouts({ root, home, marker, sourceConfig, stock, obs
             JSON.stringify({
               $include: relative(home, fragment),
               agents: {
-                ...(shared && { defaults: { workspace: directory } }),
+                ...(shared && { defaults: { workspace: spelling } }),
                 entries: { main: ownDirectory ? { agentDir: directory } : {} },
               },
               gateway: { mode: "local" },
@@ -303,7 +344,7 @@ async function verifyAgentLayouts({ root, home, marker, sourceConfig, stock, obs
             rows.filter((row) => row.sourcePath === directory).map((row) => row.kind);
           assert.ok(
             manifest.options.includeWorkspace === true &&
-              manifest.paths.workspaceDirs.filter((dir) => dir === directory).length === 1 &&
+              manifest.paths.workspaceDirs.filter((dir) => dir === spelling).length === 1 &&
               isDeepStrictEqual(roles(manifest.assets), external ? ["workspace"] : []) &&
               isDeepStrictEqual(roles(manifest.skipped), external ? [] : ["workspace"]),
             "expected the workspace to win the shared main directory tie",
@@ -314,6 +355,21 @@ async function verifyAgentLayouts({ root, home, marker, sourceConfig, stock, obs
               : hasAsset("state", state) && covered("workspace", directory),
             "expected one shared config owner",
           );
+          if (aliased) {
+            const verified = JSON.parse(
+              (await stock(primary, "backup", "verify", file, "--json")).stdout,
+            );
+            assert.ok(
+              isDeepStrictEqual(manifest.paths.workspaceDirs, [spelling]) &&
+                roles(manifest.assets).length + roles(manifest.skipped).length === 1 &&
+                !manifest.assets.some((a) => a.sourcePath === spelling) &&
+                !manifest.skipped.some((s) => s.sourcePath === spelling) &&
+                verified.symlinkCount === 0 &&
+                verified.sqliteInventoryVerified === true,
+              "expected an external spelling, one canonical workspace and no archived link",
+            );
+            await rm(spelling);
+          }
         } else if (external) {
           assert.ok(hasAsset("agent", directory), "expected included Agent asset");
         } else {

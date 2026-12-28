@@ -246,11 +246,29 @@ func TestGatewayArchivedConfigAgentCovers(t *testing.T) {
 	// it is an included payload or itself covered by state.
 	shared := strings.NewReplacer(`"kind":"agent"`, `"kind":"workspace"`, `"agentRoots":`, `"workspaceDirs":["/cfg/custom-main"],"agentRoots":`, `"assets":`, `"options":{"includeWorkspace":true},"assets":`).Replace(separate)
 	stateShared := strings.NewReplacer(`"kind":"agent"`, `"kind":"workspace"`, `"agentRoots":`, `"workspaceDirs":["`+main+`"],"agentRoots":`, `"assets":`, `"options":{"includeWorkspace":true},"assets":`).Replace(nested)
+	// Only the workspace declaration uses the external spelling. Neither
+	// a config member nor its coveredBy is looked up using that spelling.
+	lexical := func(in, root string) string {
+		return strings.Replace(in, `"workspaceDirs":["`+root+`"]`, `"workspaceDirs":["/outside/work"]`, 1)
+	}
+	alias := lexical(shared, external)
+	stateAlias := lexical(stateShared, main)
 	for _, tc := range []struct {
 		name, input string
 		accept      bool
 	}{
 		{"shared", shared, true}, {"state-shared", stateShared, true},
+		{"canonical-workspace-asset", alias, true}, {"canonical-workspace-covered", stateAlias, true},
+		{"alias-without-main", strings.Replace(alias, `"agentId":"main"`, `"agentId":"work"`, 1), false},
+		{"alias-with-unrelated-main", strings.Replace(alias, `"agentId":"main","sourcePath":"`+external, `"agentId":"main","sourcePath":"/other`, 1), false},
+		{"multiple-spellings", strings.Replace(alias, `["/outside/work"]`, `["/outside/work","/outside/another"]`, 1), false},
+		{"case-only-spelling", strings.Replace(alias, "/outside/work", "/cfg/CUSTOM-MAIN", 1), false},
+		{"spelling-claims-asset", strings.Replace(alias, "/outside/work", "/cfg/root", 1), false},
+		{"spelling-claims-credential-tree", strings.Replace(alias, `"stateDir":`, `"oauthDir":"/outside","stateDir":`, 1), false},
+		{"distinct-workspace-asset", strings.Replace(alias, `"assets":[`, `"assets":[{"kind":"workspace","sourcePath":"/other","archivePath":"capture/payload/posix/other"},`, 1), false},
+		{"extra-skipped-workspace", strings.Replace(stateAlias, `"skipped":[`, `"skipped":[{"kind":"workspace","sourcePath":"/lost","reason":"missing"},`, 1), false},
+		{"covered-by-lexical-not-owner", strings.Replace(stateAlias, `"coveredBy":"~/state"}]`, `"coveredBy":"/outside/work"}]`, 1), false},
+		{"lexical-config-not-a-member", strings.Replace(alias, external+"/part", "/outside/work/part", 1), false},
 		{"shared-reverse-owner", strings.Replace(shared, `"kind":"workspace"`, `"kind":"agent"`, 1), false},
 		{"shared-reverse-covered", strings.Replace(stateShared, `"kind":"workspace"`, `"kind":"agent"`, 1), false},
 		{"shared-nonmain", strings.Replace(shared, `"agentId":"main"`, `"agentId":"other"`, 1), false},

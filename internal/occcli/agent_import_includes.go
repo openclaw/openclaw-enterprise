@@ -84,7 +84,58 @@ func (m importManifest) declaredWorkspace(source string) bool {
 			found = true
 		}
 	}
-	return found
+	if found {
+		return true
+	}
+	return m.uniqueCanonicalWorkspace(source)
+}
+
+// Stock keeps the configured workspace spelling, but canonicalizes both its
+// role row and the Agent root. Those rows, not a reconstructed alias map,
+// must establish the same sole main directory. Called after unambiguousAssets.
+func (m importManifest) uniqueCanonicalWorkspace(source string) bool {
+	if len(m.Paths.Workspaces) != 1 || len(m.Paths.Agents) != 1 || m.Paths.Agents[0].ID != "main" || m.Paths.Agents[0].Source != source {
+		return false
+	}
+	spelling := m.Paths.Workspaces[0]
+	if !canonicalConfigPath(spelling) {
+		return false
+	}
+	lex := strings.ToLower(spelling)
+	collides := func(declared string) bool {
+		return declared != "" && configPathsOverlap(lex, strings.ToLower(path.Clean(declared)))
+	}
+	if collides(m.Paths.State) || collides(m.Paths.OAuth) || collides(m.Paths.Config) || collides(m.Paths.Source) {
+		return false
+	}
+	rows := 0
+	stateAsset := false
+	for _, a := range m.Assets {
+		if collides(a.Source) {
+			return false
+		}
+		if a.Kind == "state" && a.Source == m.Paths.State {
+			stateAsset = true
+		}
+		if a.Kind == "workspace" {
+			if a.Source != source {
+				return false
+			}
+			rows++
+		}
+	}
+	for _, s := range m.Skipped {
+		if collides(s.Source) {
+			return false
+		}
+		if s.Kind == "workspace" {
+			if s.Source != source || s.Reason != "covered" || !stateAsset || !withinConfigDir(m.Paths.State, source) || !configCoverMatches(m.Paths.State, s.CoveredBy) {
+				return false
+			}
+			rows++
+		}
+	}
+	return rows == 1
 }
 
 // Directory declarations corroborate an asset or a covered directory row;

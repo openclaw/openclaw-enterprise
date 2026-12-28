@@ -37,6 +37,7 @@ import { firstAgentComposeImages } from "../helpers/local-first-agent-stack.mjs"
 import { localOpenShellGatewayOptions } from "../helpers/local-openshell-gateway.mjs";
 import {
   verifyAgentCoveredIncludes,
+  verifyCanonicalWorkspaceIncludes,
   verifySharedAndLegacyIncludes,
   verifyArchivedIncludes,
   verifyWorkspaceCoveredIncludes,
@@ -763,6 +764,7 @@ test(
     await verifyArchivedIncludes(includeOptions);
     await verifyWorkspaceCoveredIncludes(includeOptions);
     await verifyAgentCoveredIncludes(includeOptions);
+    await verifyCanonicalWorkspaceIncludes(includeOptions);
     await verifySharedAndLegacyIncludes({
       ...includeOptions,
       refuseLegacy: (file) =>
