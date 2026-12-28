@@ -355,6 +355,11 @@
           "Create Agent without an installed default still offers the other Presets": "agent/manage-preset",
           "the Preset chooser fills the form through Use Preset, and from the default Preset in one action": "agent/manage-preset",
           "Create Agent asks the reader to use or leave a chosen Preset before it creates": "agent/manage-preset",
+          "declining No Preset keeps the pending Preset and its variables across navigation": "agent/manage-preset",
+          "declining No Preset keeps the restored choice while the Preset list loads": "agent/manage-preset",
+          "declining No Preset keeps the restored choice while its Preset details load": "agent/manage-preset",
+          "reselecting the applied Preset dismisses the pending choice before the list arrives": "agent/manage-preset",
+          "reselecting the applied Preset ignores late details for the pending choice": "agent/manage-preset",
           "Saving a service account token waits for an unused Preset choice": "drivers/service-account/connect"
         }
       }

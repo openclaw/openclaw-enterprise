@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: 2026-12-17
-last_updated_session: authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3
+updated: 2026-12-28
+last_updated_session: authoring-run/24a47fe7-f1fc-4b6c-9e36-9b350a6844e6
 ---
 
 # Agent Presets flow
@@ -165,8 +165,14 @@ in its own transaction.
 `agents/create.mts:renderCreateAgent` opens **Basics** with **No Preset**.
 [The chooser](../../apps/controller/src/console/agents/presets.mts) lists visible
 Presets with Namespace `read` and reads each selection once. **Start with default
-Preset** applies `default-codex` after any variables. **No Preset** clears an
-applied draft unless declined.
+Preset** applies `default-codex` after any variables.
+
+If a Preset filled the draft, **No Preset** calls `create.mts:replaceForm` before
+the chooser clears fields or invalidates reads. If the user cancels or the form
+refuses the reset, the chooser restores the previous option. The draft and typed
+variables stay intact. Pending list and detail reads can finish. Confirming the
+discard clears both the draft and the choice. Reselecting the applied Preset
+dismisses only the pending choice, as **No Preset** does when no Preset is in use.
 
 `console-assets.ts:readConsoleAsset` serves the public
 [`default-codex`](../../deploy/presets/default-codex.json) as
@@ -293,6 +299,7 @@ Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 
 ## Changelog
 
+- 2026-12-28 00:25: Trace the pending Preset and its variables when a reset is canceled. (authoring-run/24a47fe7-f1fc-4b6c-9e36-9b350a6844e6 - 826c58775ee6ce27229cd377b94cef0a8155577f)
 - 2026-12-17 23:40: Show direct handoff from the saved draft to deployment. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
