@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   gatewayImportRequest,
+  gatewayImportRetryExpired,
   requireGatewayPreviewCompute,
   type FrozenGatewayImportPreview,
   type ProvisionGatewayImportInput,
@@ -772,13 +773,11 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     await authorizeProvisioningRequest(principalId, namespaceId);
     return transactions.transact(async (state) => {
       const namespace = await lockNamespace(state, namespaceId);
-      const { record, work: observed } = await exactProvisioningWork(
-        state,
-        principalId,
-        namespace.id,
-        workId,
-        "retry",
-      );
+      const {
+        record,
+        work: observed,
+        gatewayRestoreExpired,
+      } = await exactProvisioningWork(state, principalId, namespace.id, workId, "retry");
       const agent =
         record.agentId === undefined
           ? undefined
@@ -805,6 +804,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         throw new ResourceStateConflictError(
           "Provisioning cannot retry after cancellation or deployment handoff.",
         );
+      }
+      if (gatewayRestoreExpired) {
+        throw gatewayImportRetryExpired(record.agentId);
       }
       // Full admission, including the native support, plugin policy, Compute plan and Harness
       // authentication checks the status read skips.

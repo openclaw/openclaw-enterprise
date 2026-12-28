@@ -38,6 +38,14 @@ export interface FrozenGatewayImportPreview extends GatewayImportPreviewKey {
 export const GATEWAY_IMPORT_HELD = "The Agent is held for its confirmed Gateway import.";
 export const GATEWAY_RESTORE_EXPIRED = "The Gateway import job deadline has passed.";
 
+export function gatewayImportRetryExpired(agentId: string | undefined): ResourceStateConflictError {
+  return new ResourceStateConflictError(
+    agentId === undefined
+      ? "The Gateway import job deadline has passed. Obtain a new preview and submit it with a new request ID."
+      : "The Gateway import job deadline has passed. Delete the retained Agent before reusing its name, or choose a different name. Obtain a new preview and submit it with a new request ID.",
+  );
+}
+
 export interface AgentGatewayRestoreBinding {
   readonly initialState: ComputeInitialStateReference;
   readonly firstRevisionId?: string;

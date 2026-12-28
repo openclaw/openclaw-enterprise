@@ -1,6 +1,7 @@
 import type { WorkClaim } from "../controller-work.ts";
 import {
   GATEWAY_IMPORT_HELD,
+  gatewayImportRetryExpired,
   GATEWAY_RESTORE_EXPIRED,
   type FrozenGatewayImportPreview,
   type GatewayImportPreviewKey,
@@ -73,6 +74,10 @@ const PROVISIONING_CLAIM_OWNER_CTE = `owner AS MATERIALIZED (
 const RESTORE_REMAINING_MS = `(1000 * extract(epoch FROM (
   (provisioning.plan->'gatewayRestore'->>'deadlineAt')::timestamptz - clock_timestamp()
 )))::double precision`;
+
+// Do not compare a retained staging deadline with the API host clock or the transaction start.
+const GATEWAY_RETRY_EXPIRED = `(provisioning.plan ? 'gatewayRestore' AND
+  (provisioning.plan->'gatewayRestore'->>'deadlineAt')::timestamptz <= clock_timestamp())`;
 
 // Both rows matter: queue exhaustion after handoff can leave provisioning marked running.
 // This is a plain joined read for revision workers; do not take a second claim lock.
@@ -510,7 +515,7 @@ export function postgresProvisioning(
       // queue row stays null because NULL || jsonb is NULL.
       const found = decodeQueryRows(
         await client.query(
-          `SELECT provisioning.*,
+          `SELECT provisioning.*, ${GATEWAY_RETRY_EXPIRED} AS gateway_restore_expired,
                     to_jsonb(work) || jsonb_build_object(
                       'lease_active',
                       work.state = 'claimed' AND work.lease_expires_at > clock_timestamp()
@@ -528,6 +533,9 @@ export function postgresProvisioning(
       const work = found[0].controller_work;
       return Object.freeze({
         record: provisioningRecordFromRow(found[0]),
+        ...(found[0].gateway_restore_expired === true
+          ? { gatewayRestoreExpired: true as const }
+          : {}),
         ...(work === null || work === undefined ? {} : { work: asWork(work) }),
       });
     },
@@ -1005,7 +1013,7 @@ export function postgresProvisioning(
       const retried = decodeQueryRows(
         await client.query(
           `WITH owner AS MATERIALIZED (
-               SELECT work.*
+               SELECT work.idempotency_key, provisioning.agent_id, provisioning.plan
                FROM occ.controller_work AS work
                JOIN occ.agent_provisioning_work AS provisioning
                  ON provisioning.work_id = work.idempotency_key
@@ -1022,13 +1030,17 @@ export function postgresProvisioning(
                  AND work.namespace_target IS NULL
                  AND work.agent_target IS NULL
                  AND work.state = 'failed_permanent'
-               FOR UPDATE OF work
+               FOR UPDATE OF work, provisioning
+             ), eligibility AS MATERIALIZED (
+               SELECT provisioning.idempotency_key, provisioning.agent_id,
+                      ${GATEWAY_RETRY_EXPIRED} AS expired
+               FROM owner AS provisioning
              ), updated_provisioning AS (
                UPDATE occ.agent_provisioning_work AS provisioning
                SET status = 'queued',
                    updated_at = clock_timestamp()
-               FROM owner
-               WHERE provisioning.work_id = owner.idempotency_key
+               FROM eligibility
+               WHERE provisioning.work_id = eligibility.idempotency_key AND NOT eligibility.expired
                RETURNING provisioning.*
              ), queued_work AS (
                UPDATE occ.controller_work AS work
@@ -1046,12 +1058,20 @@ export function postgresProvisioning(
                  AND EXISTS (SELECT 1 FROM updated_provisioning)
                RETURNING work.idempotency_key
              )
-             SELECT * FROM updated_provisioning`,
+             SELECT updated_provisioning.*, eligibility.expired, eligibility.agent_id AS retained_agent_id
+             FROM eligibility
+             LEFT JOIN updated_provisioning ON updated_provisioning.work_id = eligibility.idempotency_key`,
           [namespaceId, workId, actorId],
         ),
       );
       if (retried[0] === undefined) {
         throw new ResourceConflictError("The Agent provisioning work is not retryable.");
+      }
+      if (retried[0].expired === true) {
+        throw gatewayImportRetryExpired(optionalText(retried[0], "retained_agent_id"));
+      }
+      if (retried[0].expired !== false || typeof retried[0].work_id !== "string") {
+        throw new PersistedStateInvalidError("The Agent provisioning retry state is invalid.");
       }
       return provisioningRecordFromRow(retried[0]);
     },

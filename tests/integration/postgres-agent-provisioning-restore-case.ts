@@ -301,6 +301,31 @@ export async function exerciseGatewayImportHandoff(
       );
       assert.equal(status, 202, JSON.stringify(body));
       await exerciseExpiredDispatch(fixture, compute, preview, data.provisioning.workId, effect);
+      const { workId, url } = data.provisioning;
+      const persisted = () => fixture.state.read((view) => view.provisioning.findWithWork(workId));
+      const beforeRetry = required(await persisted());
+      const retry = await fixture.request("POST", `${url}/retry`);
+      assertApiError(retry, 409, "RESOURCE_CONFLICT");
+      assert.equal(
+        provisioningError(retry).message,
+        effect === "configuration"
+          ? "The Gateway import job deadline has passed. Obtain a new preview and submit it with a new request ID."
+          : "The Gateway import job deadline has passed. Delete the retained Agent before reusing its name, or choose a different name. Obtain a new preview and submit it with a new request ID.",
+      );
+      assert.deepEqual(
+        await persisted(),
+        beforeRetry,
+        "refusal must not reset attempts or requeue either row",
+      );
+      assert.equal(
+        (
+          await fixture.pool.query(
+            "SELECT 1 FROM occ.audit_events WHERE action='openclaw.controller_work.queued' AND details->>'workId'=$1 AND details->>'reasonCode'='PROVISIONING_RETRY_REQUESTED'",
+            [workId],
+          )
+        ).rowCount,
+        0,
+      );
     }
     // Each outcome uses a new admission and a live first revision. The provider only models
     // receipt decisions: OCC's routing, authorization, queue and release are the subjects.

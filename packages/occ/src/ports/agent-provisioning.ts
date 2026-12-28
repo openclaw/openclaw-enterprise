@@ -63,6 +63,8 @@ export interface AgentProvisioningReplay {
 }
 
 export interface AgentProvisioningWithWork {
+  /** Set only when protected staging has expired on the database clock. Status remains readable. */
+  readonly gatewayRestoreExpired?: true;
   readonly record: Readonly<AgentProvisioningRecord>;
   readonly work?: Readonly<ControllerWork>;
 }

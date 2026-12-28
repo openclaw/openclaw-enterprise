@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-28"
-last_updated_session: "authoring-run/bd749733-0fdf-4f4b-9ced-ceaed28d6615"
+last_updated_session: "authoring-run/180af328-4a9c-4b24-b699-00b11ef5799e"
 ---
 
 # Agent provisioning flow
@@ -175,7 +175,11 @@ Admission, status and retry return the stored client `requestId`, distinct from 
 A malformed present `agentId` or `revisionId` makes even `failed` unknown. Create retains the job URL
 and request, disables Create, and offers `/retry` without a recovery link.
 `packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` returns `409` for a
-changed Agent lifecycle or existing deployment handoff. Refusal after an unknown outcome
+changed Agent lifecycle or existing deployment handoff. Before handoff, an expired Gateway
+import also returns `409`. Obtain a new preview and submit it with a new request ID.
+If the job retained a stopped Agent, delete it before reusing its name or choose
+a different name. Retry does not release the hold, reset attempts, or queue work.
+Refusal after an unknown outcome
 allows resending the original request ID.
 
 With valid IDs, a missing, empty or non-string message does not invalidate a failure:
@@ -202,7 +206,10 @@ covers remaining limits and verification-only support.
 Safe failures retry with a fresh claim/authorization, reusing completed resources.
 Unresolved writes retain target/ownership evidence; expiry or not-found alone
 does not permit redispatch. Exception: Configuration creates absent after 90 seconds
-are [resent](configuration-driver.md#2-resolve-singleton-state-and-select-drivers).
+are [resent](configuration-driver.md#2-resolve-singleton-state-and-select-drivers) only if
+fresh admission still permits the write. An expired Gateway import can inspect and settle
+its recorded exact target, and compensate a confirmed but unrecorded Configuration.
+It cannot start or resend a write or hand off a revision.
 Only pre-record Configuration refusals roll back, deleting the written Configuration
 or marking it for later cleanup.
 
@@ -244,6 +251,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-28 16:13: Distinguish settlement and cleanup of a dispatched write from admission of an expired import retry. (authoring-run/180af328-4a9c-4b24-b699-00b11ef5799e - dbeca9fdd9c37af61013c8824d6cc548f7304d8b)
 - 2026-12-28 07:56: Condense credential admission and deployment handoff guidance. (authoring-run/bd749733-0fdf-4f4b-9ced-ceaed28d6615 - a5e3205ac117c07252511aa1e901bc5de56ad8ea)
 - 2026-12-28 06:58: Trace the Gateway import hold and receipt checks (authoring-run/bb3c9345-6aa2-4bbe-be89-1deee502484e - 7207df2f88ef0364f4993170782072587ea5bb0a)
 
