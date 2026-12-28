@@ -35,6 +35,10 @@ function updateNotice(message: string) {
   }
 }
 
+// A reload can be canceled before it replaces this document. Keep polling for
+// later builds without restarting a slow reload for the same revision.
+let requestedRevision = loaded;
+
 // A stream per tab can occupy every HTTP/1.1 connection to the preview. Finish
 // each state read before scheduling another so slow requests cannot pile up.
 async function poll() {
@@ -49,9 +53,9 @@ async function poll() {
     }
     const state = parsePreviewState(data);
     // A restarted watcher has no revision until its first successful build.
-    if (state.revision && state.revision !== loaded) {
+    if (state.revision && state.revision !== requestedRevision) {
+      requestedRevision = state.revision;
       location.reload();
-      return;
     }
     updateNotice(state.error);
   } catch {

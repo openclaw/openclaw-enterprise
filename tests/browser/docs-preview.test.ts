@@ -39,17 +39,20 @@ test(
       },
     });
     await mkdir(join(directory, "scripts"));
-    await symlink(join(repositoryRoot, "scripts/docs-site"), join(directory, "scripts/docs-site"));
+    await symlink(
+      join(repositoryRoot, "scripts/docs-site"),
+      join(directory, "scripts/docs-site"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
     const guide = join(directory, "docs/guide.md");
     await writeFile(join(directory, "docs/README.md"), "# Home\n");
     await writeFile(guide, "# Guide\n\n## Notes\n");
     preview.child = spawnDocsPreview(directory, "--watch");
     const origin = await waitForDocsPreview(preview.child);
-    await waitUntil(
-      "first docs build",
-      async () => (await fetch(origin, { method: "HEAD" })).ok,
-      { timeoutMs: 30_000, intervalMs: 100 },
-    );
+    await waitUntil("first docs build", async () => (await fetch(origin, { method: "HEAD" })).ok, {
+      timeoutMs: 30_000,
+      intervalMs: 100,
+    });
 
     const executablePath = process.env.OCC_TEST_BROWSER_EXECUTABLE;
     preview.browser = await chromium.launch({
@@ -80,11 +83,30 @@ test(
 
     // Closing the first tab must not stop updates in the others.
     await first.close();
-    await Promise.all([
-      ...tabs.map(({ page }) => page.waitForEvent("load", { timeout: 30_000 })),
-      writeFile(guide, "# Updated guide\n\n## Notes\n"),
+
+    // Cancel one document request, leaving the old page responsible for the next edit.
+    const [interrupted, ...others] = tabs;
+    assert.ok(interrupted);
+    await interrupted.page.route(
+      (url) => url.pathname === "/guide/",
+      (route) => route.abort("aborted"),
+      { times: 1 },
+    );
+    const [failed] = await Promise.all([
+      interrupted.page.waitForEvent("requestfailed", {
+        predicate: (request) => request.isNavigationRequest(),
+        timeout: 30_000,
+      }),
+      writeFile(guide, "# Guide\n\n## Notes\n\nFirst edit\n"),
+      ...others.map(({ page }) =>
+        page.getByText("First edit", { exact: true }).waitFor({ timeout: 30_000 }),
+      ),
     ]);
+    assert.equal(failed.failure()?.errorText, "net::ERR_ABORTED");
+
+    await writeFile(guide, "# Guide\n\n## Notes\n\nSecond edit\n");
     for (const { page, url } of tabs) {
+      await page.getByText("Second edit", { exact: true }).waitFor({ timeout: 30_000 });
       assert.equal(page.url(), url);
     }
   },
