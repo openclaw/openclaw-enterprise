@@ -350,6 +350,67 @@ var (
 	reviewBoundName   = regexp.MustCompile(`^[\pL\pN_][\pL\pM\pN_.:-]*`)
 )
 
+// Classify the whole name-shaped token before reading a decimal. A word
+// such as 1east or 2nd-limit is a name. A token made of numeric notation,
+// or a signed exponent after a numeric prefix, must parse as a number.
+func reviewOperandSize(data []byte, name *regexp.Regexp) int {
+	if len(data) == 0 {
+		return 0
+	}
+	digit := func(i int) bool { return i < len(data) && data[i] >= '0' && data[i] <= '9' }
+	spelling := name.Find(data)
+	if !digit(0) && data[0] != '.' {
+		return len(spelling)
+	}
+nameScan:
+	for i, c := range spelling {
+		switch {
+		case c >= '0' && c <= '9', c == '.', c == 'e', c == 'E', c == '_':
+		case c == '-' && i > 0 && (spelling[i-1] == 'e' || spelling[i-1] == 'E'):
+			break nameScan
+		default:
+			return len(spelling)
+		}
+	}
+
+	i := 0
+	digits := func() bool {
+		start := i
+		for digit(i) {
+			i++
+			if i < len(data) && data[i] == '_' && digit(i+1) {
+				i++
+			}
+		}
+		return i > start
+	}
+	integer := digits()
+	if i < len(data) && data[i] == '.' {
+		i++
+		if !digits() && !integer {
+			return 0
+		}
+	} else if !integer {
+		return 0
+	}
+	if i < len(data) && (data[i] == 'e' || data[i] == 'E') {
+		i++
+		if i < len(data) && (data[i] == '+' || data[i] == '-') {
+			i++
+		}
+		if !digits() {
+			return 0
+		}
+	}
+	// Don't accept a numeric prefix of a malformed token. A final prose
+	// period can follow a complete bound, but isn't part of the operand.
+	tail := reviewMiddleName.Find(data[i:])
+	if len(tail) != 0 && !bytes.Equal(tail, []byte(".")) {
+		return 0
+	}
+	return i
+}
+
 // Read just the tokens that distinguish a paired comparison from a start
 // tag. The cursor moves forward, never past another '<'. Parentheses need
 // one counter, not a recursive expression parser.
@@ -363,41 +424,12 @@ func reviewPairedTail(data []byte) bool {
 		data = bytes.TrimLeft(data[len(token):], space)
 		return true
 	}
-	digits := func() bool {
-		start := len(data)
-		for len(data) > 0 && data[0] >= '0' && data[0] <= '9' {
-			data = data[1:]
-		}
-		return len(data) < start
-	}
 	term := func(name *regexp.Regexp) bool {
-		// A digit or decimal point starts a number, not an identifier.
-		// Keep the mantissa and optional signed exponent contiguous.
-		integer := digits()
-		if integer || (len(data) > 0 && data[0] == '.') {
-			if len(data) > 0 && data[0] == '.' {
-				data = data[1:]
-				if !digits() && !integer {
-					return false
-				}
-			}
-			if len(data) > 0 && (data[0] == 'e' || data[0] == 'E') {
-				data = data[1:]
-				if len(data) > 0 && (data[0] == '+' || data[0] == '-') {
-					data = data[1:]
-				}
-				if !digits() {
-					return false
-				}
-			}
-		} else {
-			match := name.FindIndex(data)
-			if match == nil {
-				return false
-			}
-			data = data[match[1]:]
+		size := reviewOperandSize(data, name)
+		if size == 0 {
+			return false
 		}
-		data = bytes.TrimLeft(data, space)
+		data = bytes.TrimLeft(data[size:], space)
 		return true
 	}
 	if !take("&&") && !take("||") {

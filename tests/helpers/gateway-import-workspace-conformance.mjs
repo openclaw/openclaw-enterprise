@@ -79,6 +79,17 @@ export const workspaceNumericExpected = {
   omit: [...workspaceOperandExpected.omit, "memory/zzz-boundary.txt", "memory/zzz-later.txt"],
 };
 
+export const workspaceTokenExpected = {
+  activate: [...workspaceNumericExpected.activate],
+  copy: [
+    ...workspaceNumericExpected.copy,
+    ["memory/zzzz-integer.txt", "imported/zzzz-integer.txt"],
+    ["memory/zzzz-name.txt", "imported/zzzz-name.txt"],
+    ["memory/zzzz-scientific.txt", "imported/zzzz-scientific.txt"],
+  ],
+  omit: [...workspaceNumericExpected.omit, "memory/zzzz-boundary.txt", "memory/zzzz-later.txt"],
+};
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -346,6 +357,35 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       isDeepStrictEqual(
         JSON.parse(numericResult.stdout),
         expectedReport(numericFiles, workspaceNumericExpected),
+      ),
+    );
+
+    // Extend the numeric inventory (1 inactive instruction, 12 proposed copies,
+    // 25 omissions) to 1/15/27. Isolate each decision in a separate file.
+    stage = "token setup";
+    const tokenFiles = new Map(numericFiles);
+    for (const [name, body] of [
+      ["memory/zzzz-integer.txt", "Capacity: 0<x && (margin >= 1_000).\n"],
+      ["memory/zzzz-name.txt", "Queues: 0<x && (margin >= 12_items).\n"],
+      ["memory/zzzz-scientific.txt", "Tolerance: low<sample || ((ratio) > (-.12_50E+3)).\n"],
+      ["memory/zzzz-boundary.txt", "Form: <x && (margin >= 1_000).\n"],
+      [
+        "memory/zzzz-later.txt",
+        'Limits: low<sample || (2nd-limit >= 2faEnabled). Later: <input @change="refresh">\n',
+      ],
+    ]) {
+      tokenFiles.set(name, { body, mode: 0o600 });
+      await writeFile(join(workspace, name), body, { flag: "wx", mode: 0o600 });
+    }
+    stage = "token capture";
+    const token = await capture(source, home, "conformance-token.tar.gz", original);
+    stage = "token review";
+    const tokenResult = await review(home, token);
+    assert.equal(tokenResult.stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(tokenResult.stdout),
+        expectedReport(tokenFiles, workspaceTokenExpected),
       ),
     );
   } catch {

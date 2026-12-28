@@ -97,6 +97,17 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"Range: -2<score || (+1.25E+2) > (-.5).",
 		"Distance: 0<x && (length >= +2.4e6).",
 		"Ratio: low<sample && (.25e-1 >= (-3.E2)).",
+		"Capacity: 0<x && (margin >= 1_000).",
+		"Queues: low<sample || (2nd-limit >= 2faEnabled).",
+		"Tolerance: low<sample || ((ratio) > (-.12_50E+3)).",
+		"Limits: low<x && (1east >= 2.5_75).",
+		"Buckets: low<x && (2_west >= 1.2east).",
+		"Queues: 0<x && (margin >= 12_items).",
+		"Queues: low<x && (1e_mail >= _1_000).", // Name, not a decimal or an exponent.
+		"Limits: low<x && (.west >= __east).",
+		"Signal: 0<x && (+1_250.12_50e-2) >= 1east.",
+		"Range: low<x && (.1_25e-1_0 >= 0).",
+		"Limits: 0<x && (2faEnabled) >= (-1_000.0_25).",
 	} {
 		if hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("omitted comparison %q", input)
@@ -121,6 +132,19 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"0<x && margin >= .25E-.",    // An ungrouped bound has the same rule.
 		"0<x && (1e+ 2) > 10.",       // The exponent cannot contain whitespace.
 		"0<x && (margin >= (.E+3)).", // Nor can the exponent replace the mantissa.
+		"Form: <x && (margin >= 1_000).",
+		"Limits: low<sample || (2nd-limit >= 2faEnabled). Later: <input @change=\"refresh\">",
+		"0<x && margin >= 1e+",
+		"0<x && margin >= 1__000.",
+		"0<x && margin >= 1_.25.",
+		"0<x && margin >= 1._25.",
+		"0<x && margin >= .12_5_.",
+		"0<x && (1_e3) > 2.",
+		"0<x && margin >= 1e_2.",
+		"0<x && margin >= 1e+_2.",
+		"0<x && margin >= 1e-foo.",
+		"0<x && margin >= 1e2e.",
+		"0<x && (._25) > 2.",
 	} {
 		if !hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("did not omit markup %q", input)

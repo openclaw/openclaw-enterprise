@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/fdeefce7-258a-4721-8620-b8ff892ce194
+last_updated_session: authoring-run/fd52bb0d-e391-4b8b-a27a-3b75fa978f82
 ---
 
 # Gateway backup check flow
@@ -167,11 +167,12 @@ Cleanup precedes output. Review does not select or restore any file.
 - Under `docs/` and `memory/`, regular Markdown and text files can contain
   numeric data and comparisons such as `latency < 20 ms` or `0<x && y>=10`.
   Paired bounds can use `&&` or `||`, with either `>` or `>=`. Review
-  also recognizes signed decimals with a leading point (`margin > .5`)
-  or an exponent (`0<x && (margin >= 1e+3)`). The exponent starts with
-  `e` or `E`, then an optional sign and at least one digit. Parentheses
-  can wrap the second comparison or its operands.
-  Names must start with a letter or digit. Use letters, digits, spaces,
+  recognizes complete names that start with digits, such as `12_items` and `1east`.
+  A signed decimal can start with a point and use `e` or `E` with an optional
+  sign and at least one exponent digit. A single underscore can separate
+  digits, as in `0<x && (margin >= -.12_50E+3)`. Parentheses can wrap the
+  second comparison or its operands.
+  File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
   each parent directory name can use up to 255 bytes. Review omits files if
@@ -206,6 +207,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 22:51: Recognize digit-leading names and digit separators in workspace comparisons. (authoring-run/fd52bb0d-e391-4b8b-a27a-3b75fa978f82 - 997a6c1d44d2eb1763eb07605834c090789a2fee)
 
 - 2026-12-28 21:31: Recognize scientific bounds and require an explicit SQLite-only backup in every mode. (authoring-run/fdeefce7-258a-4721-8620-b8ff892ce194 - 3cd77b7e9afc56c984e8a73c4676e27195d13fef)
 
