@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-17
-last_updated_session: authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3
+updated: 2026-12-25
+last_updated_session: authoring-run/dc633561-b03a-43f7-97bf-b254fd0c859e
 ---
 
 # Controller Worker Flow
@@ -115,18 +115,19 @@ Each pass calls `recoverStale()`. When idle and every five claims,
 `withdrawHarnessExposure` sweeps one active-at-start or failed version with
 five logged attempts.
 
-`FOR UPDATE SKIP LOCKED` protects claims. Exclusive Namespace row locks
-(including GitHub repository-assignment and installation-limit edits) use
-`FOR NO KEY UPDATE`: they block each other and `FOR SHARE`, but not foreign-key
-checks. Other GitHub review paths use `FOR SHARE`. PostgreSQL commits the
-claim before processing and attempts `controller_work.claimed` independently.
-Audit failure cannot stop dispatch. Attempt IDs remain unique across refunds.
-Lease tokens stay private.
+`claim()` and `claimableWorkWaiting` use `FOR UPDATE SKIP LOCKED` on work due
+at statement start. The standalone yield check releases its lock immediately.
+Namespace writers (including GitHub repository assignments and installation
+limits) use `FOR NO KEY UPDATE`, blocking each other and `FOR SHARE` readers
+(including other GitHub reviews), but allowing foreign-key checks.
+Claims commit before processing. Independent `controller_work.claimed` audit
+failures never block dispatch. Refunds preserve unique attempt IDs and lease
+tokens stay private.
 
-If shutdown starts during `claim()`, the worker defers the unprocessed claim
-under its lease, restoring the attempt. Audited claims record `WORKER_STOPPING`
-without replacing reconciliation evidence. Lease recovery handles failed returns, interrupted processing and
-capped repository cleanup claims, which may not have incremented the count.
+Shutdown during `claim()` defers unprocessed work under lease, refunding the
+attempt. Audited claims record `WORKER_STOPPING` separately from reconciliation
+evidence. Lease recovery covers failed returns, interruptions and capped
+repository cleanup claims even without an attempt increment.
 
 `health()` queries work and emits `worker.health`. `HEALTH_UNAVAILABLE` consumes
 no retries. [Progress probes](../reference/settings/operations.md#controller-worker-environment)
@@ -432,7 +433,11 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-25 07:46: Check due work at statement start. (authoring-run/dc633561-b03a-43f7-97bf-b254fd0c859e - c5e1009fa30a25cd85db4a65a470df8eb5ab74dd)
+
 - 2026-12-17 23:40: Clarify which repository grants require permission checks at dispatch. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
+
+- 2026-12-16 19:05: Skip locked work when deciding whether to yield. (authoring-run/codex-skip-locked-work-when-yielding - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 
 - 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
