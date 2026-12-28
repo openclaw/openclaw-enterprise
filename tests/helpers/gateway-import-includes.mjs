@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 
 // The stock capture emits explicit config assets outside state and a covered
 // config declaration for the leaf inside state. Only the real draft crosses OCC.
@@ -100,4 +102,119 @@ export async function verifyArchivedIncludes({
     assert.ok(!error.stderr.includes(marker) && !error.stderr.includes("second.json"));
     return true;
   });
+}
+
+// Observe must validate the actual OCC draft (full/high). Each layout gets its
+// own primary, workspace and output; neither uses or modifies the default workspace.
+export async function verifyWorkspaceCoveredIncludes({
+  root,
+  home,
+  marker,
+  sourceConfig,
+  stock,
+  observe,
+}) {
+  const state = dirname(sourceConfig);
+  assert.ok(state.startsWith(home + "/"), "expected fixture-owned state");
+  const scratch = await mkdtemp(join(root, "covered-archives-"));
+  try {
+    for (const layout of ["workspace", "state-workspace"]) {
+      const workspace = await mkdtemp(join(layout === "workspace" ? home : state, "covered-work-"));
+      const fragment = join(workspace, "preferences.json");
+      const file = join(scratch, layout + ".tar.gz");
+      const primary = join(home, "covered-config-" + randomUUID() + ".json");
+      try {
+        const json = (path, value) =>
+          writeFile(path, JSON.stringify(value), { flag: "wx", mode: 0o600 });
+        await json(fragment, {
+          agents: { defaults: { verboseDefault: "full", thinkingDefault: "high" } },
+          env: { vars: { IMPORT_MARKER: marker } },
+        });
+        await json(primary, {
+          $include: relative(home, fragment),
+          agents: { defaults: { workspace } },
+          gateway: { mode: "local" },
+        });
+        await stock(primary, "config", "validate");
+        for (const [key, want] of [
+          ["verboseDefault", "full"],
+          ["thinkingDefault", "high"],
+        ]) {
+          assert.ok(
+            JSON.parse(
+              (await stock(primary, "config", "get", "agents.defaults." + key, "--json")).stdout,
+            ) === want,
+            "stock preferences differ",
+          );
+        }
+        const created = JSON.parse(
+          (await stock(primary, "backup", "create", "--verify", "--output", file, "--json")).stdout,
+        );
+        assert.ok(
+          created.verified === true &&
+            typeof created.archiveRoot === "string" &&
+            /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/u.test(created.archiveRoot),
+          "expected verified stock archive",
+        );
+        // Inspect only the manifest of the fixture's own stock-created archive.
+        const manifest = await promisify(execFile)(
+          "tar",
+          ["-xzOf", file, "--", created.archiveRoot + "/manifest.json"],
+          {
+            env: { PATH: process.env.PATH },
+            maxBuffer: 1024 * 1024,
+            timeout: 30_000,
+          },
+        )
+          .then(({ stdout }) => JSON.parse(stdout))
+          .catch(() => {
+            throw new Error("could not read stock fixture manifest");
+          });
+        const owner = layout === "workspace" ? workspace : state;
+        const hasAsset = (kind, source) =>
+          manifest.assets.filter(
+            (a) =>
+              a.kind === kind &&
+              a.sourcePath === source &&
+              a.archivePath === created.archiveRoot + "/payload/posix" + source,
+          ).length === 1;
+        const covered = (kind, source) =>
+          manifest.skipped.filter(
+            (s) =>
+              s.kind === kind &&
+              s.sourcePath === source &&
+              s.reason === "covered" &&
+              [
+                owner,
+                "~/" + relative(home, owner),
+                "$OPENCLAW_HOME/" + relative(home, owner),
+              ].includes(s.coveredBy),
+          ).length === 1;
+        assert.ok(
+          manifest.options.includeWorkspace === true &&
+            manifest.paths.workspaceDirs.includes(workspace) &&
+            hasAsset("config", primary) &&
+            covered("config", fragment),
+          "expected declared covered config",
+        );
+        if (layout === "workspace") {
+          assert.ok(hasAsset("workspace", workspace), "expected included workspace");
+        } else {
+          assert.ok(
+            hasAsset("state", state) && covered("workspace", workspace),
+            "expected workspace covered by state",
+          );
+        }
+        await observe(file, layout);
+        await rm(primary);
+        await rm(workspace, { recursive: true });
+        await observe(file, layout);
+      } finally {
+        await rm(primary, { force: true });
+        await rm(workspace, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }

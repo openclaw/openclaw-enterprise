@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/bf905ecd-f4fa-4d6e-9b8d-0b3f5ace1a34
+last_updated_session: authoring-run/7388cb75-373d-465c-8a0f-b9a3e49c13a3
 ---
 
 # Gateway backup check and credential preparation flow
@@ -131,14 +131,12 @@ version: `--check` leaves it unchecked and never provisions.
 
 ### 3. Validate an unsaved Agent
 
-Preview reads the verified primary configuration. For `$include`,
-`internal/occcli/agent_import_includes.go:readArchivedIncludes` uses the shared
-scanner once more for explicit config assets and config declarations covered by
-the state asset. Missing, ambiguous, non-JSON or cyclic inputs stop validation
-without printing paths or values. Limits are 64 files, 10 include levels, 128
-JSON nesting levels and 256 visits. Captured bytes, bytes counting repeat
-visits, and encoded output each have a 4 MiB cap. Workspace review still
-requires one configuration without includes.
+Preview resolves explicit config assets and declared fragments covered by state
+or a configured workspace. A workspace covered by state may contain declared
+fragments, not arbitrary payloads. `readArchivedIncludes` uses the shared scanner.
+Missing, ambiguous, non-JSON or cyclic inputs fail without disclosing values.
+Limits: 64 files, 10 include levels, 128 JSON levels, 256 visits; 4 MiB each for
+captured bytes, expansion counting repeats, and output. Workspace review refuses includes.
 
 `internal/occcli/agent_import_settings.go:projectGatewaySettings` copies
 the effective verbosity and thinking preferences into a new document. It accepts
@@ -294,6 +292,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 02:53: Recognize stock workspace ownership for declared config fragments (authoring-run/7388cb75-373d-465c-8a0f-b9a3e49c13a3 - f618c52741ae301b27822f70dfdf5aff22378cea)
 
 - 2026-12-28 02:35: Show commissioning refusal and cleanup of earlier work (authoring-run/bf905ecd-f4fa-4d6e-9b8d-0b3f5ace1a34 - f869f64d82a44e6f2c72f04478e54a8b563c281e)
 

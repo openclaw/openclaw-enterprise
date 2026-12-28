@@ -42,7 +42,10 @@ import {
   verifyGatewayVersionStopProgress,
   verifyUncommissionedGatewayVersion,
 } from "../helpers/gateway-import-version.ts";
-import { verifyArchivedIncludes } from "../helpers/gateway-import-includes.mjs";
+import {
+  verifyArchivedIncludes,
+  verifyWorkspaceCoveredIncludes,
+} from "../helpers/gateway-import-includes.mjs";
 import { verifyGatewayImportSource } from "../helpers/gateway-import-source.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
@@ -1002,7 +1005,7 @@ test(
     const sourceConfig = JSON.parse(
       (await execute("openclaw", ["config", "file", "--json"], source)).stdout,
     ).path;
-    await verifyArchivedIncludes({
+    const includeOptions = {
       root,
       home: source.cwd,
       marker: privateMarker,
@@ -1029,7 +1032,9 @@ test(
           (url) => preview(url, file),
           "high",
         ),
-    });
+    };
+    await verifyArchivedIncludes(includeOptions);
+    await verifyWorkspaceCoveredIncludes(includeOptions);
     // A well-formed but absent Source must reach OCC. A local-only projection
     // cannot establish the caller's right to use it in this Namespace.
     await assert.rejects(preview(direct, archive, "--source-id", `cs_${randomUUID()}`), (error) => {
