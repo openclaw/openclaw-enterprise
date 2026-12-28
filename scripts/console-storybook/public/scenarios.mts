@@ -445,6 +445,7 @@ const authoredScenarios = {
       "From the list, search for Research and press Enter. Choose Agents in the sidebar, not Back. Replace Research with Documentation and press Enter.",
       "Choose Research assistant in the browser Back menu. Wait for its overview, then go Back once. Search Agents should show Research, with focus on Research assistant. Press Enter without clicking to reopen it.",
       "Repeat with three separate Back steps. The first restores Documentation, the third Research. Go Forward twice and press Enter on the restored name. Documentation assistant opens.",
+      "Reset the story. In a short viewport, scroll the list without focusing a row. Choose Plugins, then Agents. Scroll to a different position. Go Back twice. The first position should return without a jump to the heading.",
       "Open a current-version or latest-deployment link and confirm its version is selected.",
       "Open Stop or Delete and cancel. The list stays visible. In Row restricted, disabled buttons and their icons do not open the Agent.",
       "Select part of an Agent ID with the mouse. Releasing the mouse keeps the selected text and list visible.",

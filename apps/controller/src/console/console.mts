@@ -1093,20 +1093,36 @@ function clearRetainedViews() {
 
 function discardForward(position: number | null) {
   // A push after Back reuses the first discarded position.
-  for (const [key, entry] of retainedViews) {
-    if (typeof key !== "number" || (position !== null && key < position)) {
-      continue;
+  for (const key of retainedViews.keys()) {
+    if (typeof key === "number" && (position === null || key >= position)) {
+      evictRetainedView(key);
     }
-    retainedViews.delete(key);
-    // The last search also seeds a fresh list. Don't leave a discarded visit as that
-    // fallback, or unregister a mounted list that's about to save its own search.
-    const selection = retainedViewNamespace(entry.route);
-    if (mountedViewState?.agentListPosition === undefined || selection !== namespaceId) {
-      const saved = drafts.scope(selection, "create");
-      if (saved.get("agent-search") === entry.agentSearch) {
-        saved.forget("agent-search");
-      }
-    }
+  }
+}
+
+function evictRetainedView(key: string | number) {
+  const entry = retainedViews.get(key);
+  retainedViews.delete(key);
+  // Once evicted, a visit can't retire its fallback when a later push discards it.
+  if (!entry?.agentSearch) {
+    return;
+  }
+  const selection = retainedViewNamespace(entry.route);
+  // Keep the mounted list's capture and any search still used by another visit.
+  if (
+    (mountedViewState?.agentListPosition !== undefined &&
+      mountedRouteKey &&
+      retainedViewNamespace(mountedRouteKey) === selection) ||
+    [...retainedViews.values()].some(
+      (other) =>
+        other.agentSearch === entry.agentSearch && retainedViewNamespace(other.route) === selection,
+    )
+  ) {
+    return;
+  }
+  const saved = drafts.scope(selection, "create");
+  if (saved.get("agent-search") === entry.agentSearch) {
+    saved.forget("agent-search");
   }
 }
 
@@ -1270,7 +1286,7 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
     },
   });
   while (retainedViews.size > 16) {
-    retainedViews.delete(retainedViews.keys().next().value!);
+    evictRetainedView(retainedViews.keys().next().value!);
   }
   mountedRouteKey = null;
 }
@@ -1392,6 +1408,19 @@ function holdShownView({ busyCue = true, keepFocus = false } = {}) {
   return shell;
 }
 
+// Native history restoration clamps the list's offset to the height of the held page.
+function atListScroll(listScrollY: number) {
+  const scroller = document.scrollingElement;
+  if (!scroller) {
+    return false;
+  }
+  const restoredY = Math.max(
+    0,
+    Math.min(listScrollY, scroller.scrollHeight - scroller.clientHeight),
+  );
+  return Math.abs(window.scrollY - restoredY) <= 1;
+}
+
 // After popstate, native restoration can apply the list's offset while the Agent is still on
 // screen. Check once before paint, after the shell's own focus transfer.
 function keepHeldAgentScroll(view: HTMLElement, scrollY: number, listScrollY: number) {
@@ -1415,16 +1444,8 @@ function keepHeldAgentScroll(view: HTMLElement, scrollY: number, listScrollY: nu
     ) {
       return;
     }
-    const scroller = document.scrollingElement;
-    if (scroller) {
-      // The held Agent may be shorter than the list. Leave other scroll movement alone.
-      const restoredY = Math.max(
-        0,
-        Math.min(listScrollY, scroller.scrollHeight - scroller.clientHeight),
-      );
-      if (Math.abs(window.scrollY - restoredY) <= 1) {
-        window.scrollTo({ top: scrollY, left: window.scrollX, behavior: "instant" });
-      }
+    if (atListScroll(listScrollY)) {
+      window.scrollTo({ top: scrollY, left: window.scrollX, behavior: "instant" });
     }
   });
 }
@@ -2438,7 +2459,12 @@ async function loadPage({
     retainedView?.state?.agent?.id === current.agentId &&
     current.url.searchParams.get("revision") === "draft" &&
     (current.url.searchParams.get("tab") ?? "configuration") === "configuration";
-  const trackReturnFocus = returningToDraft || (returningToList && retainedFocus);
+  const trackReturnFocus = returningToDraft || (returningToList && retainedEntry);
+  const listScroll =
+    returningToList && retainedEntry && !retainedFocus
+      ? { y: window.scrollY, ...watchForReaderMovement(["touchstart", "visibilitychange"]) }
+      : null;
+  let restoreUnlinkedScroll = false;
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
   const mayReturnFocus = () =>
     !trackReturnFocus ||
@@ -3032,6 +3058,13 @@ async function loadPage({
       document.activeElement?.matches(".page-header--agent :is(a.page-back, button.page-meta-copy)")
         ? focusInShownView()
         : null;
+    // A sidebar departure has no row to reveal. Check for movement before swapping
+    // shells, which can blur the held heading and clamp the page's scroll position.
+    if (retained && retainedEntry && listScroll) {
+      restoreUnlinkedScroll =
+        !listScroll.signal.aborted &&
+        (window.scrollY === listScroll.y || atListScroll(retainedEntry.scrollY));
+    }
     if (unchanged && retainedEntry && retainedView && retainedState) {
       stopLoadingTimer();
       forgetRetainedView(taken);
@@ -3054,7 +3087,7 @@ async function loadPage({
       // The shell may already have kept the control, or the refocus check will restore it below.
       const topbarControl = restoreFocus ? focused : document.activeElement;
       const keptTopbarFocus = topbarControl?.matches(".mobile-toggle, .topbar-avatar");
-      if (!headerFocus && !keptNamespaceFocus && !keptTopbarFocus) {
+      if (!listScroll && !headerFocus && !keptNamespaceFocus && !keptTopbarFocus) {
         window.scrollTo({ top: retainedEntry.scrollY, left: 0 });
       }
       shell = restoredShell;
@@ -3924,6 +3957,7 @@ async function loadPage({
       shell.view.querySelector(".state-panel")!.append(requestIdDisclosure(requestId));
     }
   } finally {
+    listScroll?.stop();
     stopLoadingTimer();
     if (openingAgentLoad === active) {
       openingAgentLoad = null;
@@ -3986,7 +4020,12 @@ async function loadPage({
         const revealFallback =
           (returningToDraft && shell.view === retainedView?.snapshot) ||
           (returnFocus && !focusTarget && rebuiltList && mountedRouteKey === routeKey(current));
-        if (restoreScroll && retainedEntry) {
+        // With no link, focus the heading without scrolling it into view. A link
+        // that disappeared instead needs the visible heading fallback above.
+        if (
+          retainedEntry &&
+          (restoreScroll || (restoreUnlinkedScroll && mountedRouteKey === listRoute))
+        ) {
           window.scrollTo({ top: retainedEntry.scrollY, left: 0 });
         }
         const revealName =

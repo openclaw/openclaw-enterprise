@@ -272,7 +272,10 @@ export function renderAgentList(context: AgentListContext) {
   const savedSearch = context.searchQuery ?? context.drafts.get("agent-search");
   search.value = typeof savedSearch === "string" ? savedSearch : "";
   context.drafts.track("agent-search", () => search.value || undefined);
-  context.drafts.unsavedWhen("agent-search", () => false);
+  // Discarding another visit can forget the shared draft while this list is detached.
+  const excludeSearchFromWarnings = () => context.drafts.unsavedWhen("agent-search", () => false);
+  excludeSearchFromWarnings();
+  context.onResume?.(excludeSearchFromWarnings);
   const keyHint = (key: string, label: string) =>
     element("span", {}, element("kbd", {}, key), " ", label);
   const browseHint = keyHint("↓", "Browse");

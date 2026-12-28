@@ -11,6 +11,7 @@ import {
 import type { DeploymentStatus } from "../../packages/occ/src/controller-work.ts";
 
 import {
+  asksBeforeUnload,
   persistedDeploymentError,
   fileBrowser,
   hasFocus,
@@ -527,6 +528,48 @@ void test("A new Agents visit replaces the discarded Forward search", async (t) 
   await page.keyboard.press("Enter");
   await detailShown(first);
 });
+
+// A short branch still has the old search in the view cache. A longer branch
+// evicts it while the reader is in a different Namespace.
+for (const cycles of [1, 18]) {
+  void test(`Agents drops a discarded Namespace search (list returns: ${cycles})`, async (t) => {
+    const { fixture, namespace } = await createReadyConsoleNamespace(t, "First team");
+    const other = await fixture.createNamespace("Other team", { ready: true });
+    const first = await fixture.createAgent(namespace.id, "First Agent", nativeValues("first"));
+    const discarded = await fixture.createAgent(namespace.id, "Discard me", nativeValues("later"));
+    const agent = await fixture.createAgent(other.id, "Other Agent", nativeValues("other"));
+    const { page } = await newPage(t, fixture, { browser });
+    await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
+    const view = page.locator(settledView);
+    const search = view.getByRole("searchbox", { name: "Search Agents" });
+    const names = view.locator(".agent-table tbody tr td:first-child a");
+    await openAgent(page, first);
+    await goBackToList(page, "Agents navigation");
+    await search.fill(discarded.name);
+    assert.deepEqual(await names.allTextContents(), [discarded.name]);
+    await page.getByRole("combobox", { name: "Namespace", exact: true }).selectOption(other.id);
+    const otherLink = view.getByRole("link", { name: agent.name, exact: true });
+    await otherLink.waitFor();
+    await search.fill("Other");
+    for (let i = 0; i < cycles; i++) {
+      await openAgent(page, agent);
+      await goBackToList(page, "Agents navigation");
+    }
+    await otherLink.waitFor();
+    assert.equal(await search.inputValue(), "Other", "the current search survives reuse");
+    assert.equal(await asksBeforeUnload(page), false, "a search is not an unsaved edit");
+
+    // Skip both list visits and each detail/list pair. A new link now replaces
+    // the Forward branch starting at the original search's position.
+    await page.evaluate((delta) => globalThis.history.go(delta), -(2 + 2 * cycles));
+    await page.getByRole("heading", { name: first.name, level: 1, exact: true }).waitFor();
+    await view.getByRole("region", { name: "Agent state at a glance" }).waitFor();
+    await goBackToList(page, "Agents navigation");
+    await search.waitFor();
+    assert.equal(await search.inputValue(), "");
+    assert.deepEqual(await names.allTextContents(), [discarded.name, first.name]);
+  });
+}
 
 void test("Enter cannot open a different match when the earlier Agent is gone", async (t) => {
   const { fixture, namespace, page, first, listUrl, search, detailShown } =
@@ -1257,6 +1300,57 @@ void test("A list held by a refocus while its rows wait to fill paints no earlie
   assert.equal(await viewTag(page), "kept");
   rereads.release();
   await page.getByText(READING).first().waitFor({ state: "detached" });
+});
+
+void test("Back restores each scrolled Agents visit without a focused row", async (t) => {
+  const { page, namespace } = await openTeamList(t, "Team scroll without a row");
+  await page.setViewportSize({ width: 1280, height: 480 });
+  const view = page.locator(settledView);
+  const list = view.getByRole("table", { name: "Agents" });
+  const plugins = page.getByRole("link", { name: "Plugins", exact: true });
+  const directory = view.getByRole("searchbox", { name: "Search plugins" });
+  const position = () => page.evaluate(() => globalThis.scrollY);
+  await page.evaluate(() => globalThis.scrollTo(0, 385));
+  const first = await position();
+  assert.ok(first > 65);
+  await tagView(page);
+  await plugins.click();
+  await directory.waitFor();
+  await page.goBack();
+  await list.waitFor();
+  assert.equal(await position(), first, "direct Back reuses the list");
+
+  // The next visit takes the original list node, so the earlier visit must
+  // rebuild. Focusing its heading must not scroll the reader to the top.
+  await plugins.click();
+  await directory.waitFor();
+  await goBackToList(page, "Agents navigation");
+  await list.waitFor();
+  assert.equal(await viewTag(page), "kept");
+  await page.evaluate(() => globalThis.scrollTo(0, 65));
+  assert.equal(await position(), 65);
+  await page.goBack();
+  await directory.waitFor();
+  await page.goBack();
+  await list.waitFor();
+  assert.equal(await viewTag(page), null);
+  assert.ok(await hasFocus(page.getByRole("heading", { name: "Agents", level: 1, exact: true })));
+  assert.equal(await position(), first);
+  await page.goForward();
+  await directory.waitFor();
+  await page.goForward();
+  await list.waitFor();
+  assert.equal(await position(), 65);
+
+  // A reader who scrolls to the top while Back checks the list has moved on.
+  const read = await holdRequests(t, page, `**/namespaces/${namespace.id}/agents`, { once: true });
+  await page.evaluate(() => globalThis.history.go(-2));
+  await read.requested;
+  await page.keyboard.press("Home");
+  await page.waitForFunction(() => globalThis.scrollY === 0);
+  read.release();
+  await list.waitFor();
+  assert.equal(await position(), 0);
 });
 
 // A retained view keeps the reader's place: from a list scrolled down, Back from the Agent it

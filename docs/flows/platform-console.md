@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
 updated: "2026-12-28"
-last_updated_session: "authoring-run/75510ef6-2f1f-429a-a2f5-9bd907a7acd4"
+last_updated_session: "authoring-run/b32db139-f5c5-4ca9-884a-7b06c5d04690"
 ---
 
 # Platform console request flow
@@ -187,9 +187,9 @@ retains 403s. Reused deployment cells show **Reading deployment…** after 250 m
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
 
-**Agents** can reuse the list. After admission, `loadPage` uses the history
-position to restore that visit's search, scroll and focused link on Back or
-Forward. `navigation.mts:pushUrl` drops discarded visits.
+Back and Forward restore the Agents search and scroll per visit. `loadPage`
+refocuses the saved link, if any. `evictRetainedView` clears unused searches
+on eviction or branch replacement.
 
 On Back or a tab-triggered rebuild, version focus waits in its original column.
 Enter does nothing during the read. `collection.mts:fillRevisionCell` focuses
@@ -390,6 +390,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-28 01:17: Restore scroll and expire searches. (authoring-run/b32db139-f5c5-4ca9-884a-7b06c5d04690 - b96c31271e2ac6c6945d3872443aef46c303b2fc)
 - 2026-12-28 00:39: Restore each Agents list visit. (authoring-run/75510ef6-2f1f-429a-a2f5-9bd907a7acd4 - 826c58775ee6ce27229cd377b94cef0a8155577f)
 - 2026-12-22 10:06: Trace browser appearance during startup. (authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0 - 195994586771382fe45f552c7574e384efa431cc)
 - 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
