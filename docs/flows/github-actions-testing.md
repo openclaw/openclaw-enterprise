@@ -1,6 +1,6 @@
 ---
 created: 2026-09-04
-updated: "2026-12-22 14:40"
+updated: "2026-12-28 08:38"
 last_updated_session: "authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc"
 ---
 
@@ -131,26 +131,26 @@ Quality runs every six hours. `qa-advisory.mjs:planMerge` verifies Merge QA.
 `pr-request.ts:verifyFullIntegrationPrRequest` checks [PR approval](../testing/ci/full-integration.md#run-the-full-suite-on-a-pr),
 label and parents. Preflight rechecks approval.
 
-Every 12 hours [Full](../testing/ci/full-integration.md#trigger) rechecks
-`main`, active runs and cooldown under lock.
-`full-integration-schedule-history.ts` validates workflow IDs and unique job IDs per attempt page.
+Twice daily [Full](../testing/ci/full-integration.md#trigger) rechecks
+`main`, activity and cooldown under lock.
+`full-integration-schedule-history.ts` checks workflow IDs and unique job IDs per attempt.
 `readUnmarkedClock` excludes explicit live targets.
 
-Scheduled GETs share one 502/503/504 retry unless `Retry-After` or zero quota
-prevents it. `readAdmissionMarkers` rechecks one short page (100 artifacts maximum).
-Admission requires complete results, nondecreasing totals and stable artifact IDs,
-runs, SHAs and timestamps. Matching short pages justify only skips.
-Job timestamps cannot exceed run completion. Only skipped jobs can reverse them.
-“Scheduled preflight diagnostic” shows stage and HTTP codes.
+Scheduled GETs share one 502/503/504 retry unless `Retry-After` or zero quota applies.
+`readAdmissionMarkers` retries a short list once (100 artifacts maximum).
+Totals cannot decrease. IDs, runs, SHAs and times must match.
+Two matching short lists require `verifyQuietSchedules` before admission.
+Job times cannot exceed run completion. Only skipped jobs can reverse them.
+“Scheduled preflight diagnostic” gives stage and HTTP codes.
 Retries require [fresh approval](../testing/ci/configuration.md#environments).
 
 `full-integration-plan.ts:fullIntegrationJobs` validates [requests](../testing/ci/full-integration.md#scenarios).
-`scheduledFullJobs` omits duplicates. For [preview](../testing/ci.md#compare-test-selections), execution and aggregation,
-`runner-inputs.ts:scheduledFullLane` keeps only the `checks-baseline-2` first-parent upgrade.
-`selectFirstAgentSupport` assigns [13 checks](../testing/ci.md#first-agent-support-checks) to automatic startup.
-`validateExpectedTests` enforces their counts.
-Skipper Git (`end2end.yml`) and Local Kubernetes Installation each allow
-one job per ref. Release QA shares Slack Live's repository queue.
+`scheduledFullJobs` removes duplicates. [Preview](../testing/ci.md#compare-test-selections), execution and aggregation
+use `runner-inputs.ts:scheduledFullLane` for the sole `checks-baseline-2` first-parent upgrade.
+`selectFirstAgentSupport` assigns [13 startup checks](../testing/ci.md#first-agent-support-checks).
+`validateExpectedTests` checks counts.
+Skipper Git (`end2end.yml`) and Local Kubernetes Installation allow one job
+each per ref. Release QA shares Slack Live's repository queue.
 
 Migration and application suites use separate PostgreSQL servers. Kubernetes fixtures
 own clusters and databases, check bridge netfilter before k3d and verify NetworkPolicy.
@@ -322,6 +322,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 08:38: Trace short receipt lists. (authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc - 826c58775ee6ce27229cd377b94cef0a8155577f)
 
 - 2026-12-22 14:40: Trace First Agent checks. (authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc - d1f2ed39acde1db786af8e13a209141e76730089)
 
