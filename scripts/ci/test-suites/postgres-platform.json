@@ -675,9 +675,21 @@
     {
       "path": "tests/integration/postgres-agent-provisioning-import.test.ts",
       "expectedTests": [
-        "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work"
+        "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work",
+        "claimed Gateway repair keeps its lease during a slow receipt read",
+        "claimed Gateway repair refuses preparation when the receipts are rejected",
+        "claimed Gateway repair aborts a blocked receipt read when its database lease expires",
+        "claimed Gateway repair aborts a blocked receipt read on worker shutdown"
       ],
-      "ownership": { "scenario": "agent/first-start" }
+      "ownership": {
+        "cases": {
+          "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work": "agent/first-start",
+          "claimed Gateway repair keeps its lease during a slow receipt read": "agent/deploy",
+          "claimed Gateway repair refuses preparation when the receipts are rejected": "agent/deploy",
+          "claimed Gateway repair aborts a blocked receipt read when its database lease expires": "agent/deploy",
+          "claimed Gateway repair aborts a blocked receipt read on worker shutdown": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",

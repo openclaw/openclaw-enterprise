@@ -213,13 +213,21 @@ export async function revisionInitialState(
   } as const;
 }
 
+type RevisionInputOperation =
+  | { readonly kind: "withdraw" }
+  | {
+      readonly kind: "reconcile";
+      readonly withClaimHeartbeat: (
+        verify: (signal: AbortSignal) => Promise<void>,
+      ) => Promise<void>;
+    };
+
 export function createRevisionCredentialResolver(dependencies: RevisionCredentialDependencies) {
   const { state, compute, credentialDeliveryRef, currentTokenServiceInstanceId } = dependencies;
 
   async function resolveRevisionSecretContext(
     revision: Readonly<AgentRevision>,
-    operation: "reconcile" | "withdraw",
-    signal: AbortSignal,
+    operation: RevisionInputOperation,
   ): Promise<
     | { readonly context: ComputeRevisionContext }
     | { readonly result: { readonly outcome: "pending" | "permanent"; readonly code: string } }
@@ -230,7 +238,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
       return refuseRevisionInputs("EXECUTION_ADMISSION_UNAVAILABLE");
     }
     // Withdrawal can remove existing access even when the placement cannot install the policy.
-    if (operation === "reconcile") {
+    if (operation.kind === "reconcile") {
       try {
         validateRepositoryNetworkPolicy(compute, revision);
       } catch {
@@ -246,7 +254,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
       return bindings;
     }
     const targets = Object.values(bindings.bindings);
-    if (operation === "reconcile" && targets.length > 0) {
+    if (operation.kind === "reconcile" && targets.length > 0) {
       const available = await state.read(async (view) => {
         for (const binding of targets) {
           const source = await view.credentialSources.findCredentialSource(
@@ -328,15 +336,25 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     const { workspaceSetup, restore } = await state.read(async (view) => ({
       workspaceSetup: await view.workspaceSetups.find(revision.namespaceId, revision.agentId),
       restore:
-        operation === "reconcile" ? await revisionInitialState(view, compute, revision) : undefined,
+        operation.kind === "reconcile"
+          ? await revisionInitialState(view, compute, revision)
+          : undefined,
     }));
     if (restore && "result" in restore) {
       return restore;
     }
-    if (restore && "verifyOnly" in restore && restore.verifyOnly) {
-      // A replacement worker must see the completed stores before attempting repair.
-      // Do not open staging or recreate a missing receipt after provisioning completed.
-      await compute.verifyInitialStateReceipts!(revision, restore.receiptReference, signal);
+    if (
+      operation.kind === "reconcile" &&
+      restore &&
+      "verifyOnly" in restore &&
+      restore.verifyOnly
+    ) {
+      // Receipt verification is a Driver effect, even though it must not reopen staging.
+      // Keep the repair claim live until it returns; a lost claim cannot authorize repair.
+      await operation.withClaimHeartbeat((signal) => {
+        signal.throwIfAborted();
+        return compute.verifyInitialStateReceipts!(revision, restore.receiptReference, signal);
+      });
     }
     if (workspaceSetup !== undefined && compute.supportsWorkspaceSetup !== true) {
       return refuseRevisionInputs("WORKSPACE_SETUP_UNSUPPORTED");

@@ -7,6 +7,7 @@ import {
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { openShellDelivery } from "./postgres-agent-provisioning-dependency-cases.ts";
+import { exerciseClaimedGatewayRepair } from "./postgres-agent-provisioning-repair-claim-case.ts";
 import { exerciseGatewayImportHandoff } from "./postgres-agent-provisioning-restore-case.ts";
 import {
   createFixture,
@@ -58,4 +59,32 @@ test(
     assert.ok(status.data);
     assert.equal(status.data.workId, admitted.data.provisioning.workId);
   },
+);
+
+test(
+  "claimed Gateway repair keeps its lease during a slow receipt read",
+  { ...requiresPostgres, timeout: 60_000 },
+  async (context) =>
+    exerciseClaimedGatewayRepair(context, await openShellDelivery(context, true), "healthy"),
+);
+
+test(
+  "claimed Gateway repair refuses preparation when the receipts are rejected",
+  { ...requiresPostgres, timeout: 60_000 },
+  async (context) =>
+    exerciseClaimedGatewayRepair(context, await openShellDelivery(context, true), "refused"),
+);
+
+test(
+  "claimed Gateway repair aborts a blocked receipt read when its database lease expires",
+  { ...requiresPostgres, timeout: 60_000 },
+  async (context) =>
+    exerciseClaimedGatewayRepair(context, await openShellDelivery(context, true), "expired"),
+);
+
+test(
+  "claimed Gateway repair aborts a blocked receipt read on worker shutdown",
+  { ...requiresPostgres, timeout: 60_000 },
+  async (context) =>
+    exerciseClaimedGatewayRepair(context, await openShellDelivery(context, true), "shutdown"),
 );

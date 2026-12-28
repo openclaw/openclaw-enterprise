@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
 updated: 2026-12-28
-last_updated_session: authoring-run/57f584c3-13ac-4f35-b452-90c25099f2a5
+last_updated_session: authoring-run/7ade6dbf-8d60-4211-b8b0-85f8db2d658d
 ---
 
 # Compute Driver Lifecycle Hooks Flow
@@ -112,13 +112,15 @@ Installation namespace. Both deletion paths refuse the bound tenant. See the
 
 `apps/controller/src/drivers/compute/lifecycle-hooks.ts:ComputeLifecycleDispatcher.beforeWorkloadStart`
 
-Before workload hooks, `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.prepareRevision`
-refuses a Gateway restore reference without contacting the Docker Engine.
-`apps/controller/src/drivers/compute/ssh/index.ts:SshComputeDriver.validateWorkloadRevision`
-refuses it during both preparation and activation, before sending a command to the host.
-On Kubernetes, `KubernetesComputeDriver.refuseUnsupportedInitialState` blocks either
-entry point before Compute creates a claim, starts a Gateway or releases a staged Harness.
-No bundled Driver prepares storage for an import.
+Before workload hooks, `DockerComputeDriver.prepareRevision` refuses Gateway restore
+without contacting the Docker Engine. `SshComputeDriver.validateWorkloadRevision`
+refuses preparation and activation before any host command.
+`KubernetesComputeDriver.refuseUnsupportedInitialState` blocks both before claim
+creation, Gateway start or staged Harness release. No bundled Driver prepares import storage.
+
+During repair of a released first revision, the worker renews its claim while
+Compute verifies the existing receipts. Lease loss or shutdown aborts verification;
+a late result cannot authorize repair. Verification never reopens staging.
 
 Kubernetes `prepareRevision` invokes selected workload hooks for initial embedded gateway creation
 and for dedicated Codex workload preparation. Before a dedicated Codex workload starts, preparation
@@ -278,6 +280,8 @@ See [Platform Driver verification](../testing/ci.md#platform-driver).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 16:12: Bind repair receipt verification to the work lease. (authoring-run/7ade6dbf-8d60-4211-b8b0-85f8db2d658d - dbeca9fdd)
 
 - 2026-12-28 06:38: Trace restore refusal before workload access. (authoring-run/57f584c3-13ac-4f35-b452-90c25099f2a5 - 826c58775)
 

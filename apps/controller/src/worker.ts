@@ -3849,11 +3849,7 @@ export class ControllerWorker {
       ) {
         return { withdrawal: "pending" };
       }
-      const secrets = await this.resolveRevisionSecretContext(
-        revision,
-        "withdraw",
-        this.abort.signal,
-      );
+      const secrets = await this.resolveRevisionSecretContext(revision, { kind: "withdraw" });
       if ("result" in secrets) {
         // Only the independently required Harness source produces this result. Optional
         // withdrawn sources remain detached and cannot require retirement of a healthy Agent.
@@ -6492,7 +6488,10 @@ export class ControllerWorker {
       }
       const secretContext = refusal
         ? { result: { outcome: "permanent", code: refusal } as const }
-        : await this.resolveRevisionSecretContext(revision, "reconcile", this.abort.signal);
+        : await this.resolveRevisionSecretContext(revision, {
+            kind: "reconcile",
+            withClaimHeartbeat: (verify) => this.withClaimHeartbeat(claim, verify),
+          });
       if ("result" in secretContext) {
         if (active) {
           await this.finalizeActiveRevision(claim, revision, secretContext.result.code);

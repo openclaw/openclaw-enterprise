@@ -8,7 +8,7 @@ last_updated_session: "authoring-run/180af328-4a9c-4b24-b699-00b11ef5799e"
 
 ## Overview
 
-Console selects Slack Credential Sources and model authentication, then submits Configuration, credential references, and retained Preset bindings. OCC queues setup without placeholders. The worker creates Configuration and Agent and submits deployment for admission. Its handle tracks activation or failure; later deployments use separate handles.
+Console submits Configuration, credential references and Preset bindings. OCC queues setup without placeholders. The worker creates the Configuration and Agent. One job tracks the first deployment; later deployments have separate handles.
 See [worker reconciliation](controller-worker.md) and [Harness topology](harness-execution-topology.md).
 
 ## Entry Points
@@ -99,10 +99,7 @@ OCC validates Namespace repository selections before queueing. Undeliverable bin
 
 OCC stores the request and deduplication fingerprint in `agent_provisioning_work`, then queues `controller_work` with `work_kind = 'provisioning'`. The same actor, Namespace, and request ID return existing work; changed input conflicts. Configuration and Agent creation follow.
 
-For Gateway import, the request identifies a preview rather than supplying configuration or
-storage information. An exact replay uses the original work record, not temporary storage.
-A new Apply requires a matching owner-scoped preview and selection from protected storage;
-the shipped Drivers cannot supply one. It does not fall back to ordinary provisioning.
+Gateway import accepts a preview reference, not Configuration or storage details. Apply requires the owner's preview and protected selection. Shipped Drivers cannot supply them. OCC refuses instead of provisioning an empty Agent. Exact replay reads the original job.
 
 The `202` response contains `data.provisioning`, with the work ID and status URL. Public progress exposes result IDs and safe errors without input values or backend credentials.
 
@@ -116,7 +113,7 @@ creates a stopped Agent and records authentication, provider, plugin, repository
 workspace selections. It grants the Agent's service principal access to the planned Sources
 under the Source locks from the same claim check.
 
-The bundled worker uses Installation repository policy for saved selections and first deployment. A programmatic controller without this binding uses its registered repository Driver. After checking the claim and Namespace readiness, the worker checks saved selections. A refusal prevents Agent and revision creation. If the Configuration Driver already wrote the Configuration, normal recovery rules apply.
+After claim and Namespace checks, the worker validates repository selections against Installation policy, including at first deployment. Programmatic controllers without this binding use their registered repository Driver. Refusal prevents Agent and revision creation. Recovery covers earlier Configuration writes.
 
 Compute prepares credentials without loopback HTTP. Kubernetes
 `apps/controller/src/drivers/compute/kubernetes/index.ts:provisionAgentRuntimeCredentials`
@@ -143,13 +140,7 @@ marks provisioning `succeeded`.
 If the claim has an audit attempt ID, State stages `openclaw.controller_work.completed`
 for [delivery after commit](audit-ledger.md).
 
-For an import, `guardAgentProvisioning` reserves the Agent for its provisioning claim.
-An ordinary deployment, another first-deployment request, a cancellation, or a failed restore
-cannot release it. The worker looks up the restore by Agent before preparation and activation
-(`apps/controller/src/worker/revision-inputs.ts:revisionInitialState`). Only the matching first
-revision carries the restore reference. To release the hold, provisioning checks the two
-[storage receipts](../reference/drivers/compute.md#interface) with Compute and confirms
-the same revision is still active before it commits success.
+For imports, `guardAgentProvisioning` reserves the Agent for the original claim. Other deployments, cancellation and failure cannot release it. Before preparation and activation, `apps/controller/src/worker/revision-inputs.ts:revisionInitialState` checks the Agent. Only its first matching revision carries the restore reference. Before committing success and releasing the hold, provisioning verifies both [storage receipts](../reference/drivers/compute.md#interface) with Compute and confirms that revision remains active.
 
 The job reports the wait, success, or a safe deployment error. During rollout,
 Stop gives `REVISION_STOPPED`. Stop or Delete before handoff gives
@@ -168,19 +159,11 @@ A newer deployment leaves Create open without retry or link: the job identifies 
 superseded deployment. **Latest visible deployment** shows the recorded wait even when folded;
 a temporary read failure marks it last recorded, and a refused read clears it.
 
-Admission, status and retry return the stored client `requestId`, distinct from the HTTP
-`meta.requestId`. A missing or changed client ID preserves the original request and confirmed job.
-`apps/controller/src/console/agents/provisioning-job.mts:provisioningJob` parses the reply before
-`apps/controller/src/console/agents/create.mts:submitProvisioningAttempt` selects recovery.
-A malformed present `agentId` or `revisionId` makes even `failed` unknown. Create retains the job URL
-and request, disables Create, and offers `/retry` without a recovery link.
-`packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` returns `409` for a
-changed Agent lifecycle or existing deployment handoff. Before handoff, an expired Gateway
-import also returns `409`. Obtain a new preview and submit it with a new request ID.
-If the job retained a stopped Agent, delete it before reusing its name or choose
-a different name. Retry does not release the hold, reset attempts, or queue work.
-Refusal after an unknown outcome
-allows resending the original request ID.
+Admission, status and retry return the stored client `requestId`, not HTTP `meta.requestId`. Missing or changed client IDs preserve the request and confirmed job.
+`apps/controller/src/console/agents/provisioning-job.mts:provisioningJob` parses replies for
+`apps/controller/src/console/agents/create.mts:submitProvisioningAttempt`. A malformed present `agentId` or `revisionId` makes even `failed` uncertain. Create retains the job URL and request, disables Create and offers `/retry` without a recovery link. If retry refuses an unknown outcome, resend the original request ID.
+
+`packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` returns `409` after lifecycle changes, handoff or import expiry. Expiry preserves the hold and attempts without requeueing. Use a new preview and request ID. Delete a retained Agent before reusing its name or choose another name.
 
 With valid IDs, a missing, empty or non-string message does not invalidate a failure:
 `ProvisioningFailure` shows “Provisioning did not complete.” and retains the code and applicable
@@ -229,9 +212,9 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Debugging and Verification
 
-- Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). For a pre-handoff retry, POST an empty body to that URL plus `/retry`. Retry revalidates the plan. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
-- Status skips write-admission checks for repository selections, Plugin policy, runtime-image support, Compute planning and Harness compatibility. For a stored Source-backed job, it checks the caller's exact Source grant, a ready Source in the same Namespace, its TokenService owner and the selected Sandbox. If the Agent exists, status also checks its exact Source grant. Retry rechecks that Agent's repository selections before lifecycle checks and can refuse a readable job.
-- If a failed job's Credential Source or ServiceAccount was deleted, status and retry return `409`. Changed Driver IDs or Sandbox containment can give `503`. Caller-owned Configuration refusals name the setting without its value. Other Compute refusals use fixed public text. A worker refusal fails that attempt with `PROVISIONING_REJECTED` after inspecting earlier unsettled writes. An unobservable write still retries. Kubernetes provisioning requires explicit `dedicated`, because omission defaults to `embedded`.
+- Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). Before handoff, POST an empty body to that URL plus `/retry`. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
+- Status skips repository, Plugin, image, Compute and Harness admission checks. For Source-backed jobs, it checks the ready Namespace Source, TokenService owner, selected Sandbox and exact caller and existing Agent grants. Retry revalidates the plan, including Agent repositories before lifecycle checks. Readable jobs can fail retry.
+- Deleted Sources or ServiceAccounts on failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
 - Inspect `worker.completed`, `worker.error` and the `agent_provisioning` work metric. PostgreSQL job state lives in `occ.controller_work` and `occ.agent_provisioning_work`.
 - Use `tests/integration/postgres-agent-provisioning.test.ts` for persisted admission, deduplication, safe retry, retained outputs and authorization behavior.
 - Use Console browser coverage for channel Source selection before provisioning, reference reuse after failure and job-to-deployment navigation. The disposable Kubernetes fixture proves actual Driver handoff, not native enrollment, model execution or Slack replies.
