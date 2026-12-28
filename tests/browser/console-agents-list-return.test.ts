@@ -614,6 +614,37 @@ for (const [read, destination, controls] of [
   }
 }
 
+for (const path of ["**/auth/session", "**/namespaces"]) {
+  void test(`Retry after a failed ${path} keeps the earlier Agents visit too`, async (t) => {
+    const { page, first, second, listRead, listShown, rebuildList } = await openFilteredVisits(t);
+    await failVisitReads(page, path);
+    const [failure] = await Promise.all([
+      page.waitForResponse(path),
+      page.evaluate(() => globalThis.history.go(-1)),
+    ]);
+    assert.equal(failure.status(), 503);
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await retry.waitFor();
+    assert.equal(await page.locator(".agent-table").count(), 0);
+    await rebuildList(() => retry.click());
+    await listShown(second);
+    // The newly admitted second list can stay visible while the first one loads.
+    const earlier = await holdRequests(t, page, listRead, {
+      once: true,
+      method: "GET",
+      afterServer: true,
+    });
+    try {
+      await page.evaluate(() => globalThis.history.go(-2));
+      assert.equal((await earlier.requested)?.status(), 200);
+      assert.equal(await page.getByRole("link", { name: first.name, exact: true }).count(), 0);
+    } finally {
+      earlier.release();
+    }
+    await listShown(first);
+  });
+}
+
 void test("Back after Stop rebuilds the Agents list at the selected visit", async (t) => {
   const { page, overview, first, second, rebuildList, listShown, jumpToList } =
     await openFilteredVisits(t);
@@ -741,6 +772,33 @@ void test("A new Agents visit replaces the discarded Forward search", async (t) 
   await page.keyboard.press("Enter");
   await detailShown(first);
 });
+
+for (const control of ["Retry", "Refresh"]) {
+  void test(`${control} remembers an Agents link followed before reconnecting`, async (t) => {
+    const { page, first, listShown, detailShown, rebuildList } = await openFilteredVisits(t);
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await page.context().setOffline(true);
+    try {
+      await page.evaluate(() => globalThis.history.go(-2));
+      await page.getByRole("heading", { name: "Could not reach OpenClaw Enterprise" }).waitFor();
+      await Promise.all([
+        page.waitForEvent("requestfailed", (request) => request.url().endsWith("/auth/session")),
+        goBackToList(page, "Agents navigation"),
+      ]);
+      await retry.waitFor();
+      assert.equal(await page.locator(".agent-table").count(), 0);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    const recover = page.getByRole("button", { name: control, exact: true });
+    await rebuildList(() => recover.click());
+    await listShown(first, control === "Refresh" ? recover : undefined);
+    if (control === "Retry") {
+      await page.keyboard.press("Enter");
+      await detailShown(first);
+    }
+  });
+}
 
 void test("A new Agents visit replaces the Forward search after an offline jump", async (t) => {
   const { page, first, listShown, detailShown, rebuildList } = await openFilteredVisits(t);

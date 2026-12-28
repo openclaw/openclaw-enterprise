@@ -192,14 +192,14 @@ retains 403s. Reused deployment cells show **Reading deployment…** after 250 m
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
 
-`loadPage` clears previews on admission failure. **Retry** and **Refresh**
-require the same session, readable Namespace and fresh rows to restore the
-destination search. Evicted history visits start unfiltered. Reader movement,
-not the loading heading, cancels scroll and focus restoration.
+`loadPage` drops previews on admission failure. Temporary failures preserve
+each visit's search. Restoration requires the same session, readable Namespace
+and fresh rows. Evicted visits start unfiltered. Reader movement cancels
+scroll and focus restoration.
 
 Namespace switches recall searches after eviction. `discardForward` removes
 discarded searches by position, even offline (`drafts.mts:namespacesWith`).
-`loadPage` resolves unscoped sidebar links after Namespace admission.
+**Retry** and **Refresh** resolve offline sidebar links after Namespace admission.
 
 Version focus waits in its column during Back or tab-triggered rebuilds; Enter
 does nothing until the read settles. `collection.mts:fillRevisionCell` focuses
@@ -400,11 +400,11 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-28 15:56: Restore visits across temporary admission failures. (authoring-run/8e4f445d-403f-4d4a-8217-525495bf417c - c9536f0cb8d220ea5ff8b02fa77146146006b94d)
 - 2026-12-28 05:13: Separate list visits from stale previews. (authoring-run/308cec5f-df9d-4df2-9c90-817a24c1a7bd - 69bf630012b42ca4a1cfed8719512de061595559)
 - 2026-12-28 04:25: Recover the destination search after list errors. (authoring-run/0815b783-a0cd-4686-a560-338c13e86fb3 - 138f3a8b8b460d710d422cadd11a101c29d17781)
 - 2026-12-28 04:05: Keep searches across failed reloads. (authoring-run/dfe6c19c-706c-45f3-be40-cff3443ce83e - 78dcdf99bb6c35155c4724cf931c8be892722d6c)
 - 2026-12-28 03:48: Keep searches after failed rechecks. (authoring-run/4f782222-40ff-40a1-9ae5-21da1edffc37 - 7d8fb0a73dc75ade0d021fdc9768780088e462ed)
 - 2026-12-28 03:30: Readmit Agents visits on Retry. (authoring-run/1b09dca4-b7d2-4cf2-8498-ca0460f4cf4e - 1a1194eba23002d01e2ad1b96d1656f929d8efb5)
-- 2026-12-28 02:59: Preserve Agents returns through loading, Retry and Namespace switches. (authoring-run/84791c87-afb2-4e90-b3fe-65764979bbac - 0c5ae694218500ec2da4d8e74713e86684eb5d79)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.

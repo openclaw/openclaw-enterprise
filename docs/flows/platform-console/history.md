@@ -8,6 +8,7 @@ This record preserves the dated changes to the platform console request flow. Se
 
 ## Changelog
 
+- 2026-12-28 02:59: Preserve Agents returns through loading, Retry and Namespace switches. (authoring-run/84791c87-afb2-4e90-b3fe-65764979bbac - 0c5ae694218500ec2da4d8e74713e86684eb5d79)
 - 2026-12-28 01:48: Respect history misses and reader movement. (authoring-run/e3ea4c55-c0be-4121-aa5e-2caedb3b1b91 - da114b11edabccfd8f1b7c6324562e98b26c89cc)
 - 2026-12-28 01:17: Restore scroll and expire searches. (authoring-run/b32db139-f5c5-4ca9-884a-7b06c5d04690 - b96c31271e2ac6c6945d3872443aef46c303b2fc)
 - 2026-12-28 00:39: Restore each Agents list visit. (authoring-run/75510ef6-2f1f-429a-a2f5-9bd907a7acd4 - 826c58775ee6ce27229cd377b94cef0a8155577f)

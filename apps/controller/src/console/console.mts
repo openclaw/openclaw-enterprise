@@ -176,6 +176,7 @@ interface RetainedEntry {
 interface ListRetry {
   position: number | null;
   visit: (RetainedEntry & { view: null }) | null;
+  resolveLatest: boolean;
 }
 
 interface RetainedView {
@@ -1034,6 +1035,8 @@ const loadingMinimumMs = 300;
 // A return or refocus keeps its page until the recheck settles; past this delay it says so.
 const stillCheckingDelayMs = 1000;
 let mountedRouteKey: string | null = null;
+// Refresh on the offline shell must resolve the same unscoped link as Retry.
+let offlineListRetry: ListRetry | null = null;
 // The page whose shell is on screen. A held page keeps its own navigation and header.
 let shownFeature: Page | null = null;
 let shownPage: Exclude<ShellState["page"], undefined> = null;
@@ -1700,6 +1703,7 @@ function resetReads({
   retainedScrollY?: number | undefined;
 } = {}) {
   const resumeDrafts = drafts.suspend();
+  offlineListRetry = null;
   if (mountedViewState) {
     mountedViewState.deferredConfigurationFocus?.cancel.abort();
     delete mountedViewState.deferredConfigurationFocus;
@@ -1797,7 +1801,7 @@ function renderPendingNamespaceShell(feature: Page) {
   return shell;
 }
 
-function clearPrivate(offlineAccount: Session | null = null) {
+function clearPrivate(offlineAccount: Session | null = null, keepListVisits = false) {
   session = offlineAccount;
   backendsDenied = false;
   namespaces = [];
@@ -1806,8 +1810,9 @@ function clearPrivate(offlineAccount: Session | null = null) {
   observabilityOwner = null;
   installationAccessProbe = null;
   installationAdmin = null;
-  if (offlineAccount) {
+  if (offlineAccount || keepListVisits) {
     invalidatePreviews();
+    mountedRouteKey = null;
   } else {
     clearRetainedViews();
   }
@@ -2210,7 +2215,7 @@ async function loadPage({
   chatLinkFailure = null,
   agentsLanding = null,
   retrySearch = null,
-  retryListReturn = null,
+  retryListReturn = fromNavigation ? null : offlineListRetry,
 }: {
   fromNavigation?: boolean;
   reuseView?: boolean;
@@ -2290,8 +2295,11 @@ async function loadPage({
   const agentList = isAgentList(current);
   let listRoute = agentList && current.namespace ? targetAddress : null;
   const listPosition = agentList ? navigation.position : null;
+  const retryingList =
+    agentList && retryListReturn !== null && retryListReturn.position === listPosition;
+  // Refresh restores the search but keeps focus on its own button.
   const returningToList =
-    listRoute !== null && (restoreHistory !== null || retryListReturn !== null);
+    (listRoute !== null && restoreHistory !== null) || (retryingList && !fromRefresh);
   // Capture the current history return before resetting the previous load and its listeners.
   const continuingDraftFocus =
     resumingView &&
@@ -2398,7 +2406,10 @@ async function loadPage({
     }
     discardCreationOnExit = null;
   }
-  const listVisit = fromNavigation && !restoreHistory ? "latest" : "current";
+  const listVisit =
+    (fromNavigation && !restoreHistory) || (retryingList && retryListReturn.resolveLatest)
+      ? "latest"
+      : "current";
   let taken = knownPrivateState
     ? peekRetainedView(targetRetainedViewKey, listRoute ? listVisit : undefined)
     : null;
@@ -2410,11 +2421,7 @@ async function loadPage({
     forgetRetainedView(taken, listRoute !== null);
   }
   const retryVisit =
-    retryListReturn &&
-    retryListReturn.position === listPosition &&
-    retryListReturn.visit?.route === listRoute
-      ? retryListReturn.visit
-      : null;
+    retryingList && retryListReturn.visit?.route === listRoute ? retryListReturn.visit : null;
   const initialEntry = retryVisit ?? taken?.retained ?? null;
   // Only a fresh link can borrow the Namespace draft after its view expires.
   // Reloads and history misses must not take a different position's query.
@@ -2818,7 +2825,11 @@ async function loadPage({
       clearDrafts();
     }
     if (!owner || previousOwner !== owner || draftUserId !== owner) {
-      clearRetainedViews();
+      // A temporary public panel cleared the session and every preview. Its
+      // list positions still belong to the same draft owner after readmission.
+      if (previousOwner !== null || !owner || draftUserId !== owner) {
+        clearRetainedViews();
+      }
       observabilityUrl = null;
       observabilityOwner = null;
       installationAdmin = null;
@@ -2929,9 +2940,13 @@ async function loadPage({
       (namespacePath === null || !namespaces.some((item) => item.id === selectedNamespace));
     if (scopedNamespaceUnavailable) {
       retained = null;
-    } else if (agentList && !listRoute && selectedNamespace) {
-      // The offline sidebar has no Namespace. Resolve its visit only after
-      // admission selects a readable Namespace, never from the old shell.
+    } else if (
+      agentList &&
+      selectedNamespace &&
+      (!listRoute || (!knownPrivateState && !retained))
+    ) {
+      // The offline sidebar has no Namespace. A public error panel has no
+      // account. Resolve either visit only after both checks succeed.
       listRoute = routeKey(current, selectedNamespace);
       taken = peekRetainedView(listRoute, listVisit);
       retained = taken?.retained ?? null;
@@ -3911,8 +3926,13 @@ async function loadPage({
             view: null,
           }
         : null;
-    const listRetry = returningToList || visit ? { position: listPosition, visit } : null;
-    forgetRetainedView(taken, accessResolved && visit !== null);
+    const resolveLatest =
+      agentList && !listRoute && listVisit === "latest" && !isAccessRefusal(status);
+    const listRetry =
+      returningToList || visit || resolveLatest
+        ? { position: listPosition, visit, resolveLatest }
+        : null;
+    forgetRetainedView(taken, visit !== null);
     shownStandIn = null;
     if (status === 401) {
       if (confirming !== null) {
@@ -4960,6 +4980,7 @@ function showAdmissionUnavailable(
     // check again, and a 401 then still signs the tab out.
     clearPrivate(session);
     retainListDestination(retryListReturn);
+    offlineListRetry = retryListReturn?.resolveLatest ? retryListReturn : null;
     const shell = renderShell(current.feature, true, { recovery: false });
     panel(shell.view, UNREACHABLE_TITLE, UNREACHABLE_TEXT, "Retry", retryAdmission);
     shell.refresh.disabled = false;
@@ -4971,12 +4992,12 @@ function showAdmissionUnavailable(
     retry.focus();
     return;
   }
-  clearPrivate();
+  const { status } = requestFailure(error);
+  clearPrivate(null, !isAccessRefusal(status));
   if (unreachable(error)) {
     publicPanel(UNREACHABLE_TITLE, UNREACHABLE_TEXT, "Retry", retryAdmission);
     return;
   }
-  const { status } = requestFailure(error);
   if (!sessionChecked) {
     publicPanel(
       "Session unavailable",
