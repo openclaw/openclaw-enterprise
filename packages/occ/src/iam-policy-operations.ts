@@ -34,6 +34,8 @@ import type { BindingTarget } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
+type BindingGroup = string | { readonly scim: string };
+
 /**
  * The Installation `iam` configuration (RFC-0026), with the configuration's own names. OCC writes
  * each Role, Group, and binding as an ordinary IAM row with a configured ID prefix.
@@ -48,7 +50,7 @@ export interface InstallationIAMConfiguration {
   /** The configured Role that OCC binds to each creator on what it creates. */
   readonly ownerRole?: string;
   readonly roleBindings: readonly {
-    readonly group: string;
+    readonly group: BindingGroup;
     readonly role: string;
     readonly scope: "installation" | { readonly namespace: string };
   }[];
@@ -158,8 +160,24 @@ function configuredGroupId(name: string): string {
   return `${CONFIGURED_IAM_ID_PREFIXES.group}${name}`;
 }
 
+// Local configuration names cannot contain ':'. A directory Group keeps its
+// first approved name as its key across renames, deletion and policy reloads.
+export const scimGroupPrefix = CONFIGURED_IAM_ID_PREFIXES.group + "scim:";
+
+export function isConfiguredScimGroup(id: string): boolean {
+  return id.startsWith(scimGroupPrefix);
+}
+
+export function configuredScimGroupId(name: string): string {
+  return scimGroupPrefix + createHash("sha256").update(name).digest("hex");
+}
+
 /** A configured Group binding's ID: a digest, because configured names may contain `_`. */
-function configuredBindingId(group: string, role: string, namespaceId: string | undefined): string {
+function configuredBindingId(
+  group: BindingGroup,
+  role: string,
+  namespaceId: string | undefined,
+): string {
   const digest = createHash("sha256")
     .update(JSON.stringify([group, role, namespaceId ?? null]))
     .digest("hex")
@@ -262,9 +280,16 @@ function iamRolePermissions(permissions: readonly Permission[]): readonly Permis
   return Object.freeze(checked);
 }
 
+/** Active, approved directory Groups eligible for new configured grants. */
+export type ResolveScimGroups = (
+  unit: PlatformUnitOfWork,
+  ids: readonly string[],
+) => Promise<IAMConfiguredPolicy["groups"]>;
+
 interface IAMPolicyDependencies {
   readonly installationId: string;
   readonly configuration: InstallationIAMConfiguration | undefined;
+  readonly resolveScimGroups: ResolveScimGroups | undefined;
   readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly timestamp: () => string;
@@ -276,6 +301,7 @@ interface IAMPolicyDependencies {
 export function createIAMPolicyOperations({
   installationId,
   configuration,
+  resolveScimGroups,
   authority,
   transactions,
   timestamp,
@@ -641,6 +667,24 @@ export function createIAMPolicyOperations({
     });
   }
 
+  function directoryGroupIds(bindings = configuration?.roleBindings) {
+    return new Set(
+      bindings?.flatMap(({ group }) =>
+        typeof group === "string" ? [] : [configuredScimGroupId(group.scim)],
+      ),
+    );
+  }
+
+  const directoryIds = directoryGroupIds();
+
+  async function approvedGroups(state: PlatformUnitOfWork, ids = directoryIds) {
+    return ids.size && resolveScimGroups ? resolveScimGroups(state, [...ids]) : [];
+  }
+
+  function availableNamespace(namespace: Readonly<Namespace>): boolean {
+    return namespace.status === "provisioning" || namespace.status === "ready";
+  }
+
   async function applyIAMConfiguration(): Promise<void> {
     const driver = occBindingDriver("applyConfiguredPolicy");
     if (driver === undefined) {
@@ -649,25 +693,31 @@ export function createIAMPolicyOperations({
     await transactions.transact(async (state) => {
       await state.installations.holdIAMConfiguration("exclusive");
       const namespaces = await state.namespaces.listNamespaces();
-      const available = namespaces.filter(
-        (namespace) => namespace.status === "provisioning" || namespace.status === "ready",
-      );
-      const desired = configuredPolicy(available);
-      // A Namespace that cannot take new policy now, such as a failed one, keeps the configured
-      // bindings it has that the configuration still lists; Namespace deletion removes them with
-      // the rest of its policy.
-      const listed = new Set(configuredPolicy(namespaces).bindings.map(({ id }) => id));
-      const availableIds = new Set(available.map((namespace) => namespace.id));
       const current = await state.iamPolicy.listConfiguredPolicy();
-      const kept = current.bindings.filter(
-        (binding) =>
-          binding.namespaceId !== undefined &&
-          !availableIds.has(binding.namespaceId) &&
-          listed.has(binding.id),
-      );
+      const desired = configuredPolicy(namespaces, current.groups);
+      const available = new Set(namespaces.filter(availableNamespace).map(({ id }) => id));
+      const approved = new Set((await approvedGroups(state)).map(({ id }) => id));
+      const existing = new Map(current.bindings.map((binding) => [binding.id, binding]));
+      // Do not recreate a revoked binding while its Namespace is unavailable
+      // or its directory Group is unapproved.
+      const bindings = desired.bindings.flatMap((binding) => {
+        if (
+          (binding.namespaceId !== undefined && !available.has(binding.namespaceId)) ||
+          (isConfiguredScimGroup(binding.subjectId) && !approved.has(binding.subjectId))
+        ) {
+          return existing.get(binding.id) ?? [];
+        }
+        return binding;
+      });
+      // SCIM can adopt a configured Group without changing its local ID.
+      // Removing its last grant must leave the directory's roster intact.
+      const declared = new Set(desired.groups.map(({ id }) => id));
+      const omitted = current.groups.filter(({ id }) => !declared.has(id));
+      const linked = new Set(await state.iamPolicy.scimLinkedGroupIds(omitted.map(({ id }) => id)));
       const policy: IAMConfiguredPolicy = {
         ...desired,
-        bindings: [...desired.bindings, ...kept],
+        groups: [...desired.groups, ...omitted.filter(({ id }) => linked.has(id))],
+        bindings,
       };
       // The first startup must preserve the migration's grants. A failed check rolls
       // back the marker too. Later configuration changes may revoke chat independently.
@@ -690,6 +740,28 @@ export function createIAMPolicyOperations({
       );
       await auditConfiguredPolicy(state, installationId, changes, "installation_configuration");
     });
+  }
+
+  /** First sync holds the configuration lock. Apply only grants for the new
+   * subject, without restoring unrelated policy removed since this API started. */
+  async function bindScimGroup(state: PlatformUnitOfWork, subjectId: string): Promise<void> {
+    if (!directoryIds.has(subjectId)) {
+      return;
+    }
+    const driver = occBindingDriver("applyConfiguredPolicy");
+    if (driver === undefined) {
+      return;
+    }
+    const current = await state.iamPolicy.listConfiguredPolicy();
+    const namespaces = (await state.namespaces.listNamespaces()).filter(availableNamespace);
+    const grants = configuredPolicy(namespaces, current.groups).bindings.filter(
+      (binding) => binding.subjectId === subjectId,
+    );
+    const policy = { ...current, bindings: [...current.bindings, ...grants] };
+    const changes = await iamPolicyOperation(() =>
+      driver.applyConfiguredPolicy!({ policy: state.iamPolicy }, { policy }),
+    );
+    await auditConfiguredPolicy(state, installationId, changes, "installation_configuration");
   }
 
   /**
@@ -740,10 +812,14 @@ export function createIAMPolicyOperations({
     if (driver === undefined || configuration === undefined) {
       return;
     }
+    const bindings = configuration.roleBindings.filter(
+      ({ scope }) => scope !== "installation" && scope.namespace === namespace.name,
+    );
+    const groups = await approvedGroups(state, directoryGroupIds(bindings));
     const changes = await iamPolicyOperation(() =>
       driver.applyConfiguredPolicy!(
         { policy: state.iamPolicy },
-        { policy: configuredPolicy([namespace]), namespaceId: namespace.id },
+        { policy: configuredPolicy([namespace], groups), namespaceId: namespace.id },
       ),
     );
     await auditConfiguredPolicy(state, actorId, changes, "namespace_create");
@@ -819,16 +895,30 @@ export function createIAMPolicyOperations({
    * Group binding in its scope. A binding that names a Namespace is written for each of
    * `namespaces` with that name.
    */
-  function configuredPolicy(namespaces: readonly Readonly<Namespace>[]): IAMConfiguredPolicy {
+  function configuredPolicy(
+    namespaces: readonly Readonly<Namespace>[],
+    existing: IAMConfiguredPolicy["groups"],
+  ): IAMConfiguredPolicy {
+    // SCIM owns these Groups even after the last grant is removed. A pending
+    // grant must never create a local Group that first sync could take over.
+    const directory = existing.filter(({ id }) => isConfiguredScimGroup(id));
     if (configuration === undefined) {
-      return Object.freeze({ roles: [], groups: [], bindings: [] });
+      return Object.freeze({ roles: [], groups: directory, bindings: [] });
     }
-    const groupNames = new Set([
-      ...configuration.defaultUserGroups,
-      ...configuration.roleBindings.map((binding) => binding.group),
-    ]);
+    const byId = new Map(existing.map((group) => [group.id, group]));
+    const groupNames = new Set(configuration.defaultUserGroups);
     const bindings: AccessBinding[] = [];
     for (const { group, role, scope } of configuration.roleBindings) {
+      let subjectId: string;
+      if (typeof group === "string") {
+        groupNames.add(group);
+        subjectId = configuredGroupId(group);
+      } else {
+        subjectId = configuredScimGroupId(group.scim);
+        if (!byId.has(subjectId)) {
+          continue;
+        }
+      }
       const namespaceIds =
         scope === "installation"
           ? [undefined]
@@ -840,7 +930,7 @@ export function createIAMPolicyOperations({
           id: configuredBindingId(group, role, namespaceId),
           ...(namespaceId === undefined ? {} : { namespaceId }),
           subjectKind: "group",
-          subjectId: configuredGroupId(group),
+          subjectId,
           roleId: configuredRoleId(role),
         });
       }
@@ -851,7 +941,15 @@ export function createIAMPolicyOperations({
         name: role.id,
         permissions: role.permissions,
       })),
-      groups: [...groupNames].map((name) => ({ id: configuredGroupId(name), name })),
+      groups: [
+        ...directory,
+        // A configured Group adopted by SCIM can have a new display name.
+        // Reconciliation sets the name only when it creates the Group.
+        ...[...groupNames].map((name) => {
+          const id = configuredGroupId(name);
+          return byId.get(id) ?? { id, name };
+        }),
+      ],
       bindings,
     });
   }
@@ -1127,6 +1225,7 @@ export function createIAMPolicyOperations({
     getIAMServicePrincipal,
     createIAMServicePrincipal,
     applyIAMConfiguration,
+    bindScimGroup,
     bindCreator,
     applyConfiguredPolicy,
     occBindingDriver,

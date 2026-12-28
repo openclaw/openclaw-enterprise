@@ -127,6 +127,7 @@ function accessBindingFromRow(row: PostgresRow): Readonly<AccessBinding> {
 export interface PostgresIAMPolicyDeps {
   readonly requireInitialized: () => Promise<unknown>;
   readonly lockNamespace: NamespaceRepository["lockNamespace"];
+  readonly scimLinkedGroupIds: PlatformUnitOfWork["iamPolicy"]["scimLinkedGroupIds"];
 }
 
 export function postgresIAMPolicy(
@@ -380,6 +381,7 @@ export function postgresIAMPolicy(
       );
       return deleted.rowCount === 1;
     },
+    scimLinkedGroupIds: deps.scimLinkedGroupIds,
     listConfiguredPolicy: async () => {
       const roles = decodeQueryRows(
         await client.query(
