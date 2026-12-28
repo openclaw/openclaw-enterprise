@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/bb6d2f91-ee83-42ae-acf0-d25d3723327b
+last_updated_session: authoring-run/56fba6e9-de14-45fd-80fc-3bc03fa73a4d
 ---
 
 # Gateway backup check flow
@@ -87,7 +87,8 @@ unchecked. No provisioning request follows.
 Preview reads the primary configuration declared in the verified manifest.
 For `$include`, `internal/occcli/agent_import_includes.go:readArchivedIncludes`
 scans the same copy once more. It selects explicit configuration assets and
-configuration files declared as covered by the archived state directory.
+configuration files declared as covered by the archived state or a configured workspace.
+A workspace covered by state may enclose a declared fragment; it does not declare other files.
 Overlapping asset roots, conflicting skipped declarations and tar members
 that alias a selected file are refused. Other payload files are not configuration. Resolution uses archived POSIX names
 only. Missing, ambiguous, cyclic, non-JSON or unsupported references stop
@@ -138,6 +139,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 02:50: Recognize stock workspace ownership for declared config fragments (authoring-run/56fba6e9-de14-45fd-80fc-3bc03fa73a4d - e21d4ee9eaf736040018cb2525b86d4b02455e4d)
 
 - 2026-12-28 01:34: Reject overlapping config claims and aliased members before projection (authoring-run/bb6d2f91-ee83-42ae-acf0-d25d3723327b - 9d0740372edc38bd38a74adda4e529ef465f0bc5)
 

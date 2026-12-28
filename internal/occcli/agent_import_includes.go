@@ -54,30 +54,52 @@ func (m importManifest) unambiguousAssets() bool {
 	return true
 }
 
-func (m importManifest) stateCovers(source, display string) bool {
-	if !withinConfigDir(m.Paths.State, source) {
-		return false
-	}
-	stateAsset := false
-	for _, a := range m.Assets {
-		if a.Kind == "state" && a.Source == m.Paths.State {
-			stateAsset = true
-			break
-		}
-	}
-	if !stateAsset {
-		return false
-	}
-	// Stock shortens coveredBy relative to the source home; never expand it here.
-	if display == "" || display == m.Paths.State {
+// The source home is not available. Compare the producer's display spelling
+// against the one actual owning asset; never resolve the spelling locally.
+func configCoverMatches(owner, display string) bool {
+	if display == owner {
 		return true
 	}
 	for _, prefix := range []string{"~", "$OPENCLAW_HOME"} {
 		if display == prefix {
 			return true
 		}
-		if suffix, ok := strings.CutPrefix(display, prefix+"/"); ok && suffix != "" && strings.HasSuffix(m.Paths.State, "/"+suffix) {
+		if suffix, ok := strings.CutPrefix(display, prefix+"/"); ok && suffix != "" && strings.HasSuffix(owner, "/"+suffix) {
 			return true
+		}
+	}
+	return false
+}
+
+func (m importManifest) declaredWorkspace(source string) bool {
+	if !m.Options.IncludeWorkspace {
+		return false
+	}
+	found := false
+	for _, ws := range m.Paths.Workspaces {
+		if configPathsOverlap(strings.ToLower(path.Clean(ws)), strings.ToLower(source)) {
+			if ws != source || found {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+// unambiguousAssets has already established disjoint canonical payloads.
+// An implicit primary config and a covered workspace require the state owner;
+// an explicitly declared covered config may also belong to a workspace asset.
+func (m importManifest) configCover(source, display string, allowWorkspace bool) bool {
+	for _, a := range m.Assets {
+		if !withinConfigDir(a.Source, source) {
+			continue
+		}
+		switch {
+		case a.Kind == "state" && a.Source == m.Paths.State:
+			return display == "" || configCoverMatches(a.Source, display)
+		case allowWorkspace && a.Kind == "workspace" && m.declaredWorkspace(a.Source):
+			return configCoverMatches(a.Source, display)
 		}
 	}
 	return false
@@ -128,7 +150,7 @@ func (m importManifest) configMembers(root string) (map[string]string, error) {
 		if s.Kind != "config" {
 			continue
 		}
-		if s.Reason != "covered" || s.CoveredBy == "" || !m.stateCovers(s.Source, s.CoveredBy) {
+		if s.Reason != "covered" || s.CoveredBy == "" || !m.configCover(s.Source, s.CoveredBy, true) {
 			return nil, errConfigProvenance
 		}
 		if err := add(s.Source); err != nil {
@@ -137,24 +159,29 @@ func (m importManifest) configMembers(root string) (map[string]string, error) {
 	}
 	// Stock full backups need not list the primary config separately from state.
 	if members[strings.ToLower(m.payload(root))] != root {
-		if !m.stateCovers(root, "") {
+		if !m.configCover(root, "", false) {
 			return nil, errConfigProvenance
 		}
 		if err := add(root); err != nil {
 			return nil, err
 		}
 	}
-	// A skipped non-config claim is not evidence of config ownership, even
-	// if its source path also appears as (or encloses) a candidate fragment.
+	// A workspace covered by state is a directory, not a second owning asset.
+	// It can enclose an already declared config, never add one to the inventory.
 	for _, s := range m.Skipped {
 		if s.Kind == "config" {
 			continue
 		}
 		key := strings.ToLower(m.payload(s.Source))
-		for selected := range members {
-			if configPathsOverlap(key, selected) {
-				return nil, errConfigProvenance
+		for selected, source := range members {
+			if !configPathsOverlap(key, selected) {
+				continue
 			}
+			if s.Kind == "workspace" && s.Reason == "covered" && s.CoveredBy != "" &&
+				withinConfigDir(s.Source, source) && m.declaredWorkspace(s.Source) && m.configCover(s.Source, s.CoveredBy, false) {
+				continue
+			}
+			return nil, errConfigProvenance
 		}
 	}
 	return members, nil

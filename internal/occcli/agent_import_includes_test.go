@@ -188,3 +188,42 @@ func TestGatewayArchivedConfigRegularMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestGatewayArchivedConfigWorkspaceCovers(t *testing.T) {
+	const head = `{"archiveRoot":"capture","paths":{"configPath":"/cfg/root","stateDir":"/cfg/state","workspaceDirs":["WORK"]},"options":{"includeWorkspace":true},"assets":[{"kind":"config","sourcePath":"/cfg/root","archivePath":"capture/payload/posix/cfg/root"},{"kind":"state","sourcePath":"/cfg/state","archivePath":"capture/payload/posix/cfg/state"}`
+	workspace := strings.ReplaceAll(head+`,{"kind":"workspace","sourcePath":"WORK","archivePath":"capture/payload/posixWORK"}],"skipped":[{"kind":"config","sourcePath":"WORK/part","reason":"covered","coveredBy":"~/work"}]}`, "WORK", "/cfg/work")
+	nested := strings.ReplaceAll(head+`],"skipped":[{"kind":"config","sourcePath":"WORK/part","reason":"covered","coveredBy":"$OPENCLAW_HOME/state"},{"kind":"workspace","sourcePath":"WORK","reason":"covered","coveredBy":"~/state"}]}`, "WORK", "/cfg/state/work")
+	for _, tc := range []struct {
+		name, manifest string
+		accept         bool
+	}{
+		{"workspace", workspace, true}, {"state-workspace", nested, true},
+		{"not-configured", strings.Replace(workspace, `["/cfg/work"]`, "[]", 1), false},
+		{"disabled", strings.Replace(workspace, "true", "false", 1), false},
+		{"wrong-workspace-cover", strings.Replace(workspace, "~/work", "~/state", 1), false},
+		{"wrong-state-cover", strings.Replace(nested, "~/state", "~/work", 1), false},
+		{"missing-workspace", strings.Replace(nested, `"covered","coveredBy":"~/state"`, `"missing","coveredBy":"~/state"`, 1), false},
+		{"case-alias", strings.Replace(nested, `["/cfg/state/work"]`, `["/cfg/state/Work"]`, 1), false},
+		{"overlapping-workspaces", strings.Replace(nested, `["/cfg/state/work"]`, `["/cfg/state/work","/cfg/state/work/nested"]`, 1), false},
+		{"workspace-not-an-asset", strings.Replace(workspace, `"kind":"workspace"`, `"kind":"agent"`, 1), false},
+		{"fragment-owner-is-state-not-workspace", strings.Replace(nested, "$OPENCLAW_HOME/state", "~/work", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m importManifest
+			if err := json.Unmarshal([]byte(tc.manifest), &m); err != nil {
+				t.Fatal(err)
+			}
+			files, err := m.configMembers("/cfg/root")
+			if !tc.accept {
+				if !errors.Is(err, errConfigProvenance) {
+					t.Fatal("invalid workspace cover accepted")
+				}
+				return
+			}
+			ws := m.Paths.Workspaces[0]
+			if err != nil || len(files) != 2 || files[m.payload(ws+"/part")] != ws+"/part" || files[m.payload(ws+"/other")] != "" {
+				t.Fatal("only the explicitly declared fragment should be eligible")
+			}
+		})
+	}
+}

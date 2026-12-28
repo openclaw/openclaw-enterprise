@@ -19,20 +19,32 @@ type gatewayConfigAsset struct {
 	Source  string `json:"sourcePath"`
 	Archive string `json:"archivePath"`
 }
+type gatewayArchiveRoot struct {
+	Root string `json:"archiveRoot"`
+}
+type gatewayConfigPaths struct {
+	Config string `json:"configPath"`
+	Source string `json:"configSourcePath"`
+	State  string `json:"stateDir"`
+}
 type gatewayArchiveHeader struct {
-	Root  string `json:"archiveRoot"`
-	Paths struct {
-		Config string `json:"configPath"`
-		Source string `json:"configSourcePath"`
-		State  string `json:"stateDir"`
-	} `json:"paths"`
+	gatewayArchiveRoot
+	Paths   gatewayConfigPaths `json:"paths"`
 	Options struct {
 		OnlyConfig *bool `json:"onlyConfig"`
 	} `json:"options"`
 }
 
+// Interpret workspace coverage only when resolving includes, not in --check.
 type importManifest struct {
-	gatewayArchiveHeader
+	gatewayArchiveRoot
+	Paths struct {
+		gatewayConfigPaths
+		Workspaces []string `json:"workspaceDirs"`
+	} `json:"paths"`
+	Options struct {
+		IncludeWorkspace bool `json:"includeWorkspace"`
+	} `json:"options"`
 	Assets  []gatewayConfigAsset `json:"assets"`
 	Skipped []struct {
 		Kind      string `json:"kind"`
@@ -42,7 +54,7 @@ type importManifest struct {
 	} `json:"skipped"`
 }
 
-func (m gatewayArchiveHeader) payload(source string) string {
+func (m gatewayArchiveRoot) payload(source string) string {
 	return m.Root + "/payload/posix" + source
 }
 
@@ -107,7 +119,7 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 		return "", nil, errors.New("settings preview requires a strict JSON configuration object")
 	}
 	if hasConfigInclude(config) {
-		m := importManifest{gatewayArchiveHeader: manifest}
+		var m importManifest
 		if json.Unmarshal(manifestData, &m) != nil {
 			return "", nil, errConfigProvenance
 		}

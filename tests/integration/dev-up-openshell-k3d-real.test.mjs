@@ -35,7 +35,10 @@ import {
 } from "../helpers/openshell-owner-session.mjs";
 import { firstAgentComposeImages } from "../helpers/local-first-agent-stack.mjs";
 import { localOpenShellGatewayOptions } from "../helpers/local-openshell-gateway.mjs";
-import { verifyArchivedIncludes } from "../helpers/gateway-import-includes.mjs";
+import {
+  verifyArchivedIncludes,
+  verifyWorkspaceCoveredIncludes,
+} from "../helpers/gateway-import-includes.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
 import { waitForKubectlForwardPort } from "../helpers/kubectl-forward-port.ts";
@@ -719,7 +722,7 @@ test(
     assert.equal(decisions.get("agents.defaults.verboseDefault"), "kept");
     assert.equal(decisions.get("gateway.bind"), "replaced");
     assert.equal(decisions.get("env"), "omitted");
-    await verifyArchivedIncludes({
+    const includeOptions = {
       root,
       home,
       marker: privateMarker,
@@ -741,7 +744,9 @@ test(
           (url) => preview(url, file),
           "high",
         ),
-    });
+    };
+    await verifyArchivedIncludes(includeOptions);
+    await verifyWorkspaceCoveredIncludes(includeOptions);
     assert.deepEqual(await readdir(scratch), []);
     // A well-formed but absent Source must reach OCC. A local-only projection
     // cannot establish the caller's right to use it in this Namespace.
