@@ -153,7 +153,9 @@ export async function verifyWorkspaceCoveredIncludes({
         assert.ok(
           created.verified === true &&
             typeof created.archiveRoot === "string" &&
-            /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/u.test(created.archiveRoot),
+            /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}[+-]\d{2}-\d{2}-openclaw-backup$/u.test(
+              created.archiveRoot,
+            ),
           "expected verified stock archive",
         );
         // Inspect only the manifest of the fixture's own stock-created archive.
