@@ -334,6 +334,8 @@ import {
   checkContainmentRetirementRetry,
   checkContainmentStopOrder,
   checkForeignWorkloadPodRefusal,
+  checkGatewayDrainClockAdvance,
+  checkGatewayDrainClockRollback,
   checkGatewayDrainYield,
   checkProviderStopTermination,
   checkRefusedCandidateStopOrder,
@@ -8784,6 +8786,13 @@ test(
   "an Agent stop's Gateway drain yields to due work and keeps the Harness until it ends",
   checkGatewayDrainYield,
 );
+
+test(
+  "a Gateway drain yields to new work after the wall clock moves back",
+  checkGatewayDrainClockRollback,
+);
+
+test("a Gateway drain completes after the wall clock moves forward", checkGatewayDrainClockAdvance);
 
 test(
   "stopping a provider-owned Kubernetes revision waits for Sandbox workload termination",
