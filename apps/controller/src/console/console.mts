@@ -1304,6 +1304,11 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
   }
   const route = navigation.retainedViewKey(mountedRouteKey);
   const position = mountedViewState?.agentListPosition;
+  // A Retry can leave the position in the cache. Move it to the end so a
+  // fresh link finds this visit even when clearing Search removed the draft.
+  if (typeof position === "number") {
+    retainedViews.delete(position);
+  }
   retainEntry(position ?? route, {
     route,
     owner,

@@ -876,6 +876,24 @@ void test("Back from a refused Credentials page keeps both Agents searches", asy
   await listShown(first);
 });
 
+void test("A fresh Agents link remembers a search cleared after Retry", async (t) => {
+  const { page, first, second, search, listShown, detailShown, rebuildList, agents } =
+    await openFilteredVisits(t);
+  await failVisitReads(page, "**/namespaces");
+  await page.evaluate(() => globalThis.history.go(-3));
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await retry.waitFor();
+  await rebuildList(() => retry.click());
+  await listShown(first);
+  await search.fill("");
+  await page.evaluate(() => globalThis.history.go(3));
+  await detailShown(second);
+  await goBackToList(page, "Agents navigation");
+  await search.waitFor();
+  assert.equal(await search.inputValue(), "");
+  assert.equal(await page.locator(".agent-table tbody tr").count(), agents.length);
+});
+
 void test("A fresh Agents link after Stop respects Home during the list read", async (t) => {
   const { page, overview, second, listRead, search } = await openFilteredVisits(t);
   await page.getByRole("button", { name: "Stop Agent", exact: true }).first().click();
