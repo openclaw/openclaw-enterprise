@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-28"
-last_updated_session: "authoring-run/180af328-4a9c-4b24-b699-00b11ef5799e"
+last_updated_session: "authoring-run/b1309d7b-04d7-499d-a8c7-f7a4aa81fdcb"
 ---
 
 # Agent provisioning flow
@@ -212,6 +212,11 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Debugging and Verification
 
+- The settled-receipt expiry case in `tests/integration/postgres-agent-provisioning-import.test.ts`
+  checks the interval after the Driver write and its OCC receipt, but before the Configuration
+  row exists. In that interval expiry permits cleanup of the exact document, not a new
+  Configuration, Agent or revision. This differs from losing the Driver reply before settlement.
+
 - Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). Before handoff, POST an empty body to that URL plus `/retry`. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
 - Status skips repository, Plugin, image, Compute and Harness admission checks. For Source-backed jobs, it checks the ready Namespace Source, TokenService owner, selected Sandbox and exact caller and existing Agent grants. Retry revalidates the plan, including Agent repositories before lifecycle checks. Readable jobs can fail retry.
 - Deleted Sources or ServiceAccounts on failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
@@ -234,6 +239,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-28 17:03: Trace the settled Configuration receipt expiry case. (authoring-run/b1309d7b-04d7-499d-a8c7-f7a4aa81fdcb - 7ca91072a8e731bd308568e39e107e53a1c390e4)
 - 2026-12-28 16:13: Distinguish settlement and cleanup of a dispatched write from admission of an expired import retry. (authoring-run/180af328-4a9c-4b24-b699-00b11ef5799e - dbeca9fdd9c37af61013c8824d6cc548f7304d8b)
 - 2026-12-28 07:56: Condense credential admission and deployment handoff guidance. (authoring-run/bd749733-0fdf-4f4b-9ced-ceaed28d6615 - a5e3205ac117c07252511aa1e901bc5de56ad8ea)
 - 2026-12-28 06:58: Trace the Gateway import hold and receipt checks (authoring-run/bb3c9345-6aa2-4bbe-be89-1deee502484e - 7207df2f88ef0364f4993170782072587ea5bb0a)

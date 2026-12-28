@@ -8,6 +8,7 @@ import { createHarnessConfiguration } from "../helpers/harness-configuration.ts"
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { openShellDelivery } from "./postgres-agent-provisioning-dependency-cases.ts";
 import { exerciseClaimedGatewayRepair } from "./postgres-agent-provisioning-repair-claim-case.ts";
+import { exerciseSettledConfigurationExpiry } from "./postgres-agent-provisioning-settled-write-case.ts";
 import { exerciseGatewayImportHandoff } from "./postgres-agent-provisioning-restore-case.ts";
 import {
   createFixture,
@@ -87,4 +88,11 @@ test(
   { ...requiresPostgres, timeout: 60_000 },
   async (context) =>
     exerciseClaimedGatewayRepair(context, await openShellDelivery(context, true), "shutdown"),
+);
+
+test(
+  "expired Gateway import compensates a Configuration whose exact receipt was already settled",
+  { ...requiresPostgres, timeout: 60_000 },
+  async (context) =>
+    exerciseSettledConfigurationExpiry(context, await openShellDelivery(context, true)),
 );

@@ -679,7 +679,8 @@
         "claimed Gateway repair keeps its lease during a slow receipt read",
         "claimed Gateway repair refuses preparation when the receipts are rejected",
         "claimed Gateway repair aborts a blocked receipt read when its database lease expires",
-        "claimed Gateway repair aborts a blocked receipt read on worker shutdown"
+        "claimed Gateway repair aborts a blocked receipt read on worker shutdown",
+        "expired Gateway import compensates a Configuration whose exact receipt was already settled"
       ],
       "ownership": {
         "cases": {
@@ -687,7 +688,8 @@
           "claimed Gateway repair keeps its lease during a slow receipt read": "agent/deploy",
           "claimed Gateway repair refuses preparation when the receipts are rejected": "agent/deploy",
           "claimed Gateway repair aborts a blocked receipt read when its database lease expires": "agent/deploy",
-          "claimed Gateway repair aborts a blocked receipt read on worker shutdown": "agent/deploy"
+          "claimed Gateway repair aborts a blocked receipt read on worker shutdown": "agent/deploy",
+          "expired Gateway import compensates a Configuration whose exact receipt was already settled": "agent/first-start"
         }
       }
     },
