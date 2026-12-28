@@ -491,6 +491,66 @@ test(
       const job = required(await fixture.state.read((s) => s.provisioning.findByWorkId(workId)));
       assert.equal(job.plan.gatewayRestore, undefined);
       assert.equal(job.plan.reservedAgentId, undefined);
+
+      // Drain the handoff worker before Stop so the first revision cannot activate in between.
+      await fixture.stopWorker();
+      const { AgentResponse, AgentDeploymentStatusResponse } =
+        await import("../../packages/contracts/src/api/resources.ts");
+      const agentId = required(handed.agentId);
+      const revisionId = required(handed.revisionId);
+      const configurationId = required(handed.configurationId);
+      const original = { workId, agentId, revisionId, configurationId };
+      const agentPath = `/namespaces/${ns}/agents/${agentId}`;
+      const stopped = await fixture.requestChecked(AgentResponse, "POST", `${agentPath}/stop`);
+      assert.equal(stopped.status, 202);
+      assert.partialDeepStrictEqual(stopped.data, {
+        id: agentId,
+        configurationId,
+        desiredRuntimeState: "stopped",
+      });
+      assert.equal(stopped.data.activeRevisionId, undefined);
+
+      // The original job must report the stopped deployment, not a pre-handoff cancellation.
+      await fixture.startWorker();
+      const settled = await waitFor(
+        "the original ordinary provisioning job to settle",
+        async () => {
+          const observed = await fixture.requestChecked(
+            AgentProvisioningStatusResponse,
+            "GET",
+            url,
+          );
+          assert.equal(observed.status, 200);
+          return observed.data.status === "failed" || observed.data.status === "succeeded"
+            ? observed.data
+            : undefined;
+        },
+        30_000,
+      );
+      assert.partialDeepStrictEqual(settled, { ...original, status: "failed" });
+      assert.deepEqual(settled.error, {
+        code: "REVISION_STOPPED",
+        message: "The Agent was stopped before its first deployment finished.",
+      });
+      const deployment = await fixture.requestChecked(
+        AgentDeploymentStatusResponse,
+        "GET",
+        `${agentPath}/deployments/${revisionId}`,
+      );
+      assert.equal(deployment.status, 200);
+      assert.partialDeepStrictEqual(deployment.data, {
+        agentId,
+        deploymentId: revisionId,
+        status: "failed",
+        error: { code: "REVISION_STOPPED" },
+      });
+      const finished = required(
+        await fixture.state.read((s) => s.provisioning.findWithWork(workId)),
+      );
+      assert.partialDeepStrictEqual(finished, {
+        record: { ...original, status: "failed" },
+        work: { idempotencyKey: workId, state: "failed_permanent", reasonCode: "REVISION_STOPPED" },
+      });
     } finally {
       await fixture.stopWorker();
     }
