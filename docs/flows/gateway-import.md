@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/3fe6024d-ea6d-4727-9068-03a609869f02
+last_updated_session: authoring-run/bf905ecd-f4fa-4d6e-9b8d-0b3f5ace1a34
 ---
 
 # Gateway backup check and credential preparation flow
@@ -9,10 +9,10 @@ last_updated_session: authoring-run/3fe6024d-ea6d-4727-9068-03a609869f02
 ## Overview
 
 An operator checks a local Gateway archive against the selected Installation's
-provisioning prerequisites. The CLI can also review workspace files locally,
-measure the target package without uploading, validate an unsaved Agent draft,
-enroll a fresh key or check a Source. It never uploads the backup, binds a
-Source or creates an Agent.
+provisioning prerequisites. The CLI can review workspace files locally, validate
+an unsaved Agent draft, enroll a fresh key or check a Source. The worker refuses
+new target version checks because it cannot verify admission commissioning.
+The CLI does not upload the backup, bind a Source or create an Agent.
 
 ## Entry Points
 
@@ -31,10 +31,15 @@ graph TD
   Metadata --> Grants{"Agent and Configuration create?"}
   Grants -->|Denied| C
   Grants -->|Allowed| Queue["Queue actor-scoped work under Namespace lock"]
-  Queue --> Job["Worker reauthorizes and measures immutable image"]
-  Job --> Cleanup["Delete owned Job and wait for Pods to disappear"]
-  Cleanup --> Result["Recheck image and authority, then store version"]
-  Result --> Read["Owner polls and compares package versions"]
+  Queue --> Started{"Prior dispatch intent?"}
+  Started -->|No| Recheck{"Worker confirms both grants?"}
+  Recheck -->|No| Deny["Report denial or dependency failure"]
+  Recheck -->|Yes| Refuse["Record non-creation and commissioning refusal"]
+  Refuse --> Read["Release slot and return refusal on owner lookup"]
+  Started -->|Yes| Cleanup["Withhold unpublished result and reconcile cleanup"]
+  Cleanup --> Pending{"Cleanup verified?"}
+  Pending -->|No| Retry["Defer cleanup without another dispatch"]
+  Pending -->|Yes| Failed["Record failure without a version"]
   Review{"Review workspace?"} -->|No| Enroll{"Fresh enrollment?"}
   Enroll -->|Yes| Access["Refuse a used receipt and check Source create access"]
   Enroll -->|No| A["Read selected Namespace"]
@@ -225,7 +230,7 @@ Cleanup precedes output. Review does not select or restore any file.
 archive locally. POST sends only the version and reusable request ID.
 `packages/occ/src/agent-provisioning-requests.ts:checkGatewayImportVersion`
 requires both create grants, Namespace readiness and Compute support. Under the
-Namespace lock, exact replay reuses work; changed input conflicts. A second
+Namespace lock, exact replay reuses work; changed input conflicts. While the slot is occupied, a different
 request gets a wait-and-retry conflict without the active request's identity.
 [0166](../../migrations/0166_gateway_version_checks.sql) adds the version fields
 and limits active checks. Ordinary writes do not require those fields. GET
@@ -289,6 +294,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 02:35: Show commissioning refusal and cleanup of earlier work (authoring-run/bf905ecd-f4fa-4d6e-9b8d-0b3f5ace1a34 - f869f64d82a44e6f2c72f04478e54a8b563c281e)
 
 - 2026-12-28 01:31: Resolve declared archive includes for unsaved settings only (authoring-run/3fe6024d-ea6d-4727-9068-03a609869f02 - bc62168627c28d7c639ca34f8a6573b6c611c8a6)
 
