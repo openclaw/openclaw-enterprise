@@ -728,6 +728,26 @@ void test("Back from a failed admission restores scroll unless the reader moved"
   }
 });
 
+void test("A fresh Agents link after Stop respects Home during the list read", async (t) => {
+  const { page, overview, second, listRead, search } = await openFilteredVisits(t);
+  await page.getByRole("button", { name: "Stop Agent", exact: true }).first().click();
+  await confirmAgentAction(page, "Stop this Agent?", "Stop");
+  await overview.getByText("Stop requested", { exact: true }).waitFor();
+  const pending = await holdRequests(t, page, listRead, { once: true, method: "GET" });
+  try {
+    await goBackToList(page, "Agents navigation");
+    await pending.requested;
+    await page.keyboard.press("Home");
+  } finally {
+    pending.release();
+  }
+  const row = page.locator(settledView).getByRole("link", { name: second.name, exact: true });
+  await row.waitFor();
+  assert.equal(await search.inputValue(), second.name);
+  assert.equal(await hasFocus(row), false);
+  assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+});
+
 void test("Back after Stop rebuilds the Agents list at the selected visit", async (t) => {
   const { page, overview, first, second, rebuildList, listShown, jumpToList } =
     await openFilteredVisits(t);

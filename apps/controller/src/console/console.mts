@@ -1344,9 +1344,10 @@ function peekRetainedView(address: string | null, list?: "current" | "latest") {
 
 function forgetRetainedView(taken: ReturnType<typeof peekRetainedView>, keepVisit = false) {
   if (taken && retainedViews.get(taken.key) === taken.retained) {
+    // Drop the snapshot even when the visit itself is consumed. A pending
+    // load can still hold the place after its entry leaves the cache.
+    taken.retained.view = null;
     if (typeof taken.key === "number" && (keepVisit || taken.key !== navigation.position)) {
-      // Keep the entry's identity so the load can still consume it on success.
-      taken.retained.view = null;
       return;
     }
     retainedViews.delete(taken.key);
@@ -2435,18 +2436,18 @@ async function loadPage({
   };
   const retainedView = initialEntry?.view ?? null;
   let retained = initialEntry;
-  const listPlace = (): ListRetry["visit"] => {
+  const listPlace = (entry: RetainedEntry | null): ListRetry["visit"] => {
     const unresolved = agentList && !listRoute && listVisit === "latest";
     const destination = unresolved ? targetAddress : listRoute;
     if (
       !destination ||
       listPosition === null ||
       !draftUserId ||
-      (retained && retained.owner !== draftUserId)
+      (entry && entry.owner !== draftUserId)
     ) {
       return null;
     }
-    const query = listRoute ? listQuery(retained, current.namespace ?? namespaceId) : undefined;
+    const query = listRoute ? listQuery(entry, current.namespace ?? namespaceId) : undefined;
     if (query === undefined && !unresolved) {
       return null;
     }
@@ -2454,15 +2455,15 @@ async function loadPage({
       route: destination,
       owner: draftUserId,
       agentSearch: query,
-      scrollY: retained?.scrollY ?? 0,
-      returnFocus: retained?.returnFocus ?? null,
+      scrollY: entry?.scrollY ?? 0,
+      returnFocus: entry?.returnFocus ?? null,
       view: null,
     };
   };
   // Back can cancel a fresh link before admission or the first list read
   // settles. Forward will look up this position, not the one it borrowed.
   if (agentList && listVisit === "latest") {
-    retainListDestination({ position: listPosition, visit: listPlace() });
+    retainListDestination({ position: listPosition, visit: listPlace(retained) });
   }
   // An Agent link opens its destination immediately. Other visits keep the shown page inert
   // until a retained view revalidates or admission and the destination's first read settle.
@@ -2559,7 +2560,10 @@ async function loadPage({
     (current.url.searchParams.get("tab") ?? "configuration") === "configuration";
   // A public error panel has no session. Watch the reader now, then use
   // the visit only after the account and Namespace checks have succeeded.
-  const trackListReturn = returningToList && (initialEntry !== null || savedPosition);
+  const trackListReturn =
+    agentList &&
+    (returningToList || listVisit === "latest") &&
+    (initialEntry !== null || savedPosition || !listRoute);
   const trackReturnFocus = returningToDraft || trackListReturn;
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
   const onFocus = (event: FocusEvent) => {
@@ -2982,7 +2986,7 @@ async function loadPage({
       taken = peekRetainedView(listRoute, listVisit);
       retained = taken?.retained ?? null;
       if (listVisit === "latest") {
-        retainListDestination({ position: listPosition, visit: listPlace() });
+        retainListDestination({ position: listPosition, visit: listPlace(retained) });
       }
     }
     if (current.namespace !== null && (!held || shownFeature === current.feature)) {
@@ -3194,10 +3198,10 @@ async function loadPage({
         : null;
     // Check before swapping shells: a reader who moved on must not be scrolled
     // back or focused on a row below the viewport, even when that row still exists.
-    if (retained && listScroll) {
+    if (listScroll) {
       restoreListScroll =
         !listScroll.signal.aborted &&
-        (window.scrollY === listScroll.y || atListScroll(retained.scrollY));
+        (window.scrollY === listScroll.y || (retained !== null && atListScroll(retained.scrollY)));
     }
     if (unchanged && retained && retainedView && retainedState) {
       stopLoadingTimer();
@@ -3943,7 +3947,7 @@ async function loadPage({
       return;
     }
     stopLoadingTimer();
-    const visit = isAccessRefusal(status) ? null : listPlace();
+    const visit = isAccessRefusal(status) ? null : listPlace(retained);
     const listRetry = returningToList || visit ? { position: listPosition, visit } : null;
     forgetRetainedView(taken, visit !== null);
     shownStandIn = null;
