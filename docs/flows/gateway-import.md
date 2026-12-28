@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/bf0cb402-1fb5-4b80-bb71-d6ea3d0e1e1f
+last_updated_session: authoring-run/9ff8333c-44d6-46d7-8915-b486a85f8762
 ---
 
 # Gateway backup check flow
@@ -168,9 +168,11 @@ Cleanup precedes output. Review does not select or restore any file.
   each parent directory name can use up to 255 bytes. Review omits files if
   their stem or any directory name below `docs/` or `memory/` is reserved,
   including `claude` and `gemini` in any letter case.
-  Review excludes nested instructions, executables, tags with or without
-  attributes, declarations, comments, processing instructions, angle-bracket
-  autolinks and fenced code. It does not infer sensitivity from names.
+  Review excludes nested instructions, executables, tags, declarations,
+  comments, processing instructions, angle-bracket autolinks and fenced code.
+  A tag can contain boolean attributes or attributes with quoted or unquoted
+  values. Punctuation in an attribute name, as in `<input @change="refresh">`,
+  does not make the tag plain text. Review does not infer sensitivity from names.
   For `docs/notes/week 1.md` it proposes `imported/notes/week 1.md`. A second
   file at `memory/notes/week 1.md` would cause a conflict.
 
@@ -195,6 +197,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 16:23: Describe HTML attribute names in local workspace review. (authoring-run/9ff8333c-44d6-46d7-8915-b486a85f8762 - 7252c0d04aa855ec71cbcf288b1b0680c9f8ab78)
 
 - 2026-12-28 10:32: Preserve paired comparisons and omit regular tags and autolinks (authoring-run/bf0cb402-1fb5-4b80-bb71-d6ea3d0e1e1f - 3bcfbbe28ac51600001a780166029ccab7df3618)
 

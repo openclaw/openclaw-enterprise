@@ -64,6 +64,46 @@ func TestWorkspaceReviewTarTerminator(t *testing.T) {
 	}
 }
 
+func TestWorkspaceReviewHTMLAttributes(t *testing.T) {
+	for _, input := range []string{
+		`<input @change="refresh">`,
+		"<note\n [status] = ready #label />",
+		`<note 2nd='Phase > 1' open?>`,
+		`<note title="2 < 3" (summary)>`,
+		`<note && assigned>`, // Operator-shaped names in a standalone tag.
+	} {
+		if !hasExcludedDocumentSyntax([]byte(input)) {
+			t.Errorf("did not omit %q", input)
+		}
+	}
+}
+
+func TestWorkspaceReviewPairedComparisons(t *testing.T) {
+	for _, input := range []string{
+		"Apply both limits: 0<x && y>10.",
+		"Outside the window: now<start||now>end.",
+		"Warn when depth<minimum\n|| height>maximum.",
+	} {
+		if hasExcludedDocumentSyntax([]byte(input)) {
+			t.Errorf("omitted comparison %q", input)
+		}
+	}
+	if !hasExcludedDocumentSyntax([]byte("0<x && y>10. Form: <input [name]=summary>")) {
+		t.Error("a comparison must not hide a later tag")
+	}
+}
+
+func TestWorkspaceReviewIncompleteTags(t *testing.T) {
+	for _, input := range []string{`<input @change="draft`, "<note open", "<note label=>"} {
+		if hasExcludedDocumentSyntax([]byte(input)) {
+			t.Errorf("treated incomplete syntax as a tag: %q", input)
+		}
+	}
+	if !hasExcludedDocumentSyntax([]byte(`<note title="unfinished; <details open>`)) {
+		t.Error("an incomplete tag must not hide a later complete tag")
+	}
+}
+
 func TestWorkspaceReviewAuthoredRoster(t *testing.T) {
 	// checkLayout has already matched the canonical roots before the config is read.
 	var manifest workspaceManifest

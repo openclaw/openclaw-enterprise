@@ -309,21 +309,64 @@ func classifyWorkspaceFile(name string) (workspaceCandidate, bool) {
 	return workspaceCandidate{name, "imported/" + rel, "document-not-selected", maxWorkspaceFileBytes}, true
 }
 
-// Recognize regular tags, not arbitrary text between comparison operators.
-// Attributes need a name, even when the value is absent. Quoted values can
-// span lines or contain angle brackets. Go's regexp matcher runs in linear time.
+// Element names follow the existing tag grammar. HTML attribute names end at
+// delimiters, not at punctuation used by templates or custom attributes.
 const (
 	reviewMarkupName = `[\pL_:][\pL\pM\pN_.:-]*`
+	reviewAttrName   = `[^\s/"'=<>\x00]+`
 	reviewAttrValue  = `(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+)`
-	reviewAttribute  = `\s+` + reviewMarkupName + `(?:\s*=\s*` + reviewAttrValue + `)?`
-	reviewOpenTag    = `<` + reviewMarkupName + `(?:` + reviewAttribute + `)*\s*/?>`
-	reviewCloseTag   = `</` + reviewMarkupName + `\s*>`
 	reviewURILink    = `<[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>]*>`
 	reviewEmailLink  = `<[^\s<>]+@[^\s<>]+>`
 )
 
-// Declarations, comments and processing instructions have explicit openers.
-var reviewDocumentMarkup = regexp.MustCompile(`<[!?]|` + reviewOpenTag + `|` + reviewCloseTag + `|` + reviewURILink + `|` + reviewEmailLink)
+var (
+	reviewOtherMarkup = regexp.MustCompile(`<[!?]|</` + reviewMarkupName + `\s*>|` + reviewURILink + `|` + reviewEmailLink)
+	reviewTagStart    = regexp.MustCompile(`^` + reviewMarkupName)
+	reviewTagEnd      = regexp.MustCompile(`^\s*/?>`)
+	reviewAttribute   = regexp.MustCompile(`^\s+` + reviewAttrName + `(?:\s*=\s*` + reviewAttrValue + `)?`)
+	reviewLogicalTail = regexp.MustCompile(`^\s*(?:&&|\|\|)\s*[\pL\pM\pN_.:-]+\s*>\s*[+-]?[\pL\pN_(]`)
+)
+
+func hasReviewMarkup(data []byte) bool {
+	if reviewOtherMarkup.Match(data) {
+		return true
+	}
+	var seen []bool
+	for start := bytes.IndexByte(data, '<'); start >= 0; {
+		i := start + 1
+		if name := reviewTagStart.FindIndex(data[i:]); name != nil {
+			i += name[1]
+			// A complete paired comparison also spells a tag with boolean
+			// attributes. Give the expression precedence between operands.
+			left, _ := utf8.DecodeLastRune(bytes.TrimRight(data[:start], " \t\n\f\r"))
+			operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
+			if !operand || !reviewLogicalTail.Match(data[i:]) {
+				if seen == nil {
+					seen = make([]bool, len(data)+1)
+				}
+				// Nested starts inside quoted values may reach the same
+				// suffix. Its result does not depend on the starting tag.
+				for !seen[i] {
+					seen[i] = true
+					if reviewTagEnd.Match(data[i:]) {
+						return true
+					}
+					attr := reviewAttribute.FindIndex(data[i:])
+					if attr == nil {
+						break
+					}
+					i += attr[1]
+				}
+			}
+		}
+		next := bytes.IndexByte(data[start+1:], '<')
+		if next < 0 {
+			break
+		}
+		start += next + 1
+	}
+	return false
+}
 
 // Both instructions and documents may contain ordinary line breaks and tabs,
 // but not other control characters or invisible formatting directives.
@@ -339,7 +382,7 @@ func hasWorkspaceControls(data []byte) bool {
 // Keep ordinary Markdown headings, lists and tables. Exclude markup, code
 // blocks and key envelopes from ordinary documents. Text remains untrusted.
 func hasExcludedDocumentSyntax(data []byte) bool {
-	return reviewDocumentMarkup.Match(data) || bytes.Contains(data, []byte("-----BEGIN")) ||
+	return hasReviewMarkup(data) || bytes.Contains(data, []byte("-----BEGIN")) ||
 		bytes.Contains(data, []byte("```")) || bytes.Contains(data, []byte("~~~"))
 }
 

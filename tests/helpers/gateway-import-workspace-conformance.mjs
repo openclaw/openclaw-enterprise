@@ -32,6 +32,7 @@ export const workspaceConformanceExpected = {
     "docs/c0.txt",
     "docs/c1.txt",
     "docs/delete.txt",
+    "docs/form.txt",
     "docs/format.txt",
     "docs/markup.md",
     "docs/runnable.txt",
@@ -60,6 +61,8 @@ function corpus(marker) {
   add("docs/delete.txt", "Word\u007fword");
   add("docs/c1.txt", "Word\u0085word");
   add("docs/format.txt", "Word\u2060word");
+  // Keep the form on its own so another matched tag cannot hide its result.
+  add("docs/form.txt", '<input @change="refresh">');
   add("docs/markup.md", 'Summary: <note title="Phase > 1">');
   add("docs/runnable.txt", "Notes", 0o700);
   // Only the sticky bit distinguishes this regular file; no executable payload.

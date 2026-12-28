@@ -312,6 +312,7 @@ async function verifyPairedWorkspaceComparisons(workspace, baseline, captureAndR
     }),
     "unexpected paired comparison workspace inventory",
   );
+  return report;
 }
 
 // Keep this probe callable with either CLI binary against the same stock producer.
@@ -422,11 +423,33 @@ export async function verifyImplicitMainWorkspace({ occ, root, verifierPath }) {
       await capture({ entries: {} }, archive);
       return review(archive);
     });
-    await verifyPairedWorkspaceComparisons(workspace, comparisons, async () => {
+    const paired = await verifyPairedWorkspaceComparisons(workspace, comparisons, async () => {
       const archive = join(dir, "paired-comparisons.tar.gz");
       await capture({ entries: {} }, archive);
       return review(archive);
     });
+    // The same comparison files must remain visible when the stock workspace
+    // gains a multiline tag with an unquoted value and a boolean attribute.
+    const marker = randomUUID();
+    const panel = `<details\n [summary]=ready #open />\n${marker}\n`;
+    await writeFile(join(workspace, "docs/panel.txt"), panel, { flag: "wx" });
+    const attributes = join(dir, "attribute-names.tar.gz");
+    await capture({ entries: {} }, attributes);
+    const { stdout, stderr } = await review(attributes);
+    assert.ok(
+      stderr === "" && !stdout.includes(marker),
+      "workspace review disclosed file contents",
+    );
+    let report;
+    try {
+      report = JSON.parse(stdout);
+    } catch {
+      throw new Error("attribute review returned invalid JSON");
+    }
+    assert.ok(
+      isDeepStrictEqual(report, { ...paired, omittedFiles: paired.omittedFiles + 1 }),
+      "unexpected workspace inventory for an HTML attribute",
+    );
     await rm(state, { recursive: true });
     await checkReview();
     await assert.rejects(review(fleet), { message: layoutRefusal });
