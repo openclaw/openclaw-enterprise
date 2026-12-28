@@ -422,16 +422,18 @@ test("managed Namespace Roles can read and publish plugins in the bound Namespac
       },
     );
   }
-  // Credential Sources also support operate, but chat can only target an Agent.
-  await assert.rejects(
-    platform.transact((unit) =>
-      native.createNamespaceRole(
-        { policy: unit.iamPolicy },
-        role("source-chat", [{ action: "interact", resourceKind: "credential_source" }]),
+  // Both delegated actions apply only to Agents, even where another resource supports operate.
+  for (const action of ["interact", "manage_automations"] as const) {
+    await assert.rejects(
+      platform.transact((unit) =>
+        native.createNamespaceRole(
+          { policy: unit.iamPolicy },
+          role("invalid-source-role", [{ action, resourceKind: "credential_source" }]),
+        ),
       ),
-    ),
-    /managed Role permission action is invalid/,
-  );
+      /managed Role permission action is invalid/,
+    );
+  }
   assert.deepEqual(await platform.read((unit) => unit.iamPolicy.listRoles("namespace-a")), []);
   // A Namespace Role can still grant those actions on Agents.
   await platform.transact((unit) =>
@@ -588,16 +590,15 @@ test("fresh bootstrap seed creates human and service administrators on one share
   assert.ok(seed.bindings.some((binding) => binding.subjectId === seed.principal.id));
   assert.ok(seed.bindings.some((binding) => binding.subjectId === seed.servicePrincipal.id));
 
-  const driver = new NativeIAMDriver({
-    loadNativeIAMState: async () => ({
-      identities: [seed.principal, seed.servicePrincipal],
-      groups: [],
-      memberships: [],
-      roles: seed.roles,
-      bindings: seed.bindings,
-      restrictions: [],
-    }),
-  });
+  const policy: NativeIAMState = {
+    identities: [seed.principal, seed.servicePrincipal],
+    groups: [],
+    memberships: [],
+    roles: seed.roles,
+    bindings: seed.bindings,
+    restrictions: [],
+  };
+  const driver = createDriver(policy);
   for (const principalId of [seed.principal.id, seed.servicePrincipal.id]) {
     assert.equal(
       (
@@ -628,7 +629,53 @@ test("fresh bootstrap seed creates human and service administrators on one share
       assert.equal(decision.allowed, true, `${principalId} needs agent:${action}`);
     }
   }
+
+  await assertExplicitServiceAutomationGrant(driver, policy, seed.servicePrincipal.id);
 });
+
+async function assertExplicitServiceAutomationGrant(
+  before: NativeIAMDriver,
+  policy: NativeIAMState,
+  principalId: string,
+) {
+  const resource = { kind: "agent", namespaceId: "tenant-a", id: "agent-a" } as const;
+  const permission = { resourceKind: "agent", action: "manage_automations" } as const;
+  const role: Role = { id: "automation", permissions: [permission] };
+  const binding = coverageBinding("automation", principalId, role.id, {
+    namespaceId: resource.namespaceId,
+    resourceKind: resource.kind,
+    resourceId: resource.id,
+  });
+  const request = { principalId, action: permission.action, resource };
+  assert.equal((await before.authorize(request)).allowed, false);
+
+  const explicit = {
+    ...policy,
+    roles: [...policy.roles, role],
+    bindings: [...policy.bindings, binding],
+  };
+  const after = createDriver(explicit);
+  assert.equal((await after.authorize(request)).allowed, true);
+  assert.equal(
+    (await after.authorize({ ...request, resource: { ...resource, id: "agent-b" } })).allowed,
+    false,
+  );
+
+  const restricted = createDriver({
+    ...explicit,
+    restrictions: [
+      {
+        id: "deny-automation",
+        effect: "deny",
+        ...permission,
+        namespaceId: resource.namespaceId,
+        resourceId: resource.id,
+      },
+    ],
+  });
+  assert.equal((await restricted.authorize(request)).allowed, false);
+  assert.equal((await restricted.authorize({ ...request, action: "operate" })).allowed, true);
+}
 
 registerIdentityCases(state, createDriver);
 registerAuthorizationCases(state, createDriver);
@@ -1013,7 +1060,8 @@ const reference = (() => {
         nonempty(request.resource.namespaceId) &&
         AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === request.resource.kind))) &&
     PERMISSION_ACTIONS.includes(request.action) &&
-    (request.action !== "interact" || request.resource.kind === "agent") &&
+    (!["interact", "manage_automations"].includes(request.action) ||
+      request.resource.kind === "agent") &&
     RESOURCE_KINDS.includes(request.resource.kind);
 
   function authorize(state: NativeIAMState, request: AuthorizationRequest) {
