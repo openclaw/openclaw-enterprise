@@ -400,6 +400,7 @@
           "Marketplace edits keep Tab and Shift+Tab on visible controls": "drivers/plugin/publish",
           "A marketplace edit keeps the next checkbox under a single press": "drivers/plugin/publish",
           "A single press previews the edited marketplace selection in Agent Plugins": "drivers/plugin/publish",
+          "An inline marketplace edit leaves Agent Save and Discard under the pointer": "drivers/plugin/publish",
           "Canceling a marketplace press does not redirect later focus": "drivers/plugin/publish",
           "A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL": "drivers/plugin/publish",
           "A superseded Google package selection is removed before the current package is saved": "drivers/plugin/use-tool",

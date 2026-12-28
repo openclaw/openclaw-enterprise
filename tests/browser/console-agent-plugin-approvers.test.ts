@@ -1346,9 +1346,8 @@ test("A marketplace edit keeps the next checkbox under a single press", async (t
   await preview({ marketplaceEntry: "reviews", description: "weekly-set reviews" });
 });
 
-test("A single press previews the edited marketplace selection in Agent Plugins", async (t) => {
-  const { fixture, namespace, agent } = await catalogAgent(t);
-  const { page } = await newPage(t, fixture, { browser });
+async function inlineMarketplace(t: TestContext) {
+  const { fixture, namespace, agent, path, page } = await savedOpenClawImportFixture(t);
   await page.setViewportSize({ width: 1440, height: 1300 });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByText("Import plugin", { exact: true }).click();
@@ -1368,9 +1367,23 @@ test("A single press previews the edited marketplace selection in Agent Plugins"
   await reports.check();
   await form.getByRole("checkbox", { name: "reviews", exact: true }).uncheck();
   await form.getByRole("searchbox", { name: "Search marketplace" }).fill("weekly-set");
-  await description.fill("Other reports");
+  return { fixture, namespace, path, page, description, form, archive, preview };
+}
 
+async function pressFromDescription(page: Page, description: Locator, action: Locator) {
+  await description.fill("Other reports");
   // Keep the pointer still from press to release, even if blur changes the layout.
+  await action.evaluate((button) => button.scrollIntoView({ block: "end" }));
+  await action.hover();
+  assert.ok(await hasFocus(description));
+  await page.mouse.down();
+  await expectMarketplaceFocus(page, action);
+  assert.ok(await action.evaluate((button) => button.matches(":hover")));
+}
+
+test("A single press previews the edited marketplace selection in Agent Plugins", async (t) => {
+  const { fixture, namespace, page, form, archive, description, preview } =
+    await inlineMarketplace(t);
   const url = `${fixture.origin}/namespaces/${namespace.id}/plugin-releases/preview`;
   const previews: Request[] = [];
   page.on("request", (request) => {
@@ -1378,12 +1391,7 @@ test("A single press previews the edited marketplace selection in Agent Plugins"
       previews.push(request);
     }
   });
-  await preview.evaluate((button) => button.scrollIntoView({ block: "end" }));
-  await preview.hover();
-  assert.ok(await hasFocus(description));
-  await page.mouse.down();
-  await expectMarketplaceFocus(page, preview);
-  assert.ok(await preview.evaluate((button) => button.matches(":hover")));
+  await pressFromDescription(page, description, preview);
   const reply = responseTo(page, "POST", url);
   await page.mouse.up();
   const response = await reply;
@@ -1394,6 +1402,34 @@ test("A single press previews the edited marketplace selection in Agent Plugins"
     archiveBase64: archive.toString("base64"),
     selections: [{ marketplaceEntry: "reports", description: "Other reports" }],
   });
+});
+
+test("An inline marketplace edit leaves Agent Save and Discard under the pointer", async (t) => {
+  const { fixture, path, page, description, form } = await inlineMarketplace(t);
+  const requests = apiRequests(page, fixture.origin);
+  const writes = () => requests.filter((r) => r.method === "PATCH" && r.path === path);
+  const draft = { "occ-plugin:google@2.0.0": { enabled: false } };
+  const editor = page.getByLabel("Plugin selections JSON", { exact: true });
+  await page.locator(".plugin-json > summary").click();
+  const original = await editor.inputValue();
+  await editor.fill(JSON.stringify(draft));
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await pressFromDescription(page, description, button("Discard changes"));
+  await page.mouse.up();
+  assert.equal(await editor.inputValue(), original);
+  assert.equal(writes().length, 0);
+
+  await editor.fill(JSON.stringify(draft));
+  await form.getByRole("searchbox", { name: "Search marketplace" }).clear();
+  await description.fill("weekly-set reports");
+  await form.getByRole("searchbox", { name: "Search marketplace" }).fill("weekly-set");
+  await pressFromDescription(page, description, button("Save plugin selections"));
+  const reply = responseTo(page, "PATCH", fixture.origin + path);
+  await page.mouse.up();
+  assert.equal((await reply).status(), 200);
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.equal(writes().length, 1);
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, draft);
 });
 
 test("Canceling a marketplace press does not redirect later focus", async (t) => {

@@ -558,12 +558,16 @@ export function renderAgentPlugins(
         if (context.isCurrent() && allowed === true && !importVisible) {
           importVisible = true;
           anchor.after(
-            pluginImportControl(context, () => {
-              discovery.reset();
-              if (!updateDenied) {
-                readCapabilities();
-              }
-            }),
+            pluginImportControl(
+              context,
+              () => {
+                discovery.reset();
+                if (!updateDenied) {
+                  readCapabilities();
+                }
+              },
+              { layoutRoot: section },
+            ),
           );
         }
       });

@@ -38,6 +38,7 @@ export function pluginImportControl(
   onPublished: () => void,
   options: {
     footer?: HTMLElement;
+    layoutRoot?: HTMLElement;
     onMarketplaceChange?(open: boolean): void;
     onBusyChange?(busy: boolean, publishing: boolean): void;
   } = {},
@@ -197,8 +198,9 @@ export function pluginImportControl(
     displayName.value = description.value = "";
     resetReview();
   }
-  // Inline Preview and Publish move with the picker when a filtered row collapses.
-  content.addEventListener("pointerdown", (event) => picker?.holdFocusedRow(event));
+  // In an Agent card, collapsing a row also moves actions below the importer.
+  const layoutRoot = options.layoutRoot ?? content;
+  layoutRoot.addEventListener("pointerdown", (event) => picker?.holdFocusedRow(event));
   source.addEventListener("change", () => {
     upload.hidden = source.value !== "archive";
     github.hidden = source.value !== "github";
