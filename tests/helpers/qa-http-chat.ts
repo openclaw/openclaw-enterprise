@@ -254,6 +254,7 @@ export async function readQaHttpChatSse(
   );
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const lineParts: string[] = [];
+  let previousWasCr = false;
   const data: string[] = [];
   const answer: string[] = [];
   const nativeErrors: string[] = [];
@@ -367,12 +368,18 @@ export async function readQaHttpChatSse(
     check?.("body-decode");
     const text = decoder.decode(chunk, { stream: true });
     let start = 0;
-    for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
-      lineParts.push(text.slice(start, end));
-      const line = lineParts.join("").replace(/\r$/, "");
-      lineParts.length = 0;
-      readLine(line);
-      start = end + 1;
+    for (let end = 0; end < text.length; end++) {
+      const char = text[end];
+      if (char === "\r" || char === "\n") {
+        // CR ends the line now. Its optional LF may arrive in the next HTTP read.
+        if (!(previousWasCr && char === "\n")) {
+          lineParts.push(text.slice(start, end));
+          readLine(lineParts.join(""));
+          lineParts.length = 0;
+        }
+        start = end + 1;
+      }
+      previousWasCr = char === "\r";
     }
     if (start < text.length) {
       lineParts.push(text.slice(start));
