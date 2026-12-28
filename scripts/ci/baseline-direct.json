@@ -14,6 +14,9 @@
   "internal/occcli/agent_import_archive_test.go": {
     "scenario": "agent/recover"
   },
+  "internal/occcli/agent_import_includes_test.go": {
+    "scenario": "agent/recover"
+  },
   "internal/occcli/agent_import_test.go": {
     "scenario": "agent/recover"
   },

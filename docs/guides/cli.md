@@ -50,10 +50,14 @@ occ agent import --preview-settings --archive "$ARCHIVE" \
   --name "$NAME" --model openai/gpt-5.1 --output json
 ```
 
-Use a full gzip backup from Linux or macOS with one default Agent and a single
-JSON configuration without includes. Preview accepts up to 16,384 tar entries,
-1 GiB compressed and 4 GiB expanded. The manifest and configuration must each
-fit in 1 MiB.
+Use a full Linux or macOS gzip backup with one default Agent. Preview accepts
+up to 16,384 tar entries, 1 GiB compressed and 4 GiB expanded. The manifest and
+each configuration file must fit in 1 MiB. Relative `$include` references must
+stay inside the original configuration directory and identify archived JSON
+configuration files. Later includes override earlier ones, then sibling settings
+override the result. Arrays concatenate. Preview never reads missing fragments
+from the host. For JSON5, ambiguous paths or [oversized include graphs](../flows/gateway-import.md#3-validate-an-unsaved-agent),
+consolidate the source configuration as JSON and create another verified backup.
 Use a protected local temporary directory with space for a private copy and
 uncompressed database snapshots. Check it after an interruption.
 

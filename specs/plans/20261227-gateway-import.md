@@ -172,7 +172,7 @@ not a compilation error or skipped case.
 
 [Read-only check](../../internal/occcli/agent_import.go): the [CLI](../../docs/guides/cli.md#check-a-gateway-backup) verifies a local archive and reads target capabilities. The [check and settings preview](../../docs/flows/gateway-import.md) do not authorize upload, verify the target version or satisfy AC-1 through AC-3. Provisioning and restoration remain open.
 
-[Settings preview](../../docs/guides/cli.md#preview-agent-settings) submits an unsaved draft for validation. It supports a single JSON configuration, not includes. It does not persist a preview or authorize apply. The target must still verify the archive and runtime before provisioning.
+[Settings preview](../../docs/guides/cli.md#preview-agent-settings) submits an unsaved draft for validation. It resolves bounded relative JSON includes from declared configuration files in the verified backup, without reading the original files. It does not persist a preview or authorize apply. The target must still verify the archive and runtime before provisioning.
 
 No migration proof yet. With each implementation change, update the affected
 [CLI](../../docs/reference/cli.md), [Compute](../../docs/reference/drivers/compute.md),

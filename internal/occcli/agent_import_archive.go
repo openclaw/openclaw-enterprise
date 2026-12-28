@@ -42,17 +42,8 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 	}
 	// Scan the expanded stream before the verifier can spool SQLite files.
 	// Interpret only the manifest from the copy that passes verification.
-	var manifest struct {
-		Root  string `json:"archiveRoot"`
-		Paths struct {
-			Config string `json:"configPath"`
-			Source string `json:"configSourcePath"`
-		} `json:"paths"`
-		Options struct {
-			OnlyConfig *bool `json:"onlyConfig"`
-		} `json:"options"`
-	}
-	manifestName, data, err := readGatewayEntry(ctx, staged, func(name string) bool {
+	var manifest gatewayArchiveHeader
+	manifestName, manifestData, err := readGatewayEntry(ctx, staged, func(name string) bool {
 		return strings.Count(name, "/") == 1 && path.Base(name) == "manifest.json"
 	})
 	if err != nil {
@@ -62,7 +53,7 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 	if err != nil {
 		return "", nil, err
 	}
-	if json.Unmarshal(data, &manifest) != nil || manifest.Options.OnlyConfig == nil || *manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
+	if json.Unmarshal(manifestData, &manifest) != nil || manifest.Options.OnlyConfig == nil || *manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
 		return "", nil, errors.New("create a full OpenClaw backup with openclaw backup create --verify, without --only-config")
 	}
 	if !readConfig {
@@ -76,12 +67,22 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 		return "", nil, errors.New("settings preview requires a backup with an absolute POSIX configuration path")
 	}
 	target := manifest.Root + "/payload/posix" + source
-	_, data, err = readGatewayEntry(ctx, staged, func(name string) bool { return name == target })
+	_, data, err := readGatewayEntry(ctx, staged, func(name string) bool { return name == target })
 	if err != nil {
 		return "", nil, err
 	}
-	if json.Unmarshal(data, &config) != nil || config == nil || hasConfigInclude(config) {
-		return "", nil, errors.New("settings preview requires one JSON object without includes; consolidate the configuration before capture")
+	if json.Unmarshal(data, &config) != nil || config == nil {
+		return "", nil, errors.New("settings preview requires a strict JSON configuration object")
+	}
+	if hasConfigInclude(config) {
+		m := gatewayConfigManifest{gatewayArchiveHeader: manifest}
+		if json.Unmarshal(manifestData, &m) != nil {
+			return "", nil, errConfigProvenance
+		}
+		config, err = readArchivedIncludes(ctx, staged, m, source, data)
+		if err != nil {
+			return "", nil, err
+		}
 	}
 	return version, config, nil
 }
@@ -137,61 +138,72 @@ func stageGatewayArchive(ctx context.Context, archive, staged string) error {
 }
 
 func readGatewayEntry(ctx context.Context, staged string, matches func(string) bool) (string, []byte, error) {
+	var found string
+	var data []byte
+	err := scanGatewayMembers(ctx, staged, func(h *tar.Header, r io.Reader) error {
+		if !matches(h.Name) {
+			return nil
+		}
+		if found != "" || h.Typeflag != tar.TypeReg || h.Size > maxGatewayConfigBytes {
+			return errors.New("expected one regular manifest and one regular configuration, each at most 1 MiB")
+		}
+		found = h.Name
+		var err error
+		data, err = io.ReadAll(r)
+		if err != nil {
+			return errors.New("cannot read the archived manifest or configuration")
+		}
+		return nil
+	})
+	if err == nil && found == "" {
+		err = errors.New("backup lacks the declared configuration or manifest")
+	}
+	return found, data, err
+}
+
+func scanGatewayMembers(ctx context.Context, staged string, visit func(*tar.Header, io.Reader) error) error {
 	file, err := os.Open(staged)
 	if err != nil {
-		return "", nil, errors.New("cannot read the private backup copy")
+		return errors.New("cannot read the private backup copy")
 	}
 	defer file.Close()
 	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
 	defer stop()
 	stream, err := gzip.NewReader(file)
 	if err != nil {
-		return "", nil, errors.New("select a complete gzip backup")
+		return errors.New("select a complete gzip backup")
 	}
 	defer stream.Close()
 	const maxScanBytes = 4 << 30
 	scan := &io.LimitedReader{R: stream, N: maxScanBytes + 1}
 	reader := tar.NewReader(scan)
-	var found string
-	var data []byte
 	entries := 0
 	for {
 		header, err := reader.Next()
 		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
+			return ctx.Err()
 		}
 		if scan.N == 0 {
-			return "", nil, errors.New("backup exceeds the 4 GiB archive scan limit")
+			return errors.New("backup exceeds the 4 GiB archive scan limit")
 		}
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return "", nil, errors.New("cannot scan the backup archive")
+			return errors.New("cannot scan the backup archive")
 		}
 		entries++
 		if entries > maxGatewayArchiveEntries {
-			return "", nil, fmt.Errorf("backup exceeds the archive limit of %d entries; select a smaller full backup", maxGatewayArchiveEntries)
+			return fmt.Errorf("backup exceeds the archive limit of %d entries; select a smaller full backup", maxGatewayArchiveEntries)
 		}
-		if !matches(header.Name) {
-			continue
-		}
-		if found != "" || header.Typeflag != tar.TypeReg || header.Size > 1<<20 {
-			return "", nil, errors.New("expected one regular manifest and one regular configuration, each at most 1 MiB")
-		}
-		found = header.Name
-		data, err = io.ReadAll(reader)
-		if err != nil {
-			return "", nil, errors.New("cannot read the archived manifest or configuration")
+		if err := visit(header, reader); err != nil {
+			return err
 		}
 	}
 	// A tar end marker can precede more compressed data. Charge that data too
 	// and let the gzip reader check its trailer before returning any contents.
 	if _, err := io.Copy(io.Discard, scan); err != nil || scan.N == 0 {
-		return "", nil, errors.New("invalid gzip stream or more than 4 GiB of expanded backup data")
+		return errors.New("invalid gzip stream or more than 4 GiB of expanded backup data")
 	}
-	if found == "" {
-		return "", nil, errors.New("backup lacks the declared configuration or manifest")
-	}
-	return found, data, nil
+	return nil
 }

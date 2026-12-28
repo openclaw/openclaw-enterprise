@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
-updated: "2026-12-27"
-last_updated_session: authoring-run/28cb12b4-2118-442f-ad11-bd2b89d15087
+updated: "2026-12-28"
+last_updated_session: authoring-run/461d4a1f-d96b-4cf2-a9f1-02410d46e304
 ---
 
 # Gateway backup check flow
@@ -84,7 +84,17 @@ unchecked. No provisioning request follows.
 
 ### 3. Validate an unsaved Agent
 
-In preview mode, the same check reads the configuration declared in the verified manifest before it removes the private copy.
+Preview reads the primary configuration declared in the verified manifest.
+For `$include`, `internal/occcli/agent_import_includes.go:readArchivedIncludes`
+scans the same copy once more. It selects explicit configuration assets and
+configuration files declared as covered by the archived state directory.
+Other payload files are not configuration. Resolution uses archived POSIX names
+only. Missing, ambiguous, cyclic, non-JSON or unsupported references stop
+preview before draft validation. No source path or value appears in the refusal.
+
+Include graphs allow 64 files, 10 include levels, 128 nested JSON levels and
+256 file visits including the root. Captured bytes, expansion bytes counting
+repeat visits, and the final encoded object each have a 4 MiB limit.
 
 `internal/occcli/agent_import_settings.go:projectGatewaySettings` copies
 the effective verbosity and thinking preferences into a new document. It accepts
@@ -127,6 +137,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 01:18: Resolve declared JSON fragments from the verified backup (authoring-run/461d4a1f-d96b-4cf2-a9f1-02410d46e304 - c871a103a73e751767d726fc2a46ef61d4a47137)
 
 - 2026-12-27 18:33: Preserve archive preflight limits and absolute paths for settings preview (authoring-run/28cb12b4-2118-442f-ad11-bd2b89d15087 - e2264ffe27ef8e100e44248258262c6800f76507)
 

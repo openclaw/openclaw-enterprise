@@ -35,6 +35,7 @@ import {
 } from "../helpers/openshell-owner-session.mjs";
 import { firstAgentComposeImages } from "../helpers/local-first-agent-stack.mjs";
 import { localOpenShellGatewayOptions } from "../helpers/local-openshell-gateway.mjs";
+import { verifyArchivedIncludes } from "../helpers/gateway-import-includes.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
 import { waitForKubectlForwardPort } from "../helpers/kubectl-forward-port.ts";
@@ -137,7 +138,7 @@ async function waitForNamespaceReady(environment, apiPort, keyPath, namespaceId)
 
 // Forward only the CLI's three calls to this test's real OCC. The report alone
 // cannot prove which optional values were in the draft that OCC accepted.
-async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run) {
+async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run, thinking) {
   const namespace = "/namespaces/" + namespaceId;
   const allowed = new Set([
     "GET " + namespace,
@@ -177,6 +178,7 @@ async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run)
           const defaults = JSON.parse(text).configuration.values.agents.defaults;
           observations.push(
             defaults.verboseDefault === verbosity &&
+              (thinking === undefined || defaults.thinkingDefault === thinking) &&
               defaults.model === "openai/gpt-5.1" &&
               defaults.models[defaults.model].agentRuntime.id === "openclaw" &&
               !text.includes(marker) &&
@@ -717,6 +719,30 @@ test(
     assert.equal(decisions.get("agents.defaults.verboseDefault"), "kept");
     assert.equal(decisions.get("gateway.bind"), "replaced");
     assert.equal(decisions.get("env"), "omitted");
+    await verifyArchivedIncludes({
+      root,
+      home,
+      marker: privateMarker,
+      sourceConfig: JSON.parse(
+        (await execute("openclaw", ["config", "file", "--json"], source)).stdout,
+      ).path,
+      stock: (config, ...args) =>
+        execute("openclaw", args, {
+          ...source,
+          env: { ...source.env, OPENCLAW_CONFIG_PATH: config },
+        }),
+      preview: (file) => preview(direct, file),
+      observe: (file) =>
+        observeGatewayDraft(
+          apiPort,
+          namespaceId,
+          privateMarker,
+          "full",
+          (url) => preview(url, file),
+          "high",
+        ),
+    });
+    assert.deepEqual(await readdir(scratch), []);
     // A well-formed but absent Source must reach OCC. A local-only projection
     // cannot establish the caller's right to use it in this Namespace.
     await assert.rejects(preview(direct, archive, "--source-id", `cs_${randomUUID()}`), (error) => {
