@@ -247,10 +247,20 @@ func TestGatewayArchivedConfigAgentCovers(t *testing.T) {
 		`"stateDir":"/cfg/state"`, `"stateDir":"/cfg/state","workspaceDirs":["/cfg/work"]`,
 		`"assets":[`, `"options":{"includeWorkspace":true},"assets":[{"kind":"workspace","sourcePath":"/cfg/work","archivePath":"capture/payload/posix/cfg/work"},`,
 		main, "/cfg/work/main-agent", "~/state", "~/work").Replace(nested)
+	// Same canonical directory: workspace wins the planner's tie, whether
+	// it is an included payload or itself covered by state.
+	shared := strings.NewReplacer(`"kind":"agent"`, `"kind":"workspace"`, `"agentRoots":`, `"workspaceDirs":["/cfg/custom-main"],"agentRoots":`, `"assets":`, `"options":{"includeWorkspace":true},"assets":`).Replace(separate)
+	stateShared := strings.NewReplacer(`"kind":"agent"`, `"kind":"workspace"`, `"agentRoots":`, `"workspaceDirs":["`+main+`"],"agentRoots":`, `"assets":`, `"options":{"includeWorkspace":true},"assets":`).Replace(nested)
 	for _, tc := range []struct {
 		name, input string
 		accept      bool
 	}{
+		{"shared", shared, true}, {"state-shared", stateShared, true},
+		{"shared-reverse-owner", strings.Replace(shared, `"kind":"workspace"`, `"kind":"agent"`, 1), false},
+		{"shared-reverse-covered", strings.Replace(stateShared, `"kind":"workspace"`, `"kind":"agent"`, 1), false},
+		{"shared-nonmain", strings.Replace(shared, `"agentId":"main"`, `"agentId":"other"`, 1), false},
+		{"shared-agent-alias", strings.Replace(shared, `"agentId":"main","sourcePath":"/cfg/custom-main"`, `"agentId":"main","sourcePath":"/cfg/CUSTOM-MAIN"`, 1), false},
+		{"shared-agent-ambiguous", strings.Replace(stateShared, `"agentRoots":[`, `"agentRoots":[{"agentId":"other","sourcePath":"/cfg/other"},`, 1), false},
 		{"state-agent", nested, true}, {"agent", separate, true},
 		{"workspace-agent", inWorkspace, true},
 		{"conflicting-owner", strings.Replace(inWorkspace, `"coveredBy":"~/work"}]`, `"coveredBy":"~/state"}]`, 1), false},

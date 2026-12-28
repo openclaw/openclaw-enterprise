@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/27d33b83-d97f-4814-ab36-22aec1b297c1
+last_updated_session: authoring-run/317bb558-e357-49b0-82e1-ed3fbdae7670
 ---
 
 # Gateway backup check and credential preparation flow
@@ -131,24 +131,21 @@ version: `--check` leaves it unchecked and never provisions.
 
 ### 3. Validate an unsaved Agent
 
-`readArchivedIncludes` resolves explicit configs in state, workspace or sole main Agent payloads. Enclosing scopes must match
-the manifest and owner; directories never declare files.
+`readArchivedIncludes` resolves explicit configs in state, workspace or sole main Agent payloads. Scopes must match the owner; workspace wins an exact sole-main directory tie.
 Missing, ambiguous, non-JSON or cyclic inputs fail privately.
 Limits: 64 files, 10 include levels, 128 JSON levels, 256 visits; 4 MiB each for
 captured bytes, expansion counting repeats, and output. Workspace review refuses includes.
 
-`internal/occcli/agent_import_settings.go:projectGatewaySettings` copies
-the effective verbosity and thinking preferences into a new document. It accepts
-one entry that normalizes to `main`, including `Main`. Settings override their own defaults; fallbacks alone keep the inherited primary. The draft uses the operator's model and
-the native OpenClaw Harness. No archived endpoint or credential is a draft input.
-Preview refuses an ACP main Agent before it sends a native draft. It compares
-literal OpenAI model IDs. It marks aliases and other indirect model references
-as unresolved without loading source plugins or looking up a provider.
-Report replaced routing at defaults, main or both using wildcard paths, never
-archived model keys or runtime IDs. Without configured routing, report only
-`agentRuntime.id`. The draft selects `openclaw`.
-The report marks each configured workspace and the main Agent directory as
-replaced. Neither the report nor the draft contains the source paths.
+`internal/occcli/agent_import_settings.go:projectGatewaySettings` accepts implicit
+main or one native `agents.entries` key normalized to `main`. For legacy
+`agents.list`, normalize a copy and recapture. ACP stops before draft submission.
+Main verbosity and thinking override their respective defaults; fallbacks alone
+retain the inherited primary. The draft selects the operator's model and native
+OpenClaw Harness, never archived credentials or endpoints. Literal OpenAI IDs
+can match; aliases remain unresolved without provider or plugin lookup.
+Wildcard paths report replaced routing by scope, never source model keys or
+runtime IDs. Without configured routing, report only `agentRuntime.id`.
+Workspace and main Agent directory decisions disclose no source paths.
 
 `internal/occclient/client.go:ValidateAgentCreate` posts the draft to the
 Namespace's `agents/validate` route. In `packages/occ/src/agent-drafts.ts:validateAgentCreate`,
@@ -290,6 +287,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 04:43: Match shared workspace ownership and explain legacy roster refusal (authoring-run/317bb558-e357-49b0-82e1-ed3fbdae7670 - d0cf890e6d588b9a03a91bcf90cbc80f9b5659eb)
 
 - 2026-12-28 03:50: Verify main Agent covers for explicit config fragments (authoring-run/27d33b83-d97f-4814-ab36-22aec1b297c1 - c621b4a72ac93bf4979b5c9d8f5b9f63a96cface)
 

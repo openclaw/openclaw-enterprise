@@ -68,16 +68,16 @@ approve or restore files. See [file rules and limits](../flows/gateway-import.md
 
 ### Preview Agent settings
 
-To check a proposed Dedicated OpenClaw draft, select a destination name and
-an OpenAI model. This sends the proposed settings to OCC, not the backup:
+Validate a Dedicated OpenClaw draft without uploading the backup:
 
 ```sh
 occ agent import --preview-settings --archive "$ARCHIVE" \
   --name "$NAME" --model openai/gpt-5.1 --output json
 ```
 
-Use a full Linux or macOS gzip backup with one native Agent normalized to `main`.
-Relative JSON `$include` references resolve only in [archived configuration](../flows/gateway-import.md#3-validate-an-unsaved-agent).
+Use a full Linux or macOS gzip backup with implicit main or one native `agents.entries` key normalized to `main`.
+For legacy `agents.list`, normalize a copy and create a new full verified backup.
+Relative JSON `$include` resolves only in [archived configuration](../flows/gateway-import.md#3-validate-an-unsaved-agent).
 Later includes and then siblings override; arrays concatenate. Limits: 1 GiB compressed,
 4 GiB expanded, 1 MiB per manifest or configuration file. Protect temporary
 space for the copy and database snapshots; inspect it after interruptions.
