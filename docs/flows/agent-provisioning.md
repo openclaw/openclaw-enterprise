@@ -212,17 +212,13 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Debugging and Verification
 
-- The settled-receipt expiry case in `tests/integration/postgres-agent-provisioning-import.test.ts`
-  checks the interval after the Driver write and its OCC receipt, but before the Configuration
-  row exists. In that interval expiry permits cleanup of the exact document, not a new
-  Configuration, Agent or revision. This differs from losing the Driver reply before settlement.
-
+- `tests/integration/postgres-agent-provisioning-import.test.ts` checks cleanup after a lost reply and after receipt but before OCC records the Configuration.
 - Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). Before handoff, POST an empty body to that URL plus `/retry`. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
 - Status skips repository, Plugin, image, Compute and Harness admission checks. For Source-backed jobs, it checks the ready Namespace Source, TokenService owner, selected Sandbox and exact caller and existing Agent grants. Retry revalidates the plan, including Agent repositories before lifecycle checks. Readable jobs can fail retry.
 - Deleted Sources or ServiceAccounts on failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
 - Inspect `worker.completed`, `worker.error` and the `agent_provisioning` work metric. PostgreSQL job state lives in `occ.controller_work` and `occ.agent_provisioning_work`.
 - Use `tests/integration/postgres-agent-provisioning.test.ts` for persisted admission, deduplication, safe retry, retained outputs and authorization behavior.
-- Use Console browser coverage for channel Source selection before provisioning, reference reuse after failure and job-to-deployment navigation. The disposable Kubernetes fixture proves actual Driver handoff, not native enrollment, model execution or Slack replies.
+- Console tests cover channel Source selection, reuse after failure and deployment navigation. The Kubernetes fixture proves Driver handoff, not native enrollment, model execution or Slack replies.
 
 ## Related docs
 
