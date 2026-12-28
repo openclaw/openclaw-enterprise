@@ -57,6 +57,17 @@ export const workspaceRelationalExpected = {
   ],
 };
 
+export const workspaceOperandExpected = {
+  activate: [...workspaceRelationalExpected.activate],
+  copy: [
+    ...workspaceRelationalExpected.copy,
+    ["memory/zz-decimal.txt", "imported/zz-decimal.txt"],
+    ["memory/zz-group.txt", "imported/zz-group.txt"],
+    ["memory/zz-operand.txt", "imported/zz-operand.txt"],
+  ],
+  omit: [...workspaceRelationalExpected.omit, "memory/zz-boundary.txt", "memory/zz-later.txt"],
+};
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -272,6 +283,32 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       isDeepStrictEqual(
         JSON.parse(stdout),
         expectedReport(relationalFiles, workspaceRelationalExpected),
+      ),
+    );
+
+    // Capture a new sibling only after the unchanged relational archive passes.
+    // Each file isolates one decision; no other tag can mask a copied document.
+    stage = "operand setup";
+    const operandFiles = new Map(relationalFiles);
+    for (const [name, body] of [
+      ["memory/zz-decimal.txt", "Ratio: 0<x && margin > .5.\n"],
+      ["memory/zz-group.txt", "Bounds: 0<x && (margin >= 10).\n"],
+      ["memory/zz-operand.txt", "Alternate: -2<score\n\t|| (marge) >= (-.25).\n"],
+      ["memory/zz-boundary.txt", "Form: <x && (margin >= 10).\n"],
+      ["memory/zz-later.txt", 'Ratio: 0<x && margin > .5. Later: <input @change="refresh">\n'],
+    ]) {
+      operandFiles.set(name, { body, mode: 0o600 });
+      await writeFile(join(workspace, name), body, { flag: "wx", mode: 0o600 });
+    }
+    stage = "operand capture";
+    const operand = await capture(source, home, "conformance-operand.tar.gz", original);
+    stage = "operand review";
+    const operandResult = await review(home, operand);
+    assert.equal(operandResult.stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(operandResult.stdout),
+        expectedReport(operandFiles, workspaceOperandExpected),
       ),
     );
   } catch {

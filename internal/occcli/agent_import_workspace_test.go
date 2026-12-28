@@ -87,6 +87,11 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"Outside the window: now<start || now>=end.",
 		"Check bounds: -12<temperature\n\t&& margin >= -2.5.",
 		"Check the positive bound: start<now && now>=+10.",
+		"Ratio: 0<x && margin > .5.",
+		"Bounds: 0<x && (margin >= 10).",
+		"Alternate: -2<score\n\t|| (marge) >= (-.25).",
+		"Nested: start<now && ((+métrique) >= ( +.75 )).",
+		"Limits: low<level && level > (cutoff + delta).",
 	} {
 		if hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("omitted comparison %q", input)
@@ -96,8 +101,15 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"0<x && y>10. Form: <input [name]=summary>",
 		`0<x && y>=10. Form: <note [limit]=">=10">`,
 		"Form: <note && ready>=10",
-		"0<x && y> =10", // A separated equals sign cannot start a bound.
-		"0<x && y>=",    // Nor can a missing operand.
+		"Form: <x && (margin >= 10).", // Same suffix, but no left operand.
+		"0<x && margin > .5. Later: <input @change=refresh>",
+		"0<x && (margin >= 10). Draft: <note title=\"unfinished; <details open>",
+		"0<x && margin > .",     // A decimal point alone is not a bound.
+		"0<x && margin > .end",  // Nor is punctuation followed by a name.
+		"0<x && (margin >= 10",  // A group started before the bound must close.
+		"0<x && (margin) >= ()", // Empty parentheses are not an operand.
+		"0<x && y> =10",         // A separated equals sign cannot start a bound.
+		"0<x && y>=",            // Nor can a missing operand.
 	} {
 		if !hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("did not omit markup %q", input)

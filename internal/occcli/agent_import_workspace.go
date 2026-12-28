@@ -347,11 +347,77 @@ var (
 	reviewTagStart    = regexp.MustCompile(`^` + reviewMarkupName)
 	reviewTagEnd      = regexp.MustCompile(`^\s*/?>`)
 	reviewAttribute   = regexp.MustCompile(`^\s+` + reviewAttrName + `(?:\s*=\s*` + reviewAttrValue + `)?`)
-	// Only the closing angle of > or >= can be mistaken for the end of
-	// this tag. Require a logical connector, an operand and the start
-	// of a (possibly signed) bound; never consume attributes or later tags.
-	reviewLogicalTail = regexp.MustCompile(`^\s*(?:&&|\|\|)\s*[\pL\pM\pN_.:-]+\s*>=?\s*[+-]?[\pL\pN_(]`)
+	// The middle term uses the same identifier characters as before. For the
+	// bound, a leading dot is numeric only when a digit follows it.
+	reviewMiddleTerm = regexp.MustCompile(`^[\pL\pM\pN_.:-]+`)
+	reviewBoundTerm  = regexp.MustCompile(`^(?:\.[0-9]+|[\pL\pN_][\pL\pM\pN_.:-]*)`)
 )
+
+// Read just the tokens that distinguish a paired comparison from a start
+// tag. The cursor moves forward, never past another '<'. Parentheses need
+// one counter, not a recursive expression parser.
+func reviewPairedTail(data []byte) bool {
+	const space = " \t\n\f\r"
+	data = bytes.TrimLeft(data, space)
+	take := func(token string) bool {
+		if !bytes.HasPrefix(data, []byte(token)) {
+			return false
+		}
+		data = bytes.TrimLeft(data[len(token):], space)
+		return true
+	}
+	term := func(pattern *regexp.Regexp) bool {
+		match := pattern.FindIndex(data)
+		if match == nil {
+			return false
+		}
+		data = bytes.TrimLeft(data[match[1]:], space)
+		return true
+	}
+	if !take("&&") && !take("||") {
+		return false
+	}
+	skipSign := func() {
+		if !take("+") {
+			take("-")
+		}
+	}
+	depth := 0
+	skipSign()
+	for take("(") {
+		depth++
+		skipSign()
+	}
+	grouped := depth != 0
+	if !term(reviewMiddleTerm) {
+		return false
+	}
+	// A group closed here wraps the operand; one left open wraps the
+	// comparison and must close after the bound.
+	for depth > 0 && take(")") {
+		depth--
+	}
+	if !take(">=") && !take(">") {
+		return false
+	}
+	skipSign()
+	// Preserve the existing ungrouped comparison prefix: text after the
+	// operator can continue with an expression such as (limit + delta).
+	if !grouped {
+		return take("(") || term(reviewBoundTerm)
+	}
+	for take("(") {
+		depth++
+		skipSign()
+	}
+	if !term(reviewBoundTerm) {
+		return false
+	}
+	for depth > 0 && take(")") {
+		depth--
+	}
+	return depth == 0
+}
 
 func hasReviewMarkup(data []byte) bool {
 	if reviewOtherMarkup.Match(data) {
@@ -366,7 +432,7 @@ func hasReviewMarkup(data []byte) bool {
 			// attributes. Give the expression precedence between operands.
 			left, _ := utf8.DecodeLastRune(bytes.TrimRight(data[:start], " \t\n\f\r"))
 			operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
-			if !operand || !reviewLogicalTail.Match(data[i:]) {
+			if !operand || !reviewPairedTail(data[i:]) {
 				if seen == nil {
 					seen = make([]bool, len(data)+1)
 				}

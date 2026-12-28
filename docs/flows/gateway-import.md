@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/4c1f4ca7-8cf0-43a6-a059-edbf657a6246
+last_updated_session: authoring-run/1227be10-5f3a-4750-93c7-08c0b9f331c0
 ---
 
 # Gateway backup check flow
@@ -165,7 +165,9 @@ Cleanup precedes output. Review does not select or restore any file.
   Unicode format character (`Cf`).
 - Under `docs/` and `memory/`, regular Markdown and text files can contain
   numeric data and comparisons such as `latency < 20 ms` or `0<x && y>=10`.
-  Paired bounds can use `&&` or `||`, with either `>` or `>=`.
+  Paired bounds can use `&&` or `||`, with either `>` or `>=`. Review
+  also recognizes a leading decimal point (`margin > .5`) and parentheses
+  around the second comparison or its operands (`0<x && (margin >= 10)`).
   Names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -201,6 +203,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 20:19: Recognize fractional bounds and grouped operands during workspace review. (authoring-run/1227be10-5f3a-4750-93c7-08c0b9f331c0 - dc2bf831c64eab73837ded2cd99ded46aaa57962)
 
 - 2026-12-28 18:42: Recognize `>=` in paired comparisons in ordinary documents. (authoring-run/4c1f4ca7-8cf0-43a6-a059-edbf657a6246 - a00f94ca8a985e81478ef2c5e139db3abbd2f5e6)
 
