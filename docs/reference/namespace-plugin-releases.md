@@ -58,7 +58,7 @@ OCC checks that each name exists and that at least one item is selected. It pres
 
 ### Import multiple plugins
 
-The Console searches entry names, display names and summaries. **Select all matching** changes only enabled matches. A row that stops matching stays visible while you type, but the action leaves its selection and components intact. When Tab or Shift+Tab leaves that editor, focus moves to **Select all matching**, or to search if the checkbox is disabled.
+The Console searches entry names, display names and summaries. **Select all matching** changes only enabled matches. If an edit removes a match, the action skips that row immediately. The row stays visible while it has focus. Use Tab and Shift+Tab to move between the plugin checkbox, details, metadata and components. The row disappears when focus leaves and any pointer press ends.
 
 Preview includes every checked plugin. Search then covers the reviewed entries until you choose **Show all**.
 

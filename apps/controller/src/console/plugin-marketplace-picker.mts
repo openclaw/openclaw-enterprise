@@ -124,6 +124,11 @@ function pluginRow(
     include(check.checked);
     changed();
   });
+  row.addEventListener("focusout", ({ relatedTarget }) => {
+    if (!(relatedTarget instanceof Node && row.contains(relatedTarget))) {
+      filter();
+    }
+  });
 
   function showComponents(data: Preview) {
     inventory = data;
@@ -199,11 +204,6 @@ function pluginRow(
             filter();
           }
         });
-        editor.panel.addEventListener("focusout", ({ relatedTarget }) => {
-          if (!(relatedTarget instanceof Node && editor?.panel.contains(relatedTarget))) {
-            filter();
-          }
-        });
       }
       details.append(editor.panel);
     } else {
@@ -275,8 +275,8 @@ function pluginRow(
     get result() {
       return result;
     },
-    get activeEditor() {
-      return editor?.panel.contains(document.activeElement) ? editor : undefined;
+    get focused() {
+      return row.contains(document.activeElement);
     },
     selection: (): MarketplaceSelection => ({
       marketplaceEntry: entry.name,
@@ -376,15 +376,11 @@ export function marketplacePicker(
       available: matches.filter(({ check }) => !check.disabled),
     };
   }
-  function departingRow() {
-    const editing = rows.find((item) => item.activeEditor);
-    return editing && !matchingRows().shown.has(editing) ? editing : undefined;
-  }
   function filter() {
     const { query, shown, available } = matchingRows();
     for (const item of rows) {
-      // Finish typing in place, but exclude a nonmatch from bulk actions immediately.
-      setHidden(item.row, !shown.has(item) && item.row !== heldRow && !item.activeEditor);
+      // Focus and pending presses keep a row visible, not eligible for bulk actions.
+      setHidden(item.row, !shown.has(item) && item.row !== heldRow && !item.focused);
     }
     setHidden(
       empty,
@@ -429,27 +425,16 @@ export function marketplacePicker(
     heading.focus({ preventScroll: true });
   }
   search.addEventListener("input", filter);
-  list.addEventListener("keydown", (event) => {
-    const { key, altKey, ctrlKey, metaKey } = event;
-    if (key !== "Tab" || altKey || ctrlKey || metaKey || event.defaultPrevented) {
-      return;
-    }
-    // Only intercept an exit: the next row control would disappear during focusout.
-    const editor = departingRow()?.activeEditor;
-    if (editor && event.target === (event.shiftKey ? editor.displayName : editor.description)) {
-      event.preventDefault();
-      (all.disabled ? search : all).focus();
-    }
-  });
   panel.addEventListener("pointerdown", ({ button, isPrimary, pointerId }) => {
     if (!isPrimary || button !== 0 || heldRow) {
       return;
     }
     // Let the browser move focus normally without moving the pressed control before release.
-    heldRow = departingRow()?.row;
-    if (!heldRow) {
+    const focused = rows.find((item) => item.focused);
+    if (!focused || matchingRows().shown.has(focused)) {
       return;
     }
+    heldRow = focused.row;
     const press = new AbortController();
     function release(event: Event) {
       if (event instanceof PointerEvent && event.pointerId !== pointerId) {

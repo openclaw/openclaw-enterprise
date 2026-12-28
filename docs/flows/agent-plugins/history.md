@@ -8,6 +8,7 @@ This record preserves the dated changes to the Agent plugin deployment flow. See
 
 ## Changelog
 
+- 2026-12-27 23:24: Preserve marketplace focus and presses. (authoring-run/b4ace5f3-2a8b-4563-9c44-7ff909f54f87 - 20cde5a6596491712577221f089d3e9159afbfeb)
 - 2026-12-27 22:53: Trace marketplace edits through preview. (authoring-run/fc7592ad-96e7-407f-b0d2-4bdacb225205 - 826c58775ee6ce27229cd377b94cef0a8155577f)
 - 2026-12-15 22:57: Trace managed request admission before Plugin deployment. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
 - 2026-12-15 02:36: Separate Plugin selection from managed deployment. (authoring-run/bdf59387-c9f9-40dd-88fe-b87c389319f0 - 107637c5b1136abe16529a8826b99575ee1709c9)
