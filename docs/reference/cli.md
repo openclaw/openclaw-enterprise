@@ -221,10 +221,11 @@ without the HTTP envelope. Deleting a Configuration prints
 `Deleted configuration ID.` in table mode; structured output contains
 `deleted`, `kind`, and `id`.
 
-Failures go to stderr; `occ` exits nonzero. For lost replies,
+Failures go to stderr; `occ` exits nonzero. After sending the POST,
 [`occ agent deploy`](../guides/topics/agent-revisions.md#update-and-deploy) and
 [`occ namespace create`](../guides/deploy/production-agents.md#prepare-each-namespace)
-suggest read-only checks without resending.
+suggest read-only checks if the connection or HTTP/2 stream ends before
+any HTTP status arrives.
 
 HTTP errors show status and any API code, message and `Retry-After`.
 [Delay-seconds and HTTP-date values](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)
