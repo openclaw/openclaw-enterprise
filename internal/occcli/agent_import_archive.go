@@ -41,6 +41,11 @@ type importManifest struct {
 	Paths struct {
 		gatewayConfigPaths
 		Workspaces []string `json:"workspaceDirs"`
+		OAuth      string   `json:"oauthDir"`
+		Agents     []struct {
+			ID     string `json:"agentId"`
+			Source string `json:"sourcePath"`
+		} `json:"agentRoots"`
 	} `json:"paths"`
 	Options struct {
 		IncludeWorkspace bool `json:"includeWorkspace"`

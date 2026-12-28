@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/56fba6e9-de14-45fd-80fc-3bc03fa73a4d
+last_updated_session: authoring-run/d0573e4b-81fc-4d2c-acb1-9a8f68e01994
 ---
 
 # Gateway backup check flow
@@ -87,8 +87,9 @@ unchecked. No provisioning request follows.
 Preview reads the primary configuration declared in the verified manifest.
 For `$include`, `internal/occcli/agent_import_includes.go:readArchivedIncludes`
 scans the same copy once more. It selects explicit configuration assets and
-configuration files declared as covered by the archived state or a configured workspace.
-A workspace covered by state may enclose a declared fragment; it does not declare other files.
+config files explicitly declared under state, workspace or the sole main Agent
+payload. An enclosing covered Agent or workspace directory must match its
+manifest scope and the file's owner; it never makes another file eligible.
 Overlapping asset roots, conflicting skipped declarations and tar members
 that alias a selected file are refused. Other payload files are not configuration. Resolution uses archived POSIX names
 only. Missing, ambiguous, cyclic, non-JSON or unsupported references stop
@@ -139,6 +140,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 03:50: Verify main Agent covers for explicit config fragments (authoring-run/d0573e4b-81fc-4d2c-acb1-9a8f68e01994 - 541a928cb37be8a8f50c93282f7f47f553eb5fff)
 
 - 2026-12-28 02:50: Recognize stock workspace ownership for declared config fragments (authoring-run/56fba6e9-de14-45fd-80fc-3bc03fa73a4d - e21d4ee9eaf736040018cb2525b86d4b02455e4d)
 

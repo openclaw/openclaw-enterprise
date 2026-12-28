@@ -87,20 +87,46 @@ func (m importManifest) declaredWorkspace(source string) bool {
 	return found
 }
 
-// unambiguousAssets has already established disjoint canonical payloads.
-// An implicit primary config and a covered workspace require the state owner;
-// an explicitly declared covered config may also belong to a workspace asset.
-func (m importManifest) configCover(source, display string, allowWorkspace bool) bool {
+// Directory declarations corroborate an asset or a covered directory row;
+// neither can declare any of its contents to be configuration.
+func (m importManifest) configDirectory(kind, source string) bool {
+	same := func(other string) bool { return strings.EqualFold(path.Clean(other), source) }
+	if same(m.Paths.State) || same(m.Paths.OAuth) {
+		return false
+	}
+	switch kind {
+	case "workspace":
+		for _, a := range m.Paths.Agents {
+			if same(a.Source) {
+				return false
+			}
+		}
+		return m.declaredWorkspace(source)
+	case "agent":
+		if len(m.Paths.Agents) != 1 || m.Paths.Agents[0].ID != "main" || m.Paths.Agents[0].Source != source {
+			return false
+		}
+		for _, ws := range m.Paths.Workspaces {
+			if same(ws) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// unambiguousAssets established disjoint canonical payloads. An implicit
+// primary needs the state owner; every fragment needs an explicit config row.
+func (m importManifest) configCover(source, display string) bool {
 	for _, a := range m.Assets {
 		if !withinConfigDir(a.Source, source) {
 			continue
 		}
-		switch {
-		case a.Kind == "state" && a.Source == m.Paths.State:
+		if a.Kind == "state" && a.Source == m.Paths.State {
 			return display == "" || configCoverMatches(a.Source, display)
-		case allowWorkspace && a.Kind == "workspace" && m.declaredWorkspace(a.Source):
-			return configCoverMatches(a.Source, display)
 		}
+		return display != "" && m.configDirectory(a.Kind, a.Source) && configCoverMatches(a.Source, display)
 	}
 	return false
 }
@@ -116,6 +142,13 @@ func (m importManifest) configMembers(root string) (map[string]string, error) {
 	}
 	members := make(map[string]string)
 	add := func(source string) error {
+		// A directory role must never reclassify the declared credential tree.
+		if m.Paths.OAuth != "" {
+			cred, file := strings.ToLower(path.Clean(m.Paths.OAuth)), strings.ToLower(source)
+			if file == cred || withinConfigDir(cred, file) {
+				return errConfigProvenance
+			}
+		}
 		member := m.payload(source)
 		if !canonicalConfigPath(source) || !withinConfigDir(path.Dir(root), source) {
 			return errConfigProvenance
@@ -150,7 +183,7 @@ func (m importManifest) configMembers(root string) (map[string]string, error) {
 		if s.Kind != "config" {
 			continue
 		}
-		if s.Reason != "covered" || s.CoveredBy == "" || !m.configCover(s.Source, s.CoveredBy, true) {
+		if s.Reason != "covered" || s.CoveredBy == "" || !m.configCover(s.Source, s.CoveredBy) {
 			return nil, errConfigProvenance
 		}
 		if err := add(s.Source); err != nil {
@@ -159,15 +192,16 @@ func (m importManifest) configMembers(root string) (map[string]string, error) {
 	}
 	// Stock full backups need not list the primary config separately from state.
 	if members[strings.ToLower(m.payload(root))] != root {
-		if !m.configCover(root, "", false) {
+		if !m.configCover(root, "") {
 			return nil, errConfigProvenance
 		}
 		if err := add(root); err != nil {
 			return nil, err
 		}
 	}
-	// A workspace covered by state is a directory, not a second owning asset.
-	// It can enclose an already declared config, never add one to the inventory.
+	// A corroborated directory strictly between the owning asset and the
+	// declared file is not a competing payload. Disjoint assets guarantee
+	// that the directory and its descendant have the same physical owner.
 	for _, s := range m.Skipped {
 		if s.Kind == "config" {
 			continue
@@ -177,8 +211,8 @@ func (m importManifest) configMembers(root string) (map[string]string, error) {
 			if !configPathsOverlap(key, selected) {
 				continue
 			}
-			if s.Kind == "workspace" && s.Reason == "covered" && s.CoveredBy != "" &&
-				withinConfigDir(s.Source, source) && m.declaredWorkspace(s.Source) && m.configCover(s.Source, s.CoveredBy, false) {
+			if s.Reason == "covered" && s.CoveredBy != "" && withinConfigDir(s.Source, source) &&
+				m.configDirectory(s.Kind, s.Source) && m.configCover(s.Source, s.CoveredBy) {
 				continue
 			}
 			return nil, errConfigProvenance

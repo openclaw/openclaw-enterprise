@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 
@@ -136,51 +136,14 @@ export async function verifyWorkspaceCoveredIncludes({
             "stock preferences differ",
           );
         }
-        const created = JSON.parse(
-          (await stock(primary, "backup", "create", "--verify", "--output", file, "--json")).stdout,
-        );
-        assert.ok(
-          created.verified === true &&
-            typeof created.archiveRoot === "string" &&
-            /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}[+-]\d{2}-\d{2}-openclaw-backup$/u.test(
-              created.archiveRoot,
-            ),
-          "expected verified stock archive",
-        );
-        // Inspect only the manifest of the fixture's own stock-created archive.
-        const manifest = await promisify(execFile)(
-          "tar",
-          ["-xzOf", file, "--", created.archiveRoot + "/manifest.json"],
-          {
-            env: { PATH: process.env.PATH },
-            maxBuffer: 1024 * 1024,
-            timeout: 30_000,
-          },
-        )
-          .then(({ stdout }) => JSON.parse(stdout))
-          .catch(() => {
-            throw new Error("could not read stock fixture manifest");
-          });
         const owner = layout === "workspace" ? workspace : state;
-        const hasAsset = (kind, source) =>
-          manifest.assets.filter(
-            (a) =>
-              a.kind === kind &&
-              a.sourcePath === source &&
-              a.archivePath === created.archiveRoot + "/payload/posix" + source,
-          ).length === 1;
-        const covered = (kind, source) =>
-          manifest.skipped.filter(
-            (s) =>
-              s.kind === kind &&
-              s.sourcePath === source &&
-              s.reason === "covered" &&
-              [
-                owner,
-                "~/" + relative(home, owner),
-                "$OPENCLAW_HOME/" + relative(home, owner),
-              ].includes(s.coveredBy),
-          ).length === 1;
+        const { manifest, hasAsset, covered } = await stockIncludeManifest({
+          stock,
+          primary,
+          file,
+          home,
+          owner,
+        });
         assert.ok(
           manifest.options.includeWorkspace === true &&
             manifest.paths.workspaceDirs.includes(workspace) &&
@@ -203,6 +166,160 @@ export async function verifyWorkspaceCoveredIncludes({
       } finally {
         await rm(primary, { force: true });
         await rm(workspace, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+async function stockIncludeManifest({ stock, primary, file, home, owner }) {
+  const created = JSON.parse(
+    (await stock(primary, "backup", "create", "--verify", "--output", file, "--json")).stdout,
+  );
+  assert.ok(
+    created.verified === true &&
+      typeof created.archiveRoot === "string" &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}[+-]\d{2}-\d{2}-openclaw-backup$/u.test(
+        created.archiveRoot,
+      ),
+    "expected verified stock archive",
+  );
+  // Inspect only the manifest of the fixture's own stock-created archive.
+  const manifest = await promisify(execFile)(
+    "tar",
+    ["-xzOf", file, "--", created.archiveRoot + "/manifest.json"],
+    {
+      env: { PATH: process.env.PATH },
+      maxBuffer: 1024 * 1024,
+      timeout: 30_000,
+    },
+  )
+    .then(({ stdout }) => JSON.parse(stdout))
+    .catch(() => {
+      throw new Error("could not read stock fixture manifest");
+    });
+  const hasAsset = (kind, source) =>
+    manifest.assets.filter(
+      (a) =>
+        a.kind === kind &&
+        a.sourcePath === source &&
+        a.archivePath === created.archiveRoot + "/payload/posix" + source,
+    ).length === 1;
+  const covered = (kind, source) =>
+    manifest.skipped.filter(
+      (s) =>
+        s.kind === kind &&
+        s.sourcePath === source &&
+        s.reason === "covered" &&
+        [owner, "~/" + relative(home, owner), "$OPENCLAW_HOME/" + relative(home, owner)].includes(
+          s.coveredBy,
+        ),
+    ).length === 1;
+  return { manifest, hasAsset, covered };
+}
+
+// A baseline Agent directory can already contain SQLite state. Never remove it:
+// only the private subdirectory returned by mkdtemp belongs to this probe.
+export async function verifyAgentCoveredIncludes({
+  root,
+  home,
+  marker,
+  sourceConfig,
+  stock,
+  observe,
+}) {
+  const state = dirname(sourceConfig);
+  assert.ok(state.startsWith(home + "/"), "expected fixture-owned state");
+  const scratch = await mkdtemp(join(root, "agent-cover-archives-"));
+  try {
+    for (const layout of ["state-agent", "agent"]) {
+      const external = layout === "agent";
+      const directory = external
+        ? await mkdtemp(join(home, "external-main-"))
+        : join(state, "agents", "main", "agent");
+      let fragmentRoot;
+      let ownedPrimary = false;
+      const primary = join(home, "agent-cover-" + randomUUID() + ".json");
+      const file = join(scratch, layout + ".tar.gz");
+      try {
+        if (!external) {
+          await mkdir(directory, { recursive: true, mode: 0o700 });
+        }
+        fragmentRoot = await mkdtemp(join(directory, "config-fragment-"));
+        const fragment = join(fragmentRoot, "preferences.json");
+        await writeFile(
+          fragment,
+          JSON.stringify({
+            agents: { defaults: { verboseDefault: "full", thinkingDefault: "high" } },
+            env: { vars: { IMPORT_MARKER: marker } },
+          }),
+          { flag: "wx", mode: 0o600 },
+        );
+        const handle = await open(primary, "wx", 0o600);
+        ownedPrimary = true;
+        try {
+          await handle.writeFile(
+            JSON.stringify({
+              $include: relative(home, fragment),
+              agents: { entries: { main: external ? { agentDir: directory } : {} } },
+              gateway: { mode: "local" },
+            }),
+          );
+        } finally {
+          await handle.close();
+        }
+        await stock(primary, "config", "validate");
+        for (const [key, want] of [
+          ["verboseDefault", "full"],
+          ["thinkingDefault", "high"],
+        ]) {
+          assert.ok(
+            JSON.parse(
+              (await stock(primary, "config", "get", "agents.defaults." + key, "--json")).stdout,
+            ) === want,
+            "stock Agent include preferences differ",
+          );
+        }
+        const { manifest, hasAsset, covered } = await stockIncludeManifest({
+          stock,
+          primary,
+          file,
+          home,
+          owner: external ? directory : state,
+        });
+        assert.ok(
+          isDeepStrictEqual(manifest.paths.agentRoots, [
+            { agentId: "main", sourcePath: directory },
+          ]) &&
+            hasAsset("config", primary) &&
+            covered("config", fragment),
+          "expected declared main Agent and covered config",
+        );
+        if (external) {
+          assert.ok(hasAsset("agent", directory), "expected included Agent asset");
+        } else {
+          assert.ok(
+            hasAsset("state", state) && covered("agent", directory),
+            "expected main Agent covered by state",
+          );
+        }
+        await observe(file, layout);
+        await rm(primary);
+        ownedPrimary = false;
+        await rm(fragmentRoot, { recursive: true });
+        fragmentRoot = undefined;
+        await observe(file, layout);
+      } finally {
+        if (ownedPrimary) {
+          await rm(primary, { force: true });
+        }
+        if (fragmentRoot) {
+          await rm(fragmentRoot, { recursive: true, force: true });
+        }
+        if (external) {
+          await rm(directory, { recursive: true, force: true });
+        }
       }
     }
   } finally {
