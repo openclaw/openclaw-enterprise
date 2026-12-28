@@ -117,7 +117,12 @@ export interface AgentProvisioningRepository extends AgentProvisioningReadReposi
     checkpoint: AgentProvisioningCheckpoint,
   ): Promise<Readonly<AgentProvisioningRecord>>;
   /** Fence a Gateway worker on its exact live claim, committed lifecycle and database deadline. */
-  requireLiveGatewayJob(claim: WorkClaim): Promise<void>;
+  requireLiveGatewayJob(claim: WorkClaim): Promise<number>;
+  importConfigurationEffect(
+    claim: WorkClaim,
+    operation: { owner: string; targetId: string },
+    step: import("../import-configuration-effect.ts").ImportEffectTransition,
+  ): Promise<Readonly<AgentProvisioningRecord>>;
   /** Only after Compute verifies both receipts for the bound first revision. */
   completeGatewayRestore(
     claim: WorkClaim,
@@ -157,6 +162,7 @@ export interface AgentProvisioningRepository extends AgentProvisioningReadReposi
     namespaceId: string,
     workId: string,
     actorId: string,
+    cleanupOnly?: boolean,
   ): Promise<Readonly<AgentProvisioningRecord>>;
   /**
    * Clears a succeeded record's Configuration once its Agent selects another one, so that

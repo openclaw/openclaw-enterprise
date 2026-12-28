@@ -12,6 +12,7 @@ kind: reference/driver
   - [`implementation`](#property-implementation)
   - [`computeLifecycleHooks`](#property-compute-lifecycle-hooks)
   - [`namespaceLifecycleHooks`](#property-namespace-lifecycle-hooks)
+  - [`gatewayImportRecovery`](#property-gateway-import-recovery)
 - [Methods](#methods)
   - [`create`](#method-create)
   - [`read`](#method-read)
@@ -50,6 +51,7 @@ need optional methods.
 | <a id="property-implementation"></a>`implementation`                     | Required    | Nonempty implementation identity. For an installed package, use the supplied `<package-name>@<installed-version>`.                                     |
 | <a id="property-compute-lifecycle-hooks"></a>`computeLifecycleHooks`     | Optional    | Supply `beforeWorkloadStart`, `beforeWorkloadStop`, or both. Compute must accept lifecycle Drivers. Omit for no workload callbacks.                    |
 | <a id="property-namespace-lifecycle-hooks"></a>`namespaceLifecycleHooks` | Optional    | Supply `ensureNamespace` and optionally `deleteNamespace`. Deletion hooks require Compute's `checkNamespaceDeletion`. Omit for no Namespace callbacks. |
+| <a id="property-gateway-import-recovery"></a>`gatewayImportRecovery`     | Optional    | Supply all three [Gateway import recovery operations](#gateway-import-recovery), or omit this property.                                                |
 
 ### Methods
 
@@ -71,6 +73,30 @@ The only supported `kind` is `agent`. The Driver stores the native OpenClaw JSON
 object in `values`. OCC checks `namespaceId`, `id`, `kind`, `generation`, and
 `createdAt` against its metadata on ordinary reads and writes. OCC takes
 `secretBindings` from that metadata.
+
+### Gateway import recovery
+
+Each call receives the original `{ workId, operationId, configuration }`. Match
+the job, operation, exact document and selected storage. Keep receipts private:
+use 1 to 1,024 printable, non-space ASCII characters and no secret material.
+OCC stores the receipt unchanged. Only the selected Driver interprets it.
+
+- `create(operation, dispatch)` is the first send. Check `dispatch.signal` and
+  its local monotonic deadline (`dispatch.until`, in `performance.now()`
+  milliseconds) immediately before each mutation. Return `stored` with a receipt only for
+  confirmed storage. Return `not-sent` only if no mutating request was issued.
+  If a write might have reached storage, return `unknown`.
+- `inspect(operation)` makes no changes. Return `stored` with the receipt for
+  the matching object, `changed` for a different document or owner, or
+  `unknown` without proof. A missing document cannot exclude a late write.
+  Do not resend an uncertain import create.
+- `compensate(operation, receipt, signal)` honors live-claim cancellation and verifies the receipt and exact document.
+  Delete only with an atomic check of the backend identity and version.
+  Report `deleted` or `absent` only when cleanup is confirmed. Return
+  `changed` for a mismatch or `unknown` for an unresolved result.
+
+Omitting this capability does not change ordinary Configuration operations or
+Agent provisioning. It prevents a Gateway import from dispatching this write.
 
 ### Optional validation
 
@@ -151,7 +177,7 @@ See the [persistence flow](../../flows/configuration-driver/persistence-and-revi
   reported success. Before restoring an update or deletion, OCC skips a changed
   or missing metadata record. A failed metadata reread can still permit restoration.
 
-[Agent provisioning](../../../packages/occ/src/agent-provisioning-requests.ts)
+Ordinary [Agent provisioning](../../../packages/occ/src/agent-provisioning-requests.ts)
 requires both exact methods and a supported combination of Drivers. After an
 uncertain create, the [worker](../../../packages/occ/src/agent-provisioning-worker.ts)
 accepts an exact match. If the document is absent, the worker can resend the
@@ -218,7 +244,7 @@ identity mismatch prevents this recovery.
 - [Kubernetes Configuration storage](../configuration/kubernetes.md) is the
   Installation YAML default. The [Driver](../../../apps/controller/src/drivers/configuration/kubernetes/index.ts)
   stores one OCC-owned ConfigMap per Configuration in the verified tenant storage
-  namespace and implements all four optional methods. Startup does not probe
+  namespace and supports Gateway import recovery and all four optional methods. Startup does not probe
   tenant ConfigMap permissions.
 - The [filesystem development Driver](../../../apps/controller/src/drivers/configuration/filesystem/index.ts)
   uses `OCC_DEVELOPMENT_CONFIGURATION_ROOT` in a controller-only named volume

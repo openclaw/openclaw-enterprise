@@ -54,31 +54,13 @@ in every slot OpenClaw marks sensitive, channel and plugin secrets included
 ([list](../../reference/configuration/secrets.md#secret-boundaries)), and in a
 plugin secret input also OpenClaw's whole `$NAME` shorthand, checked in
 [the credential rules](../../../apps/controller/src/drivers/configuration/model-auth.ts),
-which a Preset save runs too. The Driver owns backing document
-storage and checks storage-specific identity and ownership. When the bundled
-Kubernetes implementation is selected, `KubernetesConfigurationDriver` in
-[the Kubernetes Configuration implementation](../../../apps/controller/src/drivers/configuration/kubernetes/index.ts)
-validates its storage envelope, discovers its exact tenant-labeled Kubernetes
-namespace using the existing cluster-scoped namespace-observer `get`/`list`
-grant, and derives its deterministic ConfigMap name. For an externally owned
-namespace explicitly selected by `existingNamespace`, the Compute worker first
-binds its tenant identity during provisioning; Configuration creation returns
-`409` until that explicitly external platform Namespace is `ready`. It then
-checks object
-ownership labels, kind/generation annotations, and creation time. Each ConfigMap
-has exactly one data entry: `openclaw.json`, containing the serialized native
-configuration document and its unresolved inline SecretRefs. Kubernetes driver
-reads reject malformed stored objects, extra entries, and oversized documents.
-Create calls
-`createNamespacedConfigMap`, read calls `readNamespacedConfigMap`, replace calls
-`replaceNamespacedConfigMap` with the observed `resourceVersion`, and delete
-calls `deleteNamespacedConfigMap` with the observed object identity when
-available. Creation starts at generation `1`; PATCH replaces the native document
-and increments its stored generation. A document ahead of OCC metadata after rollback
-makes GET and fresh deployment return `503 DEPENDENCY_UNAVAILABLE`.
-See [PATCH recovery](../../reference/drivers/configuration.md#troubleshooting).
+which a Preset save runs too. The Driver owns storage identity. The [bundled Kubernetes implementation](../../../apps/controller/src/drivers/configuration/kubernetes/index.ts) validates its storage envelope and discovers the exact tenant-labelled namespace with the existing namespace-observer `get`/`list` grant. With `existingNamespace`, Compute binds the external Namespace before Configuration creation; creation returns `409` until it is ready.
 
-OCC registers compensation before Driver writes, skipping it on unknown PostgreSQL
+Each published ConfigMap has a deterministic name, ownership labels, kind, generation, creation time and one data entry, `openclaw.json`, with the native document and unresolved SecretRefs. Reads reject malformed objects, extra entries and oversized documents. Ordinary create, get, replace and delete use namespaced ConfigMap calls. Replace checks the observed resource version; delete checks object identity when available. Creation starts at generation 1; PATCH replaces the document and increments generation. A document ahead of OCC metadata after rollback makes GET and fresh deployment return `503 DEPENDENCY_UNAVAILABLE`. See [PATCH recovery](../../reference/drivers/configuration.md#troubleshooting).
+
+Gateway import has a separate [operation receipt and conditional cleanup](../../reference/drivers/configuration.md#gateway-import-recovery).
+
+OCC registers compensation before ordinary Driver writes, skipping it on unknown PostgreSQL
 commit outcome. After a lost reply, `inspectExact` permits undoing a
 create on exact match or a delete on confirmed absence. Without it (filesystem development Driver), either requires reported success. Update restores
 the prior document only if `read` finds the attempted generation. Failed

@@ -1,8 +1,13 @@
+import {
+  importConfigurationEffect,
+  transitionImportEffect,
+  importSenderStamp,
+} from "../import-configuration-effect.ts";
 import type { WorkClaim } from "../controller-work.ts";
 import {
   GATEWAY_IMPORT_HELD,
   gatewayImportRetryExpired,
-  GATEWAY_RESTORE_EXPIRED,
+  GatewayImportDeadlineError,
   type FrozenGatewayImportPreview,
   type GatewayImportPreviewKey,
 } from "../gateway-import.ts";
@@ -23,10 +28,7 @@ import type {
   AgentProvisioningRepository,
   CreateAgentProvisioningRecord,
 } from "../ports/agent-provisioning.ts";
-import {
-  beginProvisioningEffectProgress,
-  withUnrecordedProvisioningConfiguration,
-} from "../provisioning-effects.ts";
+import { beginProvisioningEffectProgress } from "../provisioning-effects.ts";
 import {
   copyProvisioningRecord,
   phaseAtLeast,
@@ -108,7 +110,7 @@ function gatewayRestoreLifecycle(row: PostgresRow) {
     throw new PersistedStateInvalidError("The Gateway import job deadline is invalid.");
   }
   if (remainingMs <= 0) {
-    throw new ResourceStateConflictError(GATEWAY_RESTORE_EXPIRED);
+    throw new GatewayImportDeadlineError();
   }
   return { status: "held", remainingMs } as const;
 }
@@ -213,6 +215,40 @@ function validateProvisioningProgressStep(
   if (!phaseAtLeast(next.completedPhase, current.completedPhase)) {
     throw new ScopeViolationError("Agent provisioning checkpoints cannot move backward.");
   }
+  if (
+    current.plan.gatewayRestore &&
+    current.completedPhase === "admitted" &&
+    (next.completedPhase !== "admitted" ||
+      next.configurationId !== undefined ||
+      next.agentId !== undefined)
+  ) {
+    const pinned = importConfigurationEffect(current);
+    if (
+      !pinned?.receipt ||
+      current.progress.importCleanupOnly ||
+      next.completedPhase !== "configuration" ||
+      next.configurationId !== pinned.targetId ||
+      !next.agentId
+    ) {
+      throw new ScopeViolationError(
+        "Import Configuration recording requires its original confirmed operation.",
+      );
+    }
+  }
+  if (
+    current.plan.gatewayRestore &&
+    next.completedPhase === "admitted" &&
+    next.progress !== undefined &&
+    (!isDeepStrictEqual(next.progress.effectReceipt, current.progress.effectReceipt) ||
+      !isDeepStrictEqual(next.progress.pendingEffect, current.progress.pendingEffect) ||
+      next.progress.importSender !== current.progress.importSender ||
+      next.progress.importCleanupOnly !== current.progress.importCleanupOnly ||
+      next.progress.unrecordedConfigurationId !== current.progress.unrecordedConfigurationId)
+  ) {
+    throw new ScopeViolationError(
+      "Import Configuration evidence can change only under its claimed recovery operation.",
+    );
+  }
   if (pendingEffectChanged(current.progress, next)) {
     throw new ScopeViolationError("Agent provisioning pending effects cannot be replaced.");
   }
@@ -297,25 +333,6 @@ export function postgresProvisioning(
     };
   }
 
-  // The only post-deadline checkpoint is compensation: replace the exact settled create
-  // with its own deletion mark. No phase, resource, status, or unrelated progress may change.
-  function marksUnrecordedConfiguration(
-    progress: Readonly<Record<string, unknown>>,
-    next: AgentProvisioningCheckpoint,
-  ): boolean {
-    const receipt = recordValue(progress.effectReceipt);
-    return (
-      receipt?.kind === "configuration" &&
-      typeof receipt.targetId === "string" &&
-      pendingEffectMatchesReceipt(progress) &&
-      isDeepStrictEqual(next, {
-        completedPhase: "admitted",
-        status: "running",
-        progress: withUnrecordedProvisioningConfiguration(progress, receipt.targetId),
-      })
-    );
-  }
-
   async function writeCheckpoint(
     claim: WorkClaim,
     checkpoint: AgentProvisioningCheckpoint,
@@ -372,9 +389,8 @@ export function postgresProvisioning(
                  AND provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
                  AND provisioning.progress = $9::jsonb
                  AND (NOT (provisioning.plan ? 'gatewayRestore')
-                      OR (provisioning.plan->'gatewayRestore'->>'deadlineAt')::timestamptz > clock_timestamp()
-                      OR ($10::boolean AND provisioning.status = 'running'
-                          AND provisioning.completed_phase = 'admitted' AND provisioning.configuration_id IS NULL))
+                      OR ((provisioning.plan->'gatewayRestore'->>'deadlineAt')::timestamptz > clock_timestamp()
+                          AND NOT (provisioning.progress ? 'importCleanupOnly')))
                RETURNING provisioning.*
              ), completed_work AS (
                UPDATE occ.controller_work AS work
@@ -404,7 +420,6 @@ export function postgresProvisioning(
           next.revisionId ?? null,
           next.progress === undefined ? null : JSON.stringify(next.progress),
           JSON.stringify(current.progress),
-          marksUnrecordedConfiguration(current.progress, next),
         ],
       ),
     );
@@ -421,7 +436,7 @@ export function postgresProvisioning(
           [claim.idempotencyKey, claim.claimToken, JSON.stringify(current.progress)],
         );
         if (expired.rowCount === 1) {
-          throw new ResourceStateConflictError(GATEWAY_RESTORE_EXPIRED);
+          throw new GatewayImportDeadlineError();
         }
       }
       throw new WorkClaimLostError();
@@ -566,6 +581,9 @@ export function postgresProvisioning(
                  false
                )
              )
+             OR (provisioning.plan ? 'gatewayRestore' AND provisioning.completed_phase = 'admitted'
+                 AND (provisioning.progress ? 'unrecordedConfigurationId' OR
+                      provisioning.progress->'pendingEffect'->>'kind' = 'configuration'))
              OR provisioning.status IN ('queued', 'running')
              OR work.state IN ('queued', 'claimed')
            )
@@ -657,7 +675,12 @@ export function postgresProvisioning(
       if (current === undefined) {
         throw new ResourceConflictError("The Agent provisioning record is unavailable.");
       }
-      const progress = beginProvisioningEffectProgress(current, effect);
+      const started = beginProvisioningEffectProgress(current, effect);
+      const owner = recordValue(started.pendingEffect)?.owner;
+      const progress =
+        current.plan.gatewayRestore && effect.kind === "configuration" && typeof owner === "string"
+          ? { ...started, importSender: importSenderStamp(claim, owner) }
+          : started;
       const updated = decodeQueryRows(
         await client.query(
           `WITH ${PROVISIONING_CLAIM_OWNER_CTE}, updated_provisioning AS (
@@ -677,6 +700,7 @@ export function postgresProvisioning(
                  AND provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
                  AND NOT (provisioning.progress ? 'pendingEffect')
                  AND NOT (provisioning.progress ? 'effectReceipt')
+                 AND NOT (provisioning.plan ? 'gatewayRestore' AND provisioning.progress ? 'importCleanupOnly')
                RETURNING provisioning.*
              )
              SELECT * FROM updated_provisioning`,
@@ -689,12 +713,47 @@ export function postgresProvisioning(
       return provisioningRecordFromRow(updated[0]);
     },
     checkpoint: (claim, checkpoint) => writeCheckpoint(claim, checkpoint),
+    importConfigurationEffect: async (claim, operation, step) => {
+      const [row] = decodeQueryRows(
+        await client.query(
+          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}
+         SELECT provisioning.* FROM owner JOIN occ.agent_provisioning_work AS provisioning
+           ON provisioning.work_id = owner.idempotency_key
+         WHERE provisioning.status IN ('queued','running')
+           AND NOT EXISTS (SELECT 1 FROM occ.configurations AS c WHERE c.namespace_id = provisioning.namespace_id AND c.id=$3)
+         FOR UPDATE OF provisioning`,
+          [claim.idempotencyKey, claim.claimToken, operation.targetId],
+        ),
+      );
+      if (!row) {
+        throw new WorkClaimLostError();
+      }
+      const current = provisioningRecordFromRow(row);
+      const progress = transitionImportEffect(current, operation, step, claim);
+      if (step.kind === "inspect") {
+        return current;
+      }
+      const [updated] = decodeQueryRows(
+        await client.query(
+          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}
+         UPDATE occ.agent_provisioning_work AS provisioning SET progress=$3::jsonb, updated_at=clock_timestamp()
+         FROM owner WHERE provisioning.work_id=owner.idempotency_key RETURNING provisioning.*`,
+          [claim.idempotencyKey, claim.claimToken, JSON.stringify(progress)],
+        ),
+      );
+      if (!updated) {
+        throw new WorkClaimLostError();
+      }
+      return provisioningRecordFromRow(updated);
+    },
     requireLiveGatewayJob: async (claim) => {
       const [row] = decodeQueryRows(
         await client.query(
           `WITH ${PROVISIONING_CLAIM_OWNER_CTE}
          SELECT provisioning.status, provisioning.completed_phase, provisioning.revision_id,
-                owner.state AS queue_state, owner.reason_code, ${RESTORE_REMAINING_MS} AS remaining_ms
+                owner.state AS queue_state, owner.reason_code, ${RESTORE_REMAINING_MS} AS remaining_ms,
+                (1000 * extract(epoch FROM (owner.lease_expires_at-clock_timestamp())))::double precision AS lease_ms,
+                provisioning.progress ? 'importCleanupOnly' AS cleanup_only
          FROM owner JOIN occ.agent_provisioning_work AS provisioning
            ON provisioning.work_id = owner.idempotency_key
          WHERE provisioning.plan ? 'gatewayRestore'`,
@@ -704,7 +763,14 @@ export function postgresProvisioning(
       if (!row) {
         throw new WorkClaimLostError();
       }
-      gatewayRestoreLifecycle(row);
+      const lifecycle = gatewayRestoreLifecycle(row);
+      if (row.cleanup_only === true) {
+        throw new ResourceStateConflictError("The Gateway import can only finish cleanup.");
+      }
+      if (typeof row.lease_ms !== "number" || !Number.isFinite(row.lease_ms) || row.lease_ms <= 0) {
+        throw new WorkClaimLostError();
+      }
+      return lifecycle.status === "held" ? Math.min(row.lease_ms, lifecycle.remainingMs) : 0;
     },
     completeGatewayRestore: (claim, revisionId) =>
       writeCheckpoint(
@@ -830,6 +896,7 @@ export function postgresProvisioning(
                FROM occ.agent_provisioning_work AS provisioning
                WHERE provisioning.work_id = $1
                  AND provisioning.progress -> 'pendingEffect' ->> 'kind' = $2
+                 AND NOT (provisioning.plan ? 'gatewayRestore' AND $2='configuration')
                  AND provisioning.progress -> 'pendingEffect' ->> 'owner' = $3
                  AND provisioning.progress -> 'pendingEffect' ->> 'targetId' = $4
                FOR UPDATE
@@ -1009,7 +1076,11 @@ export function postgresProvisioning(
       );
       return settled[0] === undefined ? undefined : provisioningRecordFromRow(settled[0]);
     },
-    retryByWorkId: async (namespaceId, workId, actorId) => {
+    retryByWorkId: async (namespaceId, workId, actorId, cleanupOnly = false) => {
+      const candidate = cleanupOnly ? await findByWorkId(workId) : undefined;
+      if (cleanupOnly && (!candidate || !importConfigurationEffect(candidate))) {
+        throw new ResourceConflictError("No recoverable import Configuration operation.");
+      }
       const retried = decodeQueryRows(
         await client.query(
           `WITH owner AS MATERIALIZED (
@@ -1040,7 +1111,10 @@ export function postgresProvisioning(
                SET status = 'queued',
                    updated_at = clock_timestamp()
                FROM eligibility
-               WHERE provisioning.work_id = eligibility.idempotency_key AND NOT eligibility.expired
+               WHERE provisioning.work_id = eligibility.idempotency_key AND (
+                 (NOT $4::boolean AND NOT eligibility.expired AND NOT (provisioning.progress ? 'importCleanupOnly'))
+                 OR ($4::boolean AND provisioning.progress=$5::jsonb AND
+                       (eligibility.expired OR provisioning.progress ? 'importCleanupOnly')))
                RETURNING provisioning.*
              ), queued_work AS (
                UPDATE occ.controller_work AS work
@@ -1061,17 +1135,38 @@ export function postgresProvisioning(
              SELECT updated_provisioning.*, eligibility.expired, eligibility.agent_id AS retained_agent_id
              FROM eligibility
              LEFT JOIN updated_provisioning ON updated_provisioning.work_id = eligibility.idempotency_key`,
-          [namespaceId, workId, actorId],
+          [
+            namespaceId,
+            workId,
+            actorId,
+            cleanupOnly,
+            candidate ? JSON.stringify(candidate.progress) : null,
+          ],
         ),
       );
       if (retried[0] === undefined) {
         throw new ResourceConflictError("The Agent provisioning work is not retryable.");
       }
-      if (retried[0].expired === true) {
+      if (retried[0].expired === true && !retried[0].work_id) {
         throw gatewayImportRetryExpired(optionalText(retried[0], "retained_agent_id"));
       }
-      if (retried[0].expired !== false || typeof retried[0].work_id !== "string") {
+      if (typeof retried[0].work_id !== "string") {
         throw new PersistedStateInvalidError("The Agent provisioning retry state is invalid.");
+      }
+      if (cleanupOnly) {
+        // The DB trigger permits failed -> queued without other changes. Pin cleanup
+        // in the same transaction, before the requeued work can be claimed.
+        const [pinned] = decodeQueryRows(
+          await client.query(
+            `UPDATE occ.agent_provisioning_work SET progress=progress || '{"importCleanupOnly":true}'::jsonb
+           WHERE work_id=$1 AND status='queued' RETURNING *`,
+            [workId],
+          ),
+        );
+        if (!pinned) {
+          throw new WorkClaimLostError();
+        }
+        return provisioningRecordFromRow(pinned);
       }
       return provisioningRecordFromRow(retried[0]);
     },

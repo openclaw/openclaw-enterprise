@@ -1,3 +1,4 @@
+import { importStorage } from "./postgres-agent-provisioning-import-storage.ts";
 /// <reference lib="es2024.promise" />
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -32,7 +33,9 @@ export async function exerciseClaimedGatewayRepair(
   });
   const finished = callbackGate("the claimed repair pass to end");
   const repair: { key?: string } = {};
+  const storage = await importStorage(context);
   const fixture = await createFixture(context, {
+    configurationDriver: storage.driver,
     openShell,
     computeDriver: compute,
     leaseDurationMs,
@@ -51,6 +54,7 @@ export async function exerciseClaimedGatewayRepair(
     },
   });
   const { id: namespaceId } = await fixture.bootstrapNamespace();
+  storage.bind(namespaceId);
   const preview: FrozenGatewayImportPreview = {
     installationId: required(
       await fixture.state.read((view) => view.installations.getInstallation()),

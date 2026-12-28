@@ -6,14 +6,14 @@ import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import type { ConfigurationReference } from "../../packages/contracts/src/index.ts";
+import { numericErrorStatus } from "../../packages/utils/src/index.ts";
+import { importStorage } from "./postgres-agent-provisioning-import-storage.ts";
 import type { FrozenGatewayImportPreview } from "../../packages/occ/src/index.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { waitFor, within } from "../helpers/wait-for.ts";
 import {
   createFixture,
   createModelSource,
-  createProvisioningConfigurationDriver,
   readPendingEffect,
   required,
   type FixtureOptions,
@@ -25,7 +25,8 @@ export async function exerciseSettledConfigurationExpiry(
   context: TestContext,
   openShell: NonNullable<FixtureOptions["openShell"]>,
 ): Promise<void> {
-  const driver = createProvisioningConfigurationDriver({ id: "configuration-provisioning" });
+  const storage = await importStorage(context);
+  const { driver } = storage;
   const compute = createRuntimeComputeDriver(openShell);
   const release = Promise.withResolvers<void>();
   const target: { job?: { namespaceId: string; workId: string } } = {};
@@ -65,6 +66,7 @@ export async function exerciseSettledConfigurationExpiry(
     },
   });
   const { id: namespaceId } = await fixture.bootstrapNamespace();
+  storage.bind(namespaceId);
   const installation = required(
     await fixture.state.read((view) => view.installations.getInstallation()),
   );
@@ -135,22 +137,14 @@ export async function exerciseSettledConfigurationExpiry(
     );
     assert.deepEqual(result.rows, [], "no Configuration, Agent or revision may be recorded");
   };
-  const createExact = context.mock.method(driver, "createExact");
-  const create = context.mock.method(driver, "create");
-  const update = context.mock.method(driver, "update");
+  const requests = (method: string) =>
+    storage.requests.filter((r) => r.method === method && r.pathname.includes("/configmaps"));
   const transport = context.mock.method(compute, "provisionAgentRuntimeCredentials");
-  const remove = driver.delete.bind(driver);
   let marked: Awaited<ReturnType<typeof job>> | undefined;
-  const deletion = context.mock.method(
-    driver,
-    "delete",
-    async (reference: ConfigurationReference) => {
-      if (reference.namespaceId === namespaceId) {
-        marked = await job();
-      }
-      return remove(reference);
-    },
-  );
+  storage.faults.remove = async () => {
+    marked = await job();
+    return 200;
+  };
   try {
     await fixture.startWorker();
     const id = await waitFor("the settled Configuration's OCC insert", () => {
@@ -168,15 +162,19 @@ export async function exerciseSettledConfigurationExpiry(
     assert.partialDeepStrictEqual(live.work, liveClaim);
     assert.partialDeepStrictEqual(live.record, { status: "running", completedPhase: "admitted" });
     const pending = readPendingEffect(live.record.progress.pendingEffect);
-    const effect = { kind: "configuration", targetId: id, owner: required(pending.owner) };
-    assert.partialDeepStrictEqual(pending, effect);
-    assert.deepEqual(live.record.progress.effectReceipt, effect);
+    const baseEffect = { kind: "configuration", targetId: id, owner: required(pending.owner) };
+    assert.partialDeepStrictEqual(pending, baseEffect);
+    const effect = live.record.progress.effectReceipt as typeof baseEffect & {
+      driverReceipt: string;
+    };
+    assert.equal(typeof effect.driverReceipt, "string");
+    assert.ok(effect.driverReceipt.length > 0 && effect.driverReceipt.length <= 1024);
+    assert.deepEqual(effect, { ...baseEffect, driverReceipt: effect.driverReceipt });
     assert.equal(live.record.progress.unrecordedConfigurationId, undefined);
-    assert.equal(createExact.mock.callCount(), 1);
-    const document = required(createExact.mock.calls[0]).arguments[0];
-    assert.deepEqual(await driver.read(reference), document);
+    assert.equal(requests("POST").length, 1);
+    const document = await driver.read(reference);
+    assert.deepEqual(document.values, preview.configuration.values);
     assert.deepEqual(await driver.inspectExact(document), document);
-    const createsAtSettlement = create.mock.callCount();
     await assertNoResources();
     assert.equal(await expired(), false, "the exact write and receipt must settle before expiry");
 
@@ -199,7 +197,7 @@ export async function exerciseSettledConfigurationExpiry(
       assert.deepEqual(failed.record.progress.effectReceipt, effect);
       assert.deepEqual(remaining, document);
       assert.equal(marked, undefined);
-      assert.equal(deletion.mock.callCount(), 0);
+      assert.equal(requests("DELETE").length, 0);
       await assertNoResources();
       assert.fail("Settled Configuration stranded after expiry under the original live claim.");
     }
@@ -214,17 +212,31 @@ export async function exerciseSettledConfigurationExpiry(
     assert.equal(work.attemptCount, 1);
     const beforeDelete = required(marked, "the Driver delete must see committed compensation");
     assert.partialDeepStrictEqual(beforeDelete.work, liveClaim);
-    assert.deepEqual(beforeDelete.record.progress, { unrecordedConfigurationId: id });
-    assert.equal(beforeDelete.record.completedPhase, "admitted");
+    assert.equal(beforeDelete.record.progress.unrecordedConfigurationId, id);
     assert.deepEqual(
-      deletion.mock.calls.map((call) => call.arguments),
-      [[reference]],
+      beforeDelete.record.progress.pendingEffect,
+      live.record.progress.pendingEffect,
+    );
+    assert.deepEqual(beforeDelete.record.progress.effectReceipt, effect);
+    assert.equal(beforeDelete.record.completedPhase, "admitted");
+    assert.equal(requests("DELETE").length, 1);
+    assert.ok(
+      requests("DELETE")[0]?.pathname.endsWith(
+        "/" + (requests("POST")[0]?.body as { metadata: { name: string } }).metadata.name,
+      ),
     );
     assert.equal(remaining, undefined);
-    await assert.rejects(driver.read(reference), /does not exist/u);
-    assert.equal(createExact.mock.callCount(), 1);
-    assert.equal(create.mock.callCount(), createsAtSettlement);
-    assert.equal(update.mock.callCount(), 0);
+    await assert.rejects(
+      driver.read(reference),
+      (error: unknown) => numericErrorStatus(error) === 404,
+    );
+    assert.equal(requests("POST").length, 1);
+    assert.equal(
+      requests("PUT").length,
+      1,
+      "only the original publication may replace the reservation",
+    );
+    assert.equal(requests("PATCH").length, 0);
     assert.partialDeepStrictEqual(failed.record, { status: "failed", completedPhase: "admitted" });
     assert.equal(failed.record.progress.pendingEffect, undefined);
     assert.equal(failed.record.progress.effectReceipt, undefined);

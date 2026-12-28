@@ -1,3 +1,4 @@
+import { importConfigurationEffect } from "./import-configuration-effect.ts";
 import {
   requireCredentialDelivery,
   type CredentialDeliveryPolicy,
@@ -189,7 +190,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     requestFingerprint: string,
     auditEvent?: ProvisionAudit,
   ) {
-    await authorizeProvisioningRecord(state, principalId, replay);
+    await authorizeProvisioningRecord(state, principalId, replay, { replayOnly: true });
     if (replay.requestFingerprint !== requestFingerprint) {
       throw new ResourceStateConflictError(
         "The Agent provisioning request ID has a different plan.",
@@ -261,6 +262,11 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       return lookup.result;
     }
     const preview = lookup.preview;
+    if (!settings.selectedDriver().gatewayImportRecovery) {
+      throw new DependencyUnavailableError(
+        "The selected Configuration Driver cannot recover Gateway import writes.",
+      );
+    }
     if (transactions.hasContext()) {
       throw new ResourceStateConflictError(
         "Gateway import selection requires an independent request.",
@@ -379,8 +385,10 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     if (
       compute.validateAgentProvisioning === undefined ||
       compute.getAgentRuntimeCredentialStatus === undefined ||
-      configurationDriver.createExact === undefined ||
-      configurationDriver.inspectExact === undefined
+      (gatewayImport
+        ? !configurationDriver.gatewayImportRecovery
+        : configurationDriver.createExact === undefined ||
+          configurationDriver.inspectExact === undefined)
     ) {
       throw new DependencyUnavailableError(
         "The selected Drivers do not support Agent provisioning recovery.",
@@ -714,6 +722,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
             drivers: {
               compute: compute.id,
               configuration: configurationDriver.id,
+              ...(gatewayImport
+                ? { configurationImplementation: configurationDriver.implementation }
+                : {}),
               iam: dependencies.selectedIAM().id,
             },
           },
@@ -805,18 +816,34 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           "Provisioning cannot retry after cancellation or deployment handoff.",
         );
       }
-      if (gatewayRestoreExpired) {
+      const cleanupOnly = Boolean(
+        (gatewayRestoreExpired || record.progress.importCleanupOnly === true) &&
+        importConfigurationEffect(record),
+      );
+      if (gatewayRestoreExpired && !cleanupOnly) {
         throw gatewayImportRetryExpired(record.agentId);
       }
       // Full admission, including the native support, plugin policy, Compute plan and Harness
       // authentication checks the status read skips.
-      await authorizeProvisioningRecord(state, principalId, record);
+      if (!cleanupOnly) {
+        if (record.progress.importCleanupOnly) {
+          throw new ResourceStateConflictError(
+            "Configuration cleanup cannot restart this Gateway import. Obtain a new preview and request ID.",
+          );
+        }
+        await authorizeProvisioningRecord(state, principalId, record);
+      }
       if (record.status === "queued" || record.status === "running") {
         return Object.freeze({
           provisioning: provisioningProgress(record, observed, resourceValues.now()),
         });
       }
-      const retried = await state.provisioning.retryByWorkId(namespaceId, workId, principalId);
+      const retried = await state.provisioning.retryByWorkId(
+        namespaceId,
+        workId,
+        principalId,
+        cleanupOnly,
+      );
       const requestId = dependencies.requestAuditId();
       if (requestId !== undefined) {
         await state.audit.append({
@@ -942,7 +969,14 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     {
       statusRead,
       admission = false,
-    }: { readonly statusRead?: "status" | "retry"; readonly admission?: boolean } = {},
+      cleanupOnly = false,
+      replayOnly = false,
+    }: {
+      readonly cleanupOnly?: boolean;
+      readonly replayOnly?: boolean;
+      readonly statusRead?: "status" | "retry";
+      readonly admission?: boolean;
+    } = {},
   ): Promise<void> {
     const namespaceId = record.namespaceId;
     await authorizeProvisioningRequest(principalId, namespaceId);
@@ -977,6 +1011,22 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       );
     }
     const acceptedDrivers = asRecord(record.plan.drivers);
+    if (cleanupOnly) {
+      const selected = settings.selectedDriver();
+      if (
+        !importConfigurationEffect(record) ||
+        acceptedDrivers?.iam !== dependencies.selectedIAM().id ||
+        acceptedDrivers.configuration !== selected.id ||
+        acceptedDrivers.configurationImplementation !== selected.implementation ||
+        !selected.gatewayImportRecovery
+      ) {
+        throw new DependencyUnavailableError(
+          "The accepted import Configuration Driver is unavailable.",
+        );
+      }
+      // Compensation reads neither staging nor Sources; it cannot admit any forward operation.
+      return;
+    }
     const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
     await admitNetworkProxy(
       compute,
@@ -987,14 +1037,23 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     const configurationDriver = settings.selectedDriver();
     const restore = asRecord(record.plan.gatewayRestore);
     if (
-      (restore !== undefined && restore.computeImplementation !== compute.implementation) ||
+      (restore !== undefined &&
+        (restore.computeImplementation !== compute.implementation ||
+          (acceptedDrivers?.configurationImplementation !== undefined &&
+            acceptedDrivers.configurationImplementation !== configurationDriver.implementation) ||
+          (!statusRead &&
+            !replayOnly &&
+            record.completedPhase === "admitted" &&
+            (!configurationDriver.gatewayImportRecovery ||
+              acceptedDrivers?.configurationImplementation === undefined)))) ||
       acceptedDrivers?.compute !== compute.id ||
       acceptedDrivers.configuration !== configurationDriver.id ||
       acceptedDrivers.iam !== dependencies.selectedIAM().id ||
       compute.validateAgentProvisioning === undefined ||
       compute.getAgentRuntimeCredentialStatus === undefined ||
-      configurationDriver.createExact === undefined ||
-      configurationDriver.inspectExact === undefined
+      (!restore &&
+        (configurationDriver.createExact === undefined ||
+          configurationDriver.inspectExact === undefined))
     ) {
       throw new DependencyUnavailableError("The accepted provisioning Drivers are unavailable.");
     }
@@ -1183,6 +1242,11 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     // authentication checks included, after its lifecycle checks.
     await authorizeProvisioningRecord(state, principalId, found.record, {
       statusRead: operation,
+      cleanupOnly: Boolean(
+        operation === "retry" &&
+        (found.gatewayRestoreExpired || found.record.progress.importCleanupOnly === true) &&
+        importConfigurationEffect(found.record),
+      ),
     });
     return found;
   }

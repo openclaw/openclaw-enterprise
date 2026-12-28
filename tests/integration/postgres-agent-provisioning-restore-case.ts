@@ -1,3 +1,5 @@
+import type { ImportStorage } from "./postgres-agent-provisioning-import-storage.ts";
+import { numericErrorStatus } from "../../packages/utils/src/index.ts";
 import type { FrozenGatewayImportPreview } from "../../packages/occ/src/index.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -27,6 +29,7 @@ export async function exerciseGatewayImportHandoff(
   compute: ReturnType<typeof createRuntimeComputeDriver>,
   namespaceId: string,
   sourceId: string,
+  storage: ImportStorage,
 ) {
   // The provider fixture supplies already-verified metadata. It proves OCC admission with
   // PostgreSQL, not archive validation or the existence of either storage receipt.
@@ -300,7 +303,14 @@ export async function exerciseGatewayImportHandoff(
         await send(applyTo(preview)),
       );
       assert.equal(status, 202, JSON.stringify(body));
-      await exerciseExpiredDispatch(fixture, compute, preview, data.provisioning.workId, effect);
+      await exerciseExpiredDispatch(
+        fixture,
+        compute,
+        preview,
+        data.provisioning.workId,
+        effect,
+        storage,
+      );
       const { workId, url } = data.provisioning;
       const persisted = () => fixture.state.read((view) => view.provisioning.findWithWork(workId));
       const beforeRetry = required(await persisted());
@@ -311,6 +321,13 @@ export async function exerciseGatewayImportHandoff(
         effect === "configuration"
           ? "The Gateway import job deadline has passed. Obtain a new preview and submit it with a new request ID."
           : "The Gateway import job deadline has passed. Delete the retained Agent before reusing its name, or choose a different name. Obtain a new preview and submit it with a new request ID.",
+      );
+      const polled = await fixture.requestChecked(AgentProvisioningStatusResponse, "GET", url);
+      assert.equal(polled.status, 200);
+      assert.equal(
+        polled.data.error?.message,
+        provisioningError(retry).message,
+        "expiry status must include retained-resource recovery guidance",
       );
       assert.deepEqual(
         await persisted(),
@@ -387,11 +404,11 @@ async function exerciseExpiredDispatch(
   preview: FrozenGatewayImportPreview,
   workId: string,
   kind: "configuration" | "transport",
+  storage: ImportStorage,
 ) {
   const { namespaceId } = preview;
   fixture.cancelQueuedWorkAtTeardown(workId, "Gateway effect recovery case ended");
   const { configurationDriver } = fixture;
-  const create = required(configurationDriver.createExact);
   const transport = compute.provisionAgentRuntimeCredentials;
   const landed = callbackGate<string>(`the ${kind} write landed`);
   const release = Promise.withResolvers<void>();
@@ -405,9 +422,12 @@ async function exerciseExpiredDispatch(
   const job = () => fixture.state.read((view) => view.provisioning.findWithWork(workId));
   try {
     if (kind === "configuration") {
-      configurationDriver.createExact = async function (document) {
-        const stored = await create.call(this, document);
-        return document.namespaceId === namespaceId ? loseReply(document.id) : stored;
+      storage.faults.create = async (stored, land) => {
+        land();
+        writes++;
+        landed.resolve(required(stored.metadata?.annotations?.["openclaw.dev/configuration-id"]));
+        await release.promise;
+        return 503;
       };
     } else {
       compute.provisionAgentRuntimeCredentials = async function (binding, input) {
@@ -446,7 +466,7 @@ async function exerciseExpiredDispatch(
       assert.equal(failed.record.progress.unrecordedConfigurationId, undefined);
       await assert.rejects(
         configurationDriver.read({ id: targetId, namespaceId }),
-        /does not exist/u,
+        (error: unknown) => numericErrorStatus(error) === 404,
       );
     } else {
       assert.equal(failed.record.completedPhase, "configuration");
@@ -479,7 +499,7 @@ async function exerciseExpiredDispatch(
   } finally {
     release.resolve();
     await fixture.stopWorker();
-    configurationDriver.createExact = create;
+    delete storage.faults.create;
     compute.provisionAgentRuntimeCredentials = transport;
   }
 }

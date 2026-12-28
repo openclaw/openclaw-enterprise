@@ -1891,7 +1891,10 @@ export type {
 export type {
   ConfigurationDriver,
   ConfigurationValidationOptions,
+  GatewayConfigurationOperation,
+  GatewayConfigurationRecovery,
 } from "./drivers/configuration/index.ts";
+export { isGatewayConfigurationRecovery } from "./drivers/configuration/index.ts";
 
 export type JSONSchema = Readonly<Record<string, unknown>>;
 

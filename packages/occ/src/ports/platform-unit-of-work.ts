@@ -260,6 +260,7 @@ export function bindPlatformUnitOfWork(
       "beginEffect",
       "checkpoint",
       "requireLiveGatewayJob",
+      "importConfigurationEffect",
       "completeGatewayRestore",
       "recordFailure",
       "settleEffect",

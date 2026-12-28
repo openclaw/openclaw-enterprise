@@ -16,6 +16,8 @@ import type {
   ConfigurationDriver,
   ConfigurationReference,
   ConfigurationValidationOptions,
+  GatewayConfigurationOperation,
+  GatewayConfigurationRecovery,
   JSONSchema,
   OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
@@ -27,9 +29,10 @@ import { validateModelCredentialReferences } from "../model-auth.ts";
 import {
   type PreprovisionedKubernetesNamespace,
   type StockKubernetesNamespace,
-  resolveKubernetesControlNamespace,
+  resolveKubernetesControlNamespaceIdentity,
 } from "../../compute/kubernetes/index.ts";
 import {
+  canonicalProvisioningJson,
   ConfigurationSizeError,
   DependencyUnavailableError,
   ResourceConflictError,
@@ -67,7 +70,23 @@ const CREATED_AT_ANNOTATION = "openclaw.dev/configuration-created-at";
 const NAMESPACE_LABEL = "openclaw.dev/namespace";
 const CONFIGURATION_LABEL = "openclaw.dev/configuration";
 const CONFIGURATION_DOCUMENT = "openclaw.json";
+const IMPORT_OPERATION = "openclaw.dev/configuration-import-operation";
+const IMPORT_UID = "openclaw.dev/configuration-import-uid";
 const MAX_CONFIGMAP_BYTES = 1_048_576;
+
+function importReceipt(mark: string, versionDigest: string): string {
+  return `g1.${versionDigest}.${sha256Hex(JSON.stringify([mark, versionDigest]))}`;
+}
+
+function matchesImportReceipt(receipt: string, mark: string): boolean {
+  // Check the whole receipt even when the object no longer exists. A damaged
+  // version digest, or the receipt for another operation, cannot prove absence.
+  const digest =
+    typeof receipt === "string" && receipt.length === 132
+      ? /^g1\.([a-f0-9]{64})\.[a-f0-9]{64}$/.exec(receipt)?.[1]
+      : undefined;
+  return digest !== undefined && receipt === importReceipt(mark, digest);
+}
 
 function requiredString(value: unknown, description: string): string {
   if (!isNonEmptyString(value)) {
@@ -369,6 +388,224 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
     );
   }
 
+  readonly gatewayImportRecovery: GatewayConfigurationRecovery = {
+    create: async (operation, dispatch) => {
+      const permit = () => {
+        dispatch.signal.throwIfAborted();
+        if (!Number.isFinite(dispatch.until) || performance.now() >= dispatch.until) {
+          throw new ConfigurationBackendUnavailableError("Import dispatch expired.");
+        }
+      };
+      let sent = false;
+      try {
+        const target = await this.importTarget(operation);
+        const { client, namespace, name, mark } = target;
+        const body = this.manifest(operation.configuration, namespace);
+        const metadata = {
+          ...body.metadata,
+          annotations: { ...body.metadata?.annotations, [IMPORT_OPERATION]: mark },
+        };
+        // Kubernetes assigns the UID. Reserve the name without the document, then publish
+        // the document and its own UID atomically. Copying all marks to a replacement
+        // cannot make its server UID match, even before OCC has received a receipt.
+        const reserved = await this.request(
+          () => {
+            permit();
+            sent = true;
+            return client.createNamespacedConfigMap({
+              namespace,
+              body: { apiVersion: "v1", kind: "ConfigMap", metadata },
+            });
+          },
+          "reserve import",
+          { mutating: true },
+        );
+        const { uid, resourceVersion } = reserved.metadata ?? {};
+        if (
+          !isNonEmptyString(uid) ||
+          !isNonEmptyString(resourceVersion) ||
+          reserved.metadata?.name !== name ||
+          reserved.metadata.namespace !== namespace ||
+          reserved.metadata.deletionTimestamp !== undefined ||
+          !Object.entries(metadata.labels ?? {}).every(
+            ([key, value]) => reserved.metadata?.labels?.[key] === value,
+          ) ||
+          !Object.entries(metadata.annotations).every(
+            ([key, value]) => reserved.metadata?.annotations?.[key] === value,
+          ) ||
+          reserved.metadata.annotations?.[IMPORT_UID] !== undefined ||
+          Object.keys(reserved.data ?? {}).length !== 0 ||
+          Object.keys(reserved.binaryData ?? {}).length !== 0
+        ) {
+          return { outcome: "unknown" };
+        }
+        const stored = await this.request(
+          () => {
+            permit();
+            return client.replaceNamespacedConfigMap({
+              name,
+              namespace,
+              body: {
+                ...reserved,
+                data: body.data!,
+                metadata: {
+                  ...reserved.metadata,
+                  uid,
+                  resourceVersion,
+                  annotations: { ...reserved.metadata?.annotations, [IMPORT_UID]: uid },
+                },
+              },
+            });
+          },
+          "store import",
+          { mutating: true },
+        );
+        if (stored.metadata?.uid !== uid) {
+          return { outcome: "unknown" };
+        }
+        const result = await this.importEvidence(stored, operation, target);
+        return result.outcome === "stored" ? result : { outcome: "unknown" };
+      } catch {
+        return { outcome: sent ? "unknown" : "not-sent" };
+      }
+    },
+    inspect: async (operation) => {
+      try {
+        const target = await this.importTarget(operation);
+        const observed = await this.readImport(target);
+        return await this.importEvidence(observed, operation, target);
+      } catch {
+        // Even an authoritative 404 cannot exclude an earlier create still in flight.
+        return { outcome: "unknown" };
+      }
+    },
+    compensate: async (operation, receipt, signal) => {
+      try {
+        signal.throwIfAborted();
+        const target = await this.importTarget(operation);
+        if (!matchesImportReceipt(receipt, target.mark)) {
+          return { outcome: "changed" };
+        }
+        let current: V1ConfigMap;
+        try {
+          current = await this.readImport(target);
+        } catch (error) {
+          return { outcome: numericErrorStatus(error) === 404 ? "absent" : "unknown" };
+        }
+        const evidence = await this.importEvidence(current, operation, target);
+        if (evidence.outcome !== "stored") {
+          return evidence;
+        }
+        if (receipt !== evidence.receipt) {
+          return { outcome: "changed" };
+        }
+        const { uid, resourceVersion } = current.metadata!;
+        try {
+          await this.request(
+            () => {
+              signal.throwIfAborted();
+              return target.client.deleteNamespacedConfigMap({
+                name: target.name,
+                namespace: target.namespace,
+                body: { preconditions: { uid: uid!, resourceVersion: resourceVersion! } },
+              });
+            },
+            "delete import",
+            { mutating: true },
+          );
+        } catch (error) {
+          const status = numericErrorStatus(error);
+          if (status === 404) {
+            return { outcome: "absent" };
+          }
+          return { outcome: status === 409 ? "changed" : "unknown" };
+        }
+        // A successful DELETE may just set deletionTimestamp when a finalizer holds the object.
+        try {
+          const after = await this.readImport(target);
+          return { outcome: after.metadata?.uid === uid ? "unknown" : "changed" };
+        } catch (error) {
+          return { outcome: numericErrorStatus(error) === 404 ? "deleted" : "unknown" };
+        }
+      } catch {
+        return { outcome: "unknown" };
+      }
+    },
+  };
+
+  private async importTarget(operation: GatewayConfigurationOperation) {
+    await this.validate(operation.configuration);
+    requiredString(operation.workId, "Import work ID");
+    requiredString(operation.operationId, "Import operation ID");
+    const client = await this.core();
+    const placement = await this.controlNamespaceIdentity(
+      client,
+      operation.configuration.namespaceId,
+    );
+    const uid = requiredString(placement.uid, "Import storage Namespace UID");
+    // Hash the canonical document, not raw serialized key order. The receipt contains
+    // no document, Credential Source reference, Kubernetes credential, or endpoint.
+    const mark = sha256Hex(
+      canonicalProvisioningJson([this.id, this.implementation, placement.name, uid, operation]),
+    );
+    return {
+      client,
+      namespace: placement.name,
+      name: kubernetesConfigurationName(operation.configuration.id),
+      mark,
+    };
+  }
+
+  private readImport(target: { client: CoreV1Api; namespace: string; name: string }) {
+    return this.request(
+      () =>
+        target.client.readNamespacedConfigMap({
+          name: target.name,
+          namespace: target.namespace,
+        }),
+      "inspect import",
+    );
+  }
+
+  private async importEvidence(
+    observed: V1ConfigMap,
+    operation: GatewayConfigurationOperation,
+    target: { namespace: string; mark: string },
+  ): ReturnType<GatewayConfigurationRecovery["inspect"]> {
+    const metadata = observed.metadata;
+    if (metadata?.annotations?.[IMPORT_OPERATION] !== target.mark) {
+      return { outcome: "changed" };
+    }
+    const { uid, resourceVersion } = metadata;
+    if (
+      !isNonEmptyString(uid) ||
+      !isNonEmptyString(resourceVersion) ||
+      metadata.deletionTimestamp !== undefined ||
+      metadata.annotations[IMPORT_UID] === undefined
+    ) {
+      return { outcome: "unknown" };
+    }
+    if (metadata.annotations[IMPORT_UID] !== uid) {
+      return { outcome: "changed" };
+    }
+    try {
+      const stored = await this.checkedConfiguration(
+        observed,
+        operation.configuration,
+        target.namespace,
+      );
+      if (!isDeepStrictEqual(stored.values, operation.configuration.values)) {
+        return { outcome: "changed" };
+      }
+    } catch {
+      return { outcome: "changed" };
+    }
+    return {
+      outcome: "stored",
+      receipt: importReceipt(target.mark, sha256Hex(JSON.stringify([uid, resourceVersion]))),
+    };
+  }
+
   private manifest(configuration: Configuration, namespace: string): V1ConfigMap {
     return {
       apiVersion: "v1",
@@ -492,13 +729,16 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
   }
 
   private async controlNamespace(client: CoreV1Api, namespaceId: string): Promise<string> {
-    const { name } = await this.request(
+    return (await this.controlNamespaceIdentity(client, namespaceId)).name;
+  }
+
+  private controlNamespaceIdentity(client: CoreV1Api, namespaceId: string) {
+    return this.request(
       () =>
-        this.preprovisionedNamespace?.read(client, namespaceId) ??
-        resolveKubernetesControlNamespace(client, namespaceId, this.stockNamespace),
+        this.preprovisionedNamespace?.readIdentity(client, namespaceId) ??
+        resolveKubernetesControlNamespaceIdentity(client, namespaceId, this.stockNamespace),
       "namespace verification",
     );
-    return name;
   }
 
   /**

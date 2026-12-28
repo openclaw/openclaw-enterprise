@@ -1,3 +1,4 @@
+import { importStorage } from "./postgres-agent-provisioning-import-storage.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -13,7 +14,6 @@ import { exerciseGatewayImportHandoff } from "./postgres-agent-provisioning-rest
 import {
   createFixture,
   createModelSource,
-  createProvisioningConfigurationDriver,
   provisioningBody,
 } from "./postgres-agent-provisioning-setup.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
@@ -26,17 +26,15 @@ test(
   async (context) => {
     // Managed OpenShell initializes the workspace inside the Sandbox. Enabling user
     // namespaces must not prevent the API from persisting a dedicated provisioning request.
-    const drivers = {
-      configurationDriver: createProvisioningConfigurationDriver({
-        id: "configuration-provisioning-openshell-openclaw",
-      }),
-    };
+    const storage = await importStorage(context);
+    const drivers = { configurationDriver: storage.driver };
     const openShell = await openShellDelivery(context, true);
     const computeDriver = createRuntimeComputeDriver(openShell);
     const fixture = await createFixture(context, { ...drivers, openShell, computeDriver });
     const namespace = await fixture.bootstrapNamespace();
+    storage.bind(namespace.id);
     const sourceId = await createModelSource(fixture, namespace.id, "openai");
-    await exerciseGatewayImportHandoff(fixture, computeDriver, namespace.id, sourceId);
+    await exerciseGatewayImportHandoff(fixture, computeDriver, namespace.id, sourceId, storage);
     // The ordinary path in the same Namespace still queues without an import confirmation.
     const body = provisioningBody(sourceId);
     body.configuration.values = createHarnessConfiguration("openclaw", "gpt-5");
