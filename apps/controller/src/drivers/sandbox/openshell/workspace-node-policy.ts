@@ -70,7 +70,13 @@ export function inspectedOpenClawWorkspaceNodeRule(route: InspectedWorkspaceNode
     { method: "GET", path: `${transfer}/snapshots/${digest}/manifest` },
     { method: "GET", path: `${transfer}/snapshots/${digest}/pack` },
     { method: "GET", path: `${transfer}/blobs/${digest}` },
-    { method: "POST", path: `${transfer}/reconciliations/${digest}` },
+    // This body is Workspace file content, which can hold OpenShell's placeholder syntax as
+    // text. OpenShell does not scan it here. Body rewrite stays off, so it resolves nothing.
+    {
+      method: "POST",
+      path: `${transfer}/reconciliations/${digest}`,
+      allow_uninspected_credentials: true,
+    },
   ];
   return {
     ...base,
@@ -85,13 +91,14 @@ export function inspectedOpenClawWorkspaceNodeRule(route: InspectedWorkspaceNode
         rules: ["GET", "WEBSOCKET_TEXT"].map((method) => ({ allow: { method, path: worker } })),
         deny_rules: [{ method: "HEAD", path: worker }],
       },
-      ...rest.map(({ method, path: requestPath }) => ({
+      ...rest.map(({ method, path: requestPath, ...bodyCheck }) => ({
         host,
         ports: [port],
         protocol: "rest",
         path: requestPath,
         enforcement,
         rules: [{ allow: { method, path: requestPath } }],
+        ...bodyCheck,
       })),
     ],
   };

@@ -227,6 +227,13 @@ share that boundary. Kubernetes defaults to eight native workers;
 `runtime.nativeOpenClawSessionCapacity` accepts `1` through `1024`. Stopping a
 session releases its slot; idle workers are not retired automatically.
 
+With managed repository access, OpenShell inspects the node's Gateway route. A
+native worker uploads Workspace file content on the reconciliation route. On that
+route only, OCC sets `allow_uninspected_credentials`, so OpenShell does not scan
+the request body for credential placeholders. A file that contains
+`openshell:resolve:env:` as text uploads unchanged. OpenShell resolves no
+placeholder in that body.
+
 ## Kubernetes and admission requirements
 
 Keep tenant namespaces under restricted Pod Security Admission. OCE does not

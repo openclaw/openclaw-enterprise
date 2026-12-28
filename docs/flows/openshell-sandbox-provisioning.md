@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-21
-last_updated_session: authoring-run/da403e2c-d24d-412b-b626-351570d250a0
+updated: 2026-12-22
+last_updated_session: authoring-run/f431374b-1bdc-4e04-9328-a87180e664f1
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -175,6 +175,12 @@ Providers survive uncertain creates; cleanup deletes their Sandbox first.
 
 The workspace node uses the Gateway's scoped WSS route. Envoy rewrites
 worker-transfer paths and attributes clients. Policy binds executable/host/port.
+For managed repository access,
+`apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts:inspectedOpenClawWorkspaceNodeRule`
+renders one inspected endpoint for each worker request. Only the reconciliation
+upload sets `allow_uninspected_credentials`. The
+[reference](../reference/drivers/openshell-sandbox.md#gateway-readiness-and-workspace)
+gives the reason.
 On process-group `EPERM`, the supervisor signals the process directly.
 
 ### 5. Observe readiness or clean up
@@ -260,6 +266,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 16:36: Trace the reconciliation upload endpoint that skips the placeholder check. (authoring-run/f431374b-1bdc-4e04-9328-a87180e664f1 - 6ec95fb8c8d8788ec113cee55ec59158da70a6a7)
 
 - 2026-12-21 12:21: Trace how the release keeps the Worker's Namespace write limit. (authoring-run/da403e2c-d24d-412b-b626-351570d250a0 - 4645e7a2bb420081dfd3c0fbc992e454529ec0aa)
 
