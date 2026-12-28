@@ -1947,45 +1947,53 @@ async function openScrolledAgent(t: TestContext) {
   return { ...team, list, target, detail, scrolled };
 }
 
-void test("Forward to an interrupted Agents link distinguishes native scroll from Home", async (t) => {
-  const { page, listRead, detail, list, target, scrolled } = await openScrolledAgent(t);
-  const position = () => page.evaluate(() => globalThis.scrollY);
-  const pending = await holdRequests(t, page, listRead, {
-    once: true,
-    method: "GET",
-    afterServer: true,
-  });
-  try {
-    await goBackToList(page, "Agents navigation");
-    assert.equal((await pending.requested)?.status(), 200);
-    await page.goBack();
-    await detail.waitFor();
-  } finally {
-    pending.release();
-  }
-  for (const move of [false, true]) {
-    await page.evaluate(() => globalThis.scrollTo(0, 200));
-    assert.equal(await position(), 200);
-    const read = await holdRequests(t, page, listRead, { once: true, method: "GET" });
-    try {
-      await page.goForward();
-      await read.requested;
-      if (move) {
-        await page.keyboard.press("Home");
-        await page.waitForFunction(() => globalThis.scrollY === 0);
-      }
-    } finally {
-      read.release();
-    }
-    await list.waitFor();
-    assert.equal(await hasFocus(target), !move);
-    assert.equal(await position(), move ? 0 : scrolled);
-    if (!move) {
-      await page.goBack();
+for (const cached of [true, false]) {
+  const direction = cached ? "Back to a cached list" : "Forward to a fresh link";
+  void test(`${direction} after interruption distinguishes native scroll from Home`, async (t) => {
+    const { page, listRead, detail, list, target, scrolled } = await openScrolledAgent(t);
+    const position = () => page.evaluate(() => globalThis.scrollY);
+    const showList = () => (cached ? page.goBack() : page.goForward());
+    const showDetail = async () => {
+      await (cached ? page.goForward() : page.goBack());
       await detail.waitFor();
+    };
+    await page.evaluate(() => globalThis.scrollTo(0, 160));
+    const pending = await holdRequests(t, page, listRead, {
+      once: true,
+      method: "GET",
+      afterServer: true,
+    });
+    try {
+      await (cached ? showList() : goBackToList(page, "Agents navigation"));
+      assert.equal((await pending.requested)?.status(), 200);
+      await page.waitForFunction(() => globalThis.scrollY === 160);
+      await showDetail();
+    } finally {
+      pending.release();
     }
-  }
-});
+    for (const move of [false, true]) {
+      await page.evaluate(() => globalThis.scrollTo(0, 200));
+      assert.equal(await position(), 200);
+      const read = await holdRequests(t, page, listRead, { once: true, method: "GET" });
+      try {
+        await showList();
+        await read.requested;
+        if (move) {
+          await page.keyboard.press("Home");
+          await page.waitForFunction(() => globalThis.scrollY === 0);
+        }
+      } finally {
+        read.release();
+      }
+      await list.waitFor();
+      assert.equal(await hasFocus(target), !move);
+      assert.equal(await position(), move ? 0 : scrolled);
+      if (!move) {
+        await showDetail();
+      }
+    }
+  });
+}
 
 void test("Slow Back restores the Agent row after the loading heading takes focus", async (t) => {
   const { page, listRead, list, target, detail, scrolled } = await openScrolledAgent(t);

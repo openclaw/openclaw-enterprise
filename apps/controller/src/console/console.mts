@@ -2739,7 +2739,7 @@ async function loadPage({
   // watching after that transfer, before any asynchronous admission check.
   const listScroll = trackListReturn
     ? {
-        y: restoreHistory && initialEntry?.view === null ? null : window.scrollY,
+        y: restoreHistory ? null : window.scrollY,
         ...watchForReaderMovement(["touchstart", "visibilitychange"], () => expectedHeading),
       }
     : null;
