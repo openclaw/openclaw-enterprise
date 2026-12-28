@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 
 const execute = promisify(execFile);
 
@@ -185,4 +185,115 @@ export async function verifyGatewayWorkspace({ occ, root, verifierPath, inventor
   await core("config", "set", "agents.entries.main.workspace", alternate);
   await assert.rejects(review(await capture("custom")), refused(/default main Agent/u));
   assert.deepEqual(await inventory(), before);
+}
+
+// Keep this probe callable with either CLI binary against the same stock producer.
+export async function verifyImplicitMainWorkspace({ occ, root, verifierPath }) {
+  const dir = await mkdtemp(join(await realpath(root), "implicit-workspace-"));
+  try {
+    const state = join(dir, ".openclaw");
+    const workspace = join(state, "workspace");
+    const config = join(state, "openclaw.json");
+    const agentDir = join(state, "agents", "main", "agent");
+    const document = `Captured notes: ${randomUUID()}\n`;
+    await mkdir(join(workspace, "docs"), { recursive: true });
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(workspace, "docs", "notes.txt"), document);
+    await writeFile(join(workspace, ".private-" + randomUUID()), document);
+    const source = { cwd: dir, env: { PATH: verifierPath, HOME: dir, OPENCLAW_HOME: dir } };
+    const capture = async (agents, file) => {
+      await writeFile(config, JSON.stringify({ agents }));
+      const { stdout } = await execute(
+        "openclaw",
+        ["backup", "create", "--verify", "--output", file, "--json"],
+        source,
+      ).catch(() => {
+        throw new Error("stock could not create and verify the workspace fixture");
+      });
+      const result = JSON.parse(stdout);
+      assert.ok(
+        result.verified === true && result.onlyConfig === false && result.includeWorkspace === true,
+      );
+      return result;
+    };
+    const implicit = join(dir, "implicit.tar.gz");
+    const { archiveRoot } = await capture({ entries: {} }, implicit);
+    const readMember = async (name) => {
+      const { stdout } = await execute(
+        "tar",
+        ["-xzOf", implicit, "--", archiveRoot + "/" + name],
+        source,
+      ).catch(() => {
+        throw new Error("could not read the verified workspace fixture");
+      });
+      return JSON.parse(stdout);
+    };
+    // Check what stock actually archived: one resolved main root, but no authored main entry.
+    const manifest = await readMember("manifest.json");
+    assert.ok(
+      isDeepStrictEqual(manifest.paths.agentRoots, [{ agentId: "main", sourcePath: agentDir }]),
+    );
+    assert.ok(
+      isDeepStrictEqual(manifest.paths.workspaceDirs, [workspace]) &&
+        manifest.paths.configSourcePath === config,
+    );
+    const authored = await readMember("payload/posix" + config);
+    assert.ok(
+      isDeepStrictEqual(authored.agents, { entries: {} }),
+      "stock changed the archived roster",
+    );
+
+    const layoutRefusal =
+      "Error: workspace review requires one default main Agent, its default POSIX workspace inside the state directory, and an unambiguous full backup";
+    const review = (file) =>
+      withImportScratch(dir, (TMPDIR) =>
+        execute(occ, ["agent", "import", "--review-workspace", "--archive", file, "-o", "json"], {
+          cwd: dir,
+          env: { PATH: verifierPath, HOME: dir, TMPDIR },
+        }).catch((error) => {
+          if (error.code === 1 && error.stdout === "" && error.stderr === layoutRefusal + "\n") {
+            throw new Error(layoutRefusal);
+          }
+          throw new Error("unexpected workspace review failure");
+        }),
+      );
+    const expected = {
+      files: [
+        {
+          path: "docs/notes.txt",
+          bytes: Buffer.byteLength(document),
+          sha256: createHash("sha256").update(document).digest("hex"),
+          proposedDestination: "imported/notes.txt",
+          disposition: "document-not-selected",
+        },
+      ],
+      omittedFiles: 1,
+      imported: false,
+    };
+    const checkReview = async () => {
+      const { stdout, stderr } = await review(implicit);
+      assert.ok(
+        stderr === "" && isDeepStrictEqual(JSON.parse(stdout), expected),
+        "unexpected offline inventory",
+      );
+    };
+    // Compare with the same expected metadata while the authored source is
+    // present, then again after replacement and removal of this fixture's state.
+    await checkReview();
+    // Stock supports an explicit fleet. Its verified backup is not a single-main layout.
+    const fleet = join(dir, "fleet.tar.gz");
+    const explicit = await capture(
+      { ownership: "explicit", entries: { main: {}, second: {} } },
+      fleet,
+    );
+    assert.ok(
+      isDeepStrictEqual(explicit.agentRoots.map((r) => r.agentId).sort(), ["main", "second"]),
+      "stock did not capture both explicit owners",
+    );
+    await rm(state, { recursive: true });
+    await checkReview();
+    await assert.rejects(review(fleet), { message: layoutRefusal });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }

@@ -170,7 +170,7 @@ not a compilation error or skipped case.
 
 ## Delivery record
 
-[Read-only check](../../internal/occcli/agent_import.go): the [CLI](../../docs/guides/cli.md#check-a-gateway-backup) verifies a local archive and reads target capabilities. The [check and settings preview](../../docs/flows/gateway-import.md) do not authorize upload, verify the target version or satisfy AC-1 through AC-3. The [offline workspace review](../../docs/guides/cli.md#review-workspace-files-locally) reports metadata from the default workspace without selecting or restoring files. Provisioning and restoration remain open.
+[Read-only check](../../internal/occcli/agent_import.go): the [CLI](../../docs/guides/cli.md#check-a-gateway-backup) verifies a local archive and reads target capabilities. The [check and settings preview](../../docs/flows/gateway-import.md) do not authorize upload, verify the target version or satisfy AC-1 through AC-3. The [offline workspace review](../../docs/guides/cli.md#review-workspace-files-locally) reports metadata from the single main Agent’s default workspace, including an implicit main with no authored roster entries. It does not select or restore files. Provisioning and restoration remain open.
 
 [Settings preview](../../docs/guides/cli.md#preview-agent-settings) submits an unsaved draft for validation. It resolves bounded relative JSON includes from declared configuration files in the verified backup, without reading the original files. It does not persist a preview or authorize apply. The target must still verify the archive and runtime before provisioning.
 

@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/23add993-8538-4a3c-bd8e-9c98de8c6985
+last_updated_session: authoring-run/04d4c518-333e-4c98-bbc1-731e918f128a
 ---
 
 # Gateway backup check flow
@@ -137,7 +137,10 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 `internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` checks the
 archive index before verification. After verification, it reads the manifest
 and declared configuration from the same copy. The archive must end at the two-block tar terminator. The declared configuration must be a JSON object without `$include`; settings preview retains its separate include rules. The default workspace must
-belong to the state asset for one main Agent. Entry and size limits include
+belong to the state asset for one main Agent. `checkWorkspaceConfig` accepts an
+implicit main when the authored configuration omits `agents.entries` or sets it to
+`{}`. A null roster is not an empty roster. Explicit ownership requires one keyed
+main entry. The same default path checks apply in both cases. Entry and size limits include
 omitted files and directories. A directory with a document suffix is not a
 file candidate. The CLI checks the workspace and Agent paths before review.
 
@@ -184,6 +187,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 08:27: Distinguish empty and null authored workspace rosters (authoring-run/04d4c518-333e-4c98-bbc1-731e918f128a - eb10d116aad291fa6e527206e29c244e496c5e72)
 
 - 2026-12-28 06:27: Trace the offline workspace metadata review (authoring-run/23add993-8538-4a3c-bd8e-9c98de8c6985 - 052f7dc5ccbe95f18606122094fa2f373a6044a7)
 

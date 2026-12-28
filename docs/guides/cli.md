@@ -45,6 +45,8 @@ contain credentials. See the [check flow](../flows/gateway-import.md).
 Local workspace review needs no OCC connection, key or Namespace. Keep filenames private.
 Use a Linux or macOS backup with one main Agent,
 the default `.openclaw/workspace` and one JSON configuration without includes.
+You do not need to add a `main` entry before capture: absent or empty `agents.entries`
+is supported when the backup identifies the one default main Agent and ownership is not explicit.
 
 ```sh
 occ agent import --review-workspace --archive "$ARCHIVE" --output json

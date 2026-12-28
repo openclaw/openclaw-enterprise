@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"os"
@@ -58,6 +59,44 @@ func TestWorkspaceReviewTarTerminator(t *testing.T) {
 			err := scanGatewayArchive(context.Background(), archive, true, visit)
 			if tc.ok && err != nil || !tc.ok && !errors.Is(err, errWorkspaceTerminator) {
 				t.Fatalf("workspace scan: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkspaceReviewAuthoredRoster(t *testing.T) {
+	// checkLayout has already matched the canonical roots before the config is read.
+	var manifest workspaceManifest
+	if err := json.Unmarshal([]byte(`{"paths":{"workspaceDirs":["/home/example/.openclaw/workspace"],"agentRoots":[{"agentId":"main","sourcePath":"/home/example/.openclaw/agents/main/agent"}]}}`), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, agents string
+		accepted     bool
+	}{
+		{"absent entries", `{}`, true},
+		{"empty entries", `{"entries":{},"defaults":{"workspace":"~/.openclaw/workspace"}}`, true},
+		{"explicit main", `{"ownership":"explicit","entries":{"main":{}}}`, true},
+		{"normalized main", `{"entries":{" MAIN ":{"agentDir":"~/.openclaw/agents/main/agent"}}}`, true},
+		{"null entries", `{"entries":null}`, false},
+		{"array entries", `{"entries":[]}`, false},
+		{"malformed main", `{"entries":{"main":null}}`, false},
+		{"other agent", `{"entries":{"main-":{}}}`, false},
+		{"colliding keys", `{"entries":{"Main":{},"main":{}}}`, false},
+		{"absent explicit roster", `{"ownership":"explicit"}`, false},
+		{"empty explicit roster", `{"ownership":"explicit","entries":{}}`, false},
+		{"legacy roster", `{"entries":{},"list":[]}`, false},
+		{"custom default workspace", `{"entries":{},"defaults":{"workspace":"~/other"}}`, false},
+		{"custom main directory", `{"entries":{"main":{"agentDir":"~/other"}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var agents map[string]any
+			if err := json.Unmarshal([]byte(tc.agents), &agents); err != nil {
+				t.Fatal(err)
+			}
+			err := checkWorkspaceConfig(map[string]any{"agents": agents}, manifest)
+			if tc.accepted && err != nil || !tc.accepted && !errors.Is(err, errWorkspaceLayout) {
+				t.Fatalf("workspace layout: %v", err)
 			}
 		})
 	}

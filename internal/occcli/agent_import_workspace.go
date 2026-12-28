@@ -249,7 +249,8 @@ func checkWorkspaceConfig(config map[string]any, m workspaceManifest) error {
 		return errWorkspaceLayout
 	}
 	main, ok := gatewayMainEntry(agents)
-	if !ok || (agents["entries"] != nil && main == nil) {
+	// Stock supplies main for absent or empty entries, but not for JSON null.
+	if entries, present := agents["entries"]; !ok || (present && entries == nil) {
 		return errWorkspaceLayout
 	}
 	if ownership, exists := agents["ownership"]; exists && (ownership != "explicit" || main == nil) {
