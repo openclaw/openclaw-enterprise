@@ -645,6 +645,67 @@ for (const path of ["**/auth/session", "**/namespaces"]) {
   });
 }
 
+for (const disconnected of [false, true]) {
+  const source = disconnected ? "offline" : "unavailable";
+  void test(`Forward restores an ${source} Agents link left before Retry`, async (t) => {
+    const { page, first, listShown, detailShown, rebuildList } = await openFilteredVisits(t);
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    if (disconnected) {
+      await page.context().setOffline(true);
+    }
+    try {
+      await page.evaluate(() => globalThis.history.go(-2));
+      if (disconnected) {
+        await retry.waitFor();
+        await Promise.all([
+          page.waitForEvent("requestfailed", (request) => request.url().endsWith("/auth/session")),
+          goBackToList(page, "Agents navigation"),
+        ]);
+      } else {
+        await detailShown(first);
+        await failVisitReads(page, "**/namespaces");
+        await goBackToList(page, "Agents navigation");
+      }
+      await retry.waitFor();
+      assert.equal(await page.locator(".agent-table").count(), 0);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await page.goBack();
+    await detailShown(first);
+    await rebuildList(() => page.goForward());
+    await listShown(first);
+  });
+}
+
+void test("Back from a failed admission restores scroll unless the reader moved", async (t) => {
+  const { page, listRead } = await openTeamList(t, "Agents admission scroll");
+  await page.setViewportSize({ width: 1280, height: 480 });
+  const list = page.locator(settledView).getByRole("table", { name: "Agents" });
+  const position = () => page.evaluate(() => globalThis.scrollY);
+  for (const move of [false, true]) {
+    await page.evaluate(() => globalThis.scrollTo(0, 385));
+    const top = await position();
+    assert.ok(top > 65);
+    await failVisitReads(page, "**/namespaces");
+    await page.getByRole("link", { name: "Plugins", exact: true }).click();
+    await page.getByRole("button", { name: "Retry", exact: true }).waitFor();
+    const read = await holdRequests(t, page, listRead, { once: true, method: "GET" });
+    try {
+      await page.goBack();
+      await read.requested;
+      assert.equal(await page.locator(".agent-table").count(), 0);
+      if (move) {
+        await page.keyboard.press("Home");
+      }
+    } finally {
+      read.release();
+    }
+    await list.waitFor();
+    assert.equal(await position(), move ? 0 : top);
+  }
+});
+
 void test("Back after Stop rebuilds the Agents list at the selected visit", async (t) => {
   const { page, overview, first, second, rebuildList, listShown, jumpToList } =
     await openFilteredVisits(t);
