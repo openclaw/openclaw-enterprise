@@ -89,32 +89,28 @@ A valid draft does not prove deployment, version compatibility or state transfer
 
 ### Prepare one OpenAI Credential Source
 
-Select a ready Namespace on an Installation with Dedicated Proxy model delivery and
-the OpenAI preset. Both commands need Installation and Namespace read access. Use
-HTTPS or a loopback IP for development.
+Both commands require Installation and Namespace read access, a ready Namespace,
+Dedicated Proxy model delivery and the OpenAI preset. Use HTTPS or a development
+loopback IP.
 
-To enroll, use the Linux or macOS CLI with Source create permission and a
-**fresh OpenAI project key**, not an archived sign-in. Windows builds refuse
-enrollment before the prompt and do not create a receipt. You can still check
-an existing Source with `--openai-source`.
-
-For a new enrollment, choose a new receipt in a private directory:
+Enrollment requires Linux or macOS, Source create permission and a **fresh OpenAI
+project key**, not an archived sign-in. Windows refuses enrollment before prompting
+or creating a receipt. Choose a new receipt in a private directory:
 
 ```sh
 occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIVE" \
   --enroll-openai "Gateway model" --enrollment-receipt ./gateway-model.jsonl
 ```
 
-Check the destination, enter the fresh key at the hidden prompt, and press Enter.
-**Entering the key does not send it.** To authorize the transfer, type the
-`ENROLL` phrase shown by this invocation, including its one-time code, then
-press Enter. Neither input is echoed. An empty or incorrect confirmation
-cancels without creating a receipt or Source. Use Ctrl-C to cancel at either
-prompt. The CLI does not trim or edit the key; tabs and other controls are
-refused. Keep the metadata-only
-receipt. If OCC denies access, follow the printed remedy. If custody is unknown, **do not repeat
-enrollment**. List Sources in the same Namespace; if none matches, ask the
-TokenService operator to reconcile custody first.
+Check the destination. Enter the key and press Enter. **This does not send it.**
+To authorize transfer, type the displayed `ENROLL` phrase with its one-time code
+and press Enter. Both inputs stay hidden. A blank or incorrect confirmation or
+Ctrl-C at either prompt cancels without a receipt or Source. The CLI rejects
+tabs and other controls without editing or trimming the key.
+
+Keep the metadata-only receipt. Follow any denial instructions. If custody is
+unknown, **do not repeat enrollment**. List Sources in that Namespace. If none
+matches, ask the TokenService operator to reconcile custody first.
 
 To check a ready static OpenAI Source with read access, without changing it:
 
