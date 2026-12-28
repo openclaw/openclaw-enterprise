@@ -921,11 +921,12 @@ test(
   },
 );
 
-// A stale worker whose renewal PostgreSQL ran at once but whose answer is held on the wire
-// until another worker has recovered the expired claim and finished the work. `stage` picks
-// the held renewal: "initial" holds the renewal right before the Compute effect, "interval"
-// the first renewal sent while the effect runs.
-async function heldRenewalHandoff(context: TestContext, stage: "initial" | "interval") {
+// PostgreSQL renews at once. Hold the reply until takeover, or release the first interval
+// reply as soon as the worker gives up locally, while the database lease can still be live.
+async function heldRenewalHandoff(
+  context: TestContext,
+  stage: "initial" | "interval" | "interval-before-takeover",
+) {
   const leaseDurationMs = 1_500;
   const observerPool = new Pool({ connectionString: databaseUrl, max: 8 });
   assert.ok(databaseUrl);
@@ -988,14 +989,16 @@ async function heldRenewalHandoff(context: TestContext, stage: "initial" | "inte
   ) =>
     createControllerWorker({
       pool,
-      pollIntervalMs: 20,
+      // Keep the old worker from reclaiming expired work while we inspect its last renewal.
+      pollIntervalMs:
+        name === "stale" && stage === "interval-before-takeover" ? leaseDurationMs * 4 : 20,
       leaseDurationMs,
       maxAttempts: 5,
       computeDriver: {
         ...developmentCompute,
         async ensureNamespace(candidate) {
           calls.push({ worker: name, at: Date.now() });
-          if (name === "stale" && stage === "interval") {
+          if (name === "stale" && stage !== "initial") {
             // Like the shipped Drivers, this effect runs until the claim-owned signal ends it.
             const signal = currentComputeAbortSignal();
             assert.ok(signal, "Compute must receive the claim-owned signal");
@@ -1021,8 +1024,34 @@ async function heldRenewalHandoff(context: TestContext, stage: "initial" | "inte
   await stale.start();
   await waitFor("the stale worker's held renewal", async () => heldAt);
 
+  const releaseAndWaitForLoss = () => {
+    relay.release();
+    return waitFor("the stale worker's claim-loss error", async () =>
+      staleEvents.find(({ event }) => event === "worker.error"),
+    );
+  };
+  let earlyLoss: WorkerEvent | undefined;
+  if (stage === "interval-before-takeover") {
+    await waitFor("Compute to stop on local lease loss", async () => staleStoppedAt);
+    const readExpiry = async () => {
+      const { rows } = await observerPool.query<{ expiry: string }>(
+        `SELECT lease_expires_at::text AS expiry FROM occ.controller_work
+         WHERE idempotency_key = $1 AND state = 'claimed' AND attempt_count = 1`,
+        [idempotencyKey],
+      );
+      assert.ok(rows[0]);
+      return rows[0].expiry;
+    };
+    const expiry = await readExpiry();
+    const sent = renewals;
+    earlyLoss = await releaseAndWaitForLoss();
+    await stale.stop();
+    assert.equal(await readExpiry(), expiry, "queued heartbeats must not delay recovery");
+    assert.equal(renewals, sent, "no renewal may start after local claim loss");
+  }
+
   // PostgreSQL ran the held renewal, so its lease runs out one lease after it; then a healthy
-  // worker recovers the claim and finishes the work while the answer is still held.
+  // worker recovers the claim and finishes the work.
   await waitForClaimExpiry(
     "the held claim's lease to expire",
     observerPool,
@@ -1039,11 +1068,7 @@ async function heldRenewalHandoff(context: TestContext, stage: "initial" | "inte
   );
   assert.equal(finished.attempt_count, 2);
 
-  // Only now does the stale worker get its successful, late answer.
-  relay.release();
-  const lost = await waitFor("the stale worker's claim-loss error", async () =>
-    staleEvents.find(({ event }) => event === "worker.error"),
-  );
+  const lost = earlyLoss ?? (await releaseAndWaitForLoss());
   await setImmediate();
   assert.deepEqual(
     warnings.filter(({ name }) => name === "TimeoutNegativeWarning").map(({ message }) => message),
@@ -1052,6 +1077,19 @@ async function heldRenewalHandoff(context: TestContext, stage: "initial" | "inte
   await assertLifecycleObservation(observerPool, namespace.id);
   return { calls, lost, staleEvents, staleStoppedAt, idempotencyKey, leaseDurationMs };
 }
+
+test(
+  "queued heartbeats do not extend a claim after the worker stops Compute on lease loss",
+  requiresPostgres,
+  async (context) => {
+    const { calls, lost } = await heldRenewalHandoff(context, "interval-before-takeover");
+    assert.equal(lost.cause, "CLAIM_LEASE_LAPSED");
+    assert.deepEqual(
+      calls.map(({ worker }) => worker),
+      ["stale", "owner"],
+    );
+  },
+);
 
 test(
   "a stale worker whose held renewal succeeds after a takeover starts no Compute effect",
