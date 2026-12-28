@@ -1249,8 +1249,10 @@ test("Marketplace bulk selection follows edited names and descriptions", async (
 });
 
 test("Marketplace edits keep Tab and Shift+Tab on visible controls", async (t) => {
-  const { page, check, row, details, search, matching, preview } =
-    await filteredMarketplace(t, "Marketplace keyboard");
+  const { page, check, row, details, search, matching, preview } = await filteredMarketplace(
+    t,
+    "Marketplace keyboard",
+  );
   await details("reviews").click();
   const reports = row("reports");
   const toggle = details("reports");
@@ -1345,8 +1347,10 @@ test("A marketplace edit keeps the next checkbox under a single press", async (t
 });
 
 test("Canceling a marketplace press does not redirect later focus", async (t) => {
-  const { page, check, row, search, matching, preview } =
-    await filteredMarketplace(t, "Marketplace cancellation");
+  const { page, check, row, search, matching, preview } = await filteredMarketplace(
+    t,
+    "Marketplace cancellation",
+  );
   await row("reports").getByLabel("Description").fill("Other reports");
   const summary = check("Skill summary");
   await summary.click();
