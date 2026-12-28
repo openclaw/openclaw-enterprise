@@ -178,10 +178,18 @@ flowchart TB
 [OpenClaw archives](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md)
 can contain sign-ins in both shared and agent databases. Verification does not
 remove them. Run `openclaw backup restore FILE --target DIR` in private staging,
-never on the live volume. Account for each source session, transcript generation
-and event in the verified SQLite snapshots and referenced files. Compare this
-inventory with the records the OpenClaw reader returns. Refuse missing, extra
-or unsupported history before creating an Agent. Copy supported text messages
+never on the live volume.
+
+Compute must inventory the verified archive independently of SQLite references.
+[Full backups](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#cold-transcript-backups)
+can retain detached cold transcripts that neither the database nor the SDK lists.
+Account for every transcript file, embedded payload, session, generation and event.
+Match verified copies of the same history without importing them twice. Compare
+this inventory with the OpenClaw reader's records. Before provisioning, refuse
+any history that Compute cannot identify and preserve, including detached files
+with no verifiable session or branch. Never infer ownership from a filename.
+
+Copy supported text messages
 into clean stores with the OpenClaw SDK. Read back IDs, parent links, timestamps,
 content and the active branch. Keep the [state and client database binding](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
 valid for the new identity. Exclude old device grants, saved sign-ins, pending
@@ -297,8 +305,10 @@ Compute and a matching runtime. All criteria remain open.
   verify the model reply. Record missing model proof separately.
 - **AC-2:** Compare a current and a real older backup in the selected image.
   Show both versions and the remedy for a mismatch. Test a changed image,
-  corrupt archive, unaccounted transcript, unsupported layout, wrong Namespace
-  and revoked grant. Verify explicit refusals, audited denials and no new Agent
+  corrupt archive, unsupported layout, wrong Namespace and revoked grant.
+  Include a real full backup with a detached cold transcript absent from the
+  captured database. Refuse it if Compute cannot preserve the history, even
+  when the database and SDK agree. Verify explicit refusals, audited denials and no new Agent
   or Gateway start. Interrupt restore and verify that no other deployment can
   start the Agent on incomplete state.
 - **AC-3:** Apply from a fresh CLI. Lose the reply; replay after cleanup.

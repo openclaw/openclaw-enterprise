@@ -108,8 +108,11 @@ requirements. A local check leaves the runtime comparison open.
 - First verify a supported state conversion against the [pinned runtime](../../deploy/runtime/openclaw-source.json).
   Full [backup restore](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md)
   does not remove saved sign-ins. Read the verified snapshot catalog without
-  executing archived code. Inventory every session, generation, event and cold
-  reference, including records outside the active index. Refuse unknown schemas,
+  executing archived code. Enumerate transcript artifacts from the full archive
+  separately from all SQLite sessions, generations, events and cold references,
+  including inactive history. Check each file against its recorded size, digest
+  and history identity before counting an embedded copy and a file as one.
+  Refuse detached history without a verified mapping. Refuse unknown schemas,
   unreadable generations, missing parents, duplicate IDs, unsupported events
   and attachments before provisioning. A list of visible sessions cannot
   establish completeness. Match the inventory to the SDK records exactly.
@@ -201,7 +204,12 @@ failure on the parent and success on the candidate. Keep provider proof separate
 3. Repeat with a real older release. Capture the version refusal and check for
    no new Agent. Check revoked access, expired staging, duplicate requests and
    interrupted writes. Confirm cleanup without touching the original Gateway.
-4. Record commands, redacted results, versions and unproven outcomes in each
+4. Capture a full backup with a retained cold transcript and no surviving
+   database reference. Verify the file is present in the archive and absent
+   from the database inventory. Confirm that preview refuses unmapped history
+   before provisioning and removes staging. As a control, verify that matching
+   embedded and file copies do not duplicate messages.
+5. Record commands, redacted results, versions and unproven outcomes in each
    PR. Stop only the disposable stack using its recorded cleanup command.
 
 ## Delivery record
@@ -216,6 +224,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28: Include detached cold transcripts in the archive inventory and acceptance checks. Revises `c661e90add57`.
 
 - 2026-12-28: Defer pre-upload inspection. Check compatibility during protected restore and account for inactive history. Revises `ecea518e83a9`.
 
