@@ -221,11 +221,14 @@ without the HTTP envelope. Deleting a Configuration prints
 `Deleted configuration ID.` in table mode; structured output contains
 `deleted`, `kind`, and `id`.
 
-Failures go to stderr and the CLI exits nonzero. For HTTP errors, the CLI prints
-the status and, when present, the API error code and message, and the
-`Retry-After` delay. Delay-seconds and HTTP-date values
-([HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3))
-up to one hour round up to whole seconds. An expired or invalid date keeps the
+Failures go to stderr; `occ` exits nonzero. For lost replies,
+[`occ agent deploy`](../guides/topics/agent-revisions.md#update-and-deploy) and
+[`occ namespace create`](../guides/deploy/production-agents.md#prepare-each-namespace)
+suggest read-only checks without resending.
+
+HTTP errors show status and any API code, message and `Retry-After`.
+[Delay-seconds and HTTP-date values](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)
+up to one hour round up to whole seconds. Invalid or expired dates keep the
 normal follow interval.
 
 On some HTTP 503 errors, `occ agent deploy` shows a request ID for

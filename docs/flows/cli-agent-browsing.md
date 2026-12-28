@@ -1,7 +1,7 @@
 ---
 created: 2026-10-10
-updated: 2026-12-15
-last_updated_session: authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44
+updated: 2026-12-28
+last_updated_session: authoring-run/8641f15b-5f8e-4cd5-a9af-f8d5a11d43c4
 ---
 
 # CLI Agent metadata browsing flow
@@ -55,6 +55,15 @@ graph TD
 ## Execution Trace
 
 ### 1. Admit command options and fetch the browsing response
+
+After a lost [deployment reply](../guides/topics/agent-revisions.md#update-and-deploy),
+`occ agent deploy` suggests `agent revisions` and `agent deployment-status`.
+`internal/occcli/cli.go:traceMutation` records when the client writes the POST
+headers. If an HTTP/2 stream ends without a reply, `lostMutationReply` uses
+that signal to distinguish a possible send from a local request error.
+[Namespace creation](../guides/deploy/production-agents.md#prepare-each-namespace)
+uses the same check to suggest `namespace list` and `namespace get`. Both
+commands return the original error without running the reads or repeating the POST.
 
 `internal/occcli/cli.go:namespaceClient` checks the Namespace ID and creates an
 `occclient.Client`. `internal/occclient/client.go:GetAgent`, `ListAgents`, and
@@ -188,6 +197,8 @@ for each version, and that `--cursor` continues the history. See the PostgreSQL 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 05:44: Trace the read-only checks suggested after a lost CLI mutation reply. (authoring-run/8641f15b-5f8e-4cd5-a9af-f8d5a11d43c4 - 826c58775ee6ce27229cd377b94cef0a8155577f)
 
 - 2026-12-15 11:55: Show when the CLI writes the selection notice and when it returns without printing status. (authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44 - fb0ce1468eebf45dfa82b4d4f2e23bc74e8a466c)
 
