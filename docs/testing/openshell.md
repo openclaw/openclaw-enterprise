@@ -181,7 +181,8 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Gateway backup and settings checks require the selected runtime’s verifier.
+Gateway import cases require the selected runtime’s verifier. Source enrollment also
+requires Python 3 with a POSIX pseudo-terminal.
 On an engine cache miss, keep the selected loopback registry running. Install
 Skopeo; allow scratch space for verified layer blobs and the uncompressed Docker
 archive, and engine space for loaded layers.

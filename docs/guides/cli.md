@@ -85,6 +85,36 @@ omits archived credentials, endpoints, plugins and other settings. The report
 lists decisions without copying values. Review unlisted settings locally.
 A valid draft does not prove deployment, version compatibility or state transfer.
 
+### Prepare one OpenAI Credential Source
+
+Select a ready Namespace on an Installation with Dedicated Proxy model delivery and
+the OpenAI preset. Both commands need Installation and Namespace read access. Use
+HTTPS or a loopback IP for development.
+
+To enroll, use Source create permission and a **fresh OpenAI project key**, not an
+archived sign-in. Choose a new receipt in a private directory:
+
+```sh
+occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIVE" \
+  --enroll-openai "Gateway model" --enrollment-receipt ./gateway-model.jsonl
+```
+
+Confirm the destination in the hidden terminal prompt. Enter the key to send it to
+TokenService, or press Enter to cancel. Keep the metadata-only receipt. If OCC
+denies access, follow the printed remedy. If custody is unknown, **do not repeat
+enrollment**. List Sources in the same Namespace; if none matches, ask the
+TokenService operator to reconcile custody first.
+
+To check a ready static OpenAI Source with read access, without changing it:
+
+```sh
+occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIVE" \
+  --openai-source "$SOURCE_ID"
+```
+
+Neither mode tests the key against OpenAI. Use [settings preview](#preview-agent-settings)
+with `--source-id` to check operate access.
+
 ## Install the CLI and start a local stack
 
 `install.sh` installs a SHA-256-verified `occ` release binary along with pinned

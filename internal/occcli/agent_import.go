@@ -15,29 +15,52 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/openclaw/openclaw-enterprise/internal/occclient"
 	"github.com/spf13/cobra"
 )
 
 func (app *application) agentImportCommand() *cobra.Command {
-	var archive string
+	var archive, sourceName, sourceID, receipt string
 	var check bool
 	var preview gatewaySettingsPreview
 	cmd := &cobra.Command{
-		Use:   "import --archive FILE (--check | --preview-settings --name NAME --model openai/MODEL [--source-id ID])",
-		Short: "Check a Gateway backup and the target's Dedicated OpenClaw support without uploading it",
-		Long:  "Use --check to verify locally, or --preview-settings to send the selected model, preferences, name and optional Source ID to OCC for unsaved Agent validation. Neither mode uploads the archive, compares image versions, restores state or creates an Agent.",
+		Use:   "import --archive FILE (--check | --preview-settings | --enroll-openai NAME | --openai-source ID)",
+		Short: "Check a Gateway backup, preview settings or prepare a model Source",
+		Long:  "Use --check for backup prerequisites, or --preview-settings to validate an unsaved draft with OCC. Use --openai-source to check a Source, or --enroll-openai with --enrollment-receipt to send a fresh project key to TokenService. No mode uploads the archive, restores sign-ins or creates an Agent.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// TODO: Add the confirmed upload path when Compute supports initial Gateway state.
-			if !check && !preview.enabled {
-				return errors.New("choose --check or --preview-settings; this command cannot import or upload a backup")
+			if !check && !preview.enabled && sourceName == "" && sourceID == "" {
+				return errors.New("select --check, --preview-settings, --enroll-openai NAME or --openai-source ID")
 			}
 			if !preview.enabled && cmd.Flags().Changed("source-id") {
 				return errors.New("--source-id requires --preview-settings")
 			}
+			if (sourceName != "") != cmd.Flags().Changed("enrollment-receipt") || (sourceName != "" && receipt == "") {
+				return errors.New("--enroll-openai requires a new --enrollment-receipt FILE; no other mode writes a receipt")
+			}
+			if sourceName != "" || sourceID != "" {
+				if !cmd.Flags().Changed("namespace") || !cmd.Flags().Changed("url") {
+					return errors.New("select the credential destination explicitly with --url and --namespace")
+				}
+				if err := checkImportOrigin(app.url); err != nil {
+					return err
+				}
+				if sourceID != "" && !occclient.IsTypedID(sourceID, "cs_") {
+					return errors.New("--openai-source must name a Credential Source ID")
+				}
+				if sourceName != "" && !validImportSourceName(sourceName) {
+					return errors.New("--enroll-openai needs a Source name of at most 200 characters without controls, line breaks or surrounding whitespace")
+				}
+			}
 			namespace, client, err := app.namespaceClient()
 			if err != nil {
 				return err
+			}
+			if sourceName != "" {
+				if err := preflightImportEnrollment(client, namespace, receipt); err != nil {
+					return err
+				}
 			}
 			target, err := client.GetNamespace(namespace)
 			if err != nil {
@@ -91,6 +114,9 @@ func (app *application) agentImportCommand() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
 			defer cancel()
+			if !check {
+				return app.importOpenAISource(ctx, cmd, client, capabilities, archive, namespace, sourceName, sourceID, receipt)
+			}
 			version, _, err := verifyImportSnapshot(ctx, archive, false)
 			if err != nil {
 				return err
@@ -109,6 +135,10 @@ func (app *application) agentImportCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&check, "check", false, "Verify locally and check target prerequisites only")
 	_ = cmd.MarkFlagRequired("archive")
 	preview.flags(cmd)
+	cmd.Flags().StringVar(&sourceName, "enroll-openai", "", "Create a named static Source with a fresh OpenAI project key from a hidden terminal prompt")
+	cmd.Flags().StringVar(&sourceID, "openai-source", "", "Check one existing static OpenAI Source by ID without a write")
+	cmd.Flags().StringVar(&receipt, "enrollment-receipt", "", "New local attempt receipt for fresh enrollment; never overwritten or reused")
+	cmd.MarkFlagsMutuallyExclusive("check", "preview-settings", "enroll-openai", "openai-source")
 	return cmd
 }
 

@@ -235,6 +235,11 @@ func (client *Client) DeletePreset(namespaceID, presetID string) error {
 	return client.sendEmpty(http.MethodDelete, []string{"namespaces", namespaceID, "presets", presetID})
 }
 
+// ListUsableConnectionTemplates checks Source-create authority on this Namespace.
+func (client *Client) ListUsableConnectionTemplates(namespaceID string) (any, error) {
+	return client.get("namespaces", namespaceID, "connection-templates")
+}
+
 // CreateCredentialSource registers a static credential with the selected TokenService.
 func (client *Client) CreateCredentialSource(namespaceID string, body jsontext.Value) (any, error) {
 	return client.send(

@@ -32,7 +32,6 @@ func (options *gatewaySettingsPreview) flags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&options.model, "model", "", "Destination OpenAI model, including the openai/ prefix")
 	cmd.Flags().StringVar(&options.sourceID, "source-id", "", "Check Source readiness and operate access, not model compatibility")
 	cmd.MarkFlagsRequiredTogether("preview-settings", "name", "model")
-	cmd.MarkFlagsMutuallyExclusive("preview-settings", "check")
 }
 
 func (app *application) previewGatewaySettings(cmd *cobra.Command, options gatewaySettingsPreview, client *occclient.Client, namespace, archive string) error {

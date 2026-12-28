@@ -63,7 +63,7 @@ var commandPermissions = map[string]commandPermission{
 	"service-key create":                  {[]string{"createServiceKey"}, []string{"installation.administer"}, ""},
 	"service-key revoke":                  {[]string{"revokeServiceKey"}, []string{"installation.administer"}, ""},
 	"agent create":                        {[]string{"createAgent"}, []string{"agent.create", "configuration.read"}, "access to the ServiceAccount and credential sources it binds"},
-	"agent import":                        {[]string{"getNamespace"}, []string{"namespace.read"}, "Agent create for --preview-settings, Credential Source operate for --source-id or Installation read for --check"},
+	"agent import":                        {[]string{"getNamespace"}, []string{"namespace.read"}, "Agent create for --preview-settings, Credential Source operate for --source-id, Credential Source create for --enroll-openai, Credential Source read for --openai-source or Installation read outside preview"},
 	"agent list":                          {[]string{"listAgents"}, []string{"namespace.read"}, ""},
 	"agent get":                           {[]string{"getAgent"}, []string{"agent.read"}, ""},
 	"agent update":                        {[]string{"updateAgent"}, []string{"agent.update", "configuration.read"}, "access to the ServiceAccount and credential sources it binds, and SandboxPolicy read when the Agent has saved network policy additions and repository bindings"},

@@ -42,6 +42,7 @@ import {
   verifyArchivedIncludes,
   verifyWorkspaceCoveredIncludes,
 } from "../helpers/gateway-import-includes.mjs";
+import { verifyGatewayImportSource } from "../helpers/gateway-import-source.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
 import { waitForKubectlForwardPort } from "../helpers/kubectl-forward-port.ts";
@@ -955,6 +956,49 @@ test(
     });
     assert.deepEqual(await readdir(scratch), []);
     assert.deepEqual(await inventory(), resourcesBefore);
+  },
+);
+
+test(
+  "Gateway Source enrollment checks access, consent and replay",
+  {
+    skip: selected
+      ? false
+      : "Set OCC_TEST_DEV_UP_OPENSHELL_REAL=1 to run the real development profile.",
+    timeout: 1_200_000,
+  },
+  async () => {
+    const { root, environment, state, namespaceList, apiPort } = await kubernetesProfile();
+    const directory = await mkdtemp(join(root, "source-enrollment-"));
+    try {
+      const verifierPath = await gatewayVerifierPath(directory, environment, state);
+      const home = await mkdtemp(join(directory, "standalone-"));
+      const source = { cwd: home, env: { PATH: verifierPath, HOME: home, OPENCLAW_HOME: home } };
+      const archive = join(directory, "backup.tar.gz");
+      await execute("openclaw", ["setup", "--baseline"], source);
+      await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
+      const scratch = await mkdtemp(join(directory, "import-scratch-"));
+      try {
+        await verifyGatewayImportSource({
+          relativeTmpdir: basename(scratch),
+          occ,
+          root: directory,
+          archive,
+          namespaceId: namespaceList.items[0].metadata.labels["openclaw.dev/namespace"],
+          url: `http://127.0.0.1:${apiPort}`,
+          keyPath: state.keyPath,
+          verifierPath,
+        });
+      } finally {
+        assert.equal(
+          (await readdir(scratch)).length,
+          0,
+          "private import staging was not cleaned up",
+        );
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   },
 );
 
