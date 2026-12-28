@@ -1056,9 +1056,9 @@ ${WORKSPACE_SETUP_RUNTIME}`,
         [204, 304],
       );
       started = true;
-      const startedAt = Date.now();
+      const startedAt = performance.now();
       const waitMs = this.options.workspaceSetupWaitMs ?? STARTUP_TIMEOUT_MS;
-      while (Date.now() - startedAt < waitMs) {
+      while (performance.now() - startedAt < waitMs) {
         const inspected = await this.container(name);
         if (inspected === undefined) {
           throw new Error("Workspace initializer disappeared.");
@@ -1701,8 +1701,8 @@ ${WORKSPACE_SETUP_RUNTIME}`,
   }
 
   private async waitForHealthyContainer(name: string): Promise<DockerContainerInspect> {
-    const started = Date.now();
-    while (Date.now() - started < STARTUP_TIMEOUT_MS) {
+    const started = performance.now();
+    while (performance.now() - started < STARTUP_TIMEOUT_MS) {
       const inspected = await this.container(name);
       if (inspected === undefined) {
         throw new Error(`Docker container ${name} disappeared.`);

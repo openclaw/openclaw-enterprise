@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: 2026-12-14
-last_updated_session: authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d
+updated: 2026-12-19
+last_updated_session: authoring-run/a2cdb6de-c85b-4543-977d-d69d798b9528
 ---
 
 # Compose development flow
@@ -155,13 +155,18 @@ engine selection, database initialization, local API admission and worker startu
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver`
 
 [Namespace execution and Agent admission](docker-compose-development/agent-execution.md)
-traces API authorization, queued controller operations, tenant network ownership, unsupported
-Agent authentication and exact resource removal.
+traces authorization, network ownership, admission and cleanup.
 The Driver rejects Docker API responses above 4 MiB, by declared length or
 bytes received, before buffering the body.
 For in-flight aborts, `DockerComputeDriver.request` preserves the error and adds
 [request diagnostics](../reference/drivers/docker-compute.md#troubleshooting)
 to its message. Preflight cancellation remains unchanged.
+
+[Driver tests](../testing/docker.md#driver-regressions) call `prepareRevision` without `revision.harnessAuth`.
+After [optional workspace setup](workspace-files.md#2-deployment-initializes-storage-before-execution),
+`createRuntimeContainer` starts the container. `waitForHealthyContainer` checks a monotonic
+clock before each poll. On timeout, `createRuntimeContainer` tries to stop and remove
+the container, then rethrows the timeout.
 
 ### 3. Clean up Docker or Podman Compose
 
@@ -346,6 +351,7 @@ describes accepted selectors.
 
 ## Changelog
 
+- 2026-12-19 08:13: Trace Docker readiness timeouts. (authoring-run/a2cdb6de-c85b-4543-977d-d69d798b9528 - fe3665ccf99fe76df37ab39df84c5e81b0b9d77c)
 - 2026-12-14 12:22: Use native Git for OpenShell development. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 
 - 2026-12-03 21:52: Check the recorded checkout when only the state path selects cleanup. (authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9 - 79d08140e11ca72b7593159d024ee2bef31c3533)
