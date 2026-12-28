@@ -519,10 +519,49 @@ func TestMutationHTTPRepliesKeepTheirOutcome(t *testing.T) {
 	const deploy = "POST " + agent + "/deploy"
 	const status = "GET " + agent + "/deployments/" + testRevision1ID
 	const create = "POST /namespaces"
+	const modelURL = "https://models.example.test/v1"
+	const sourceID = "cs_44444444-4444-4444-8444-444444444444"
+	const admittedAt = "2026-10-01T12:05:00.000Z"
+	// Use raw replies even for the GET: fakeOCC's default envelope has no typed request ID.
 	responses := map[string]string{
-		deploy: `raw:202 {"data":{"id":"` + testRevision1ID + `","namespaceId":"` + testNamespaceID + `","agentId":"` + testAgentID + `","revision":1},"meta":{}}`,
-		status: `{"deploymentId":"` + testRevision1ID + `","agentId":"` + testAgentID + `","namespaceId":"` + testNamespaceID + `","status":"queued"}`,
-		create: `raw:201 {"data":{"id":"` + testNamespaceID + `","name":"team-support","status":"provisioning","createdAt":"2026-10-01T12:00:00.000Z"},"meta":{}}`,
+		deploy: fmt.Sprintf(`raw:202 {
+			"data": {
+				"id": %q, "namespaceId": %q, "agentId": %q, "revision": 1,
+				"backendId": null, "development": false, "gatewayManagedMode": true, "platformDrivers": [],
+				"configurationId": "cfg_55555555-5555-4555-8555-555555555555",
+				"configurationKind": "agent", "configurationGeneration": 1,
+				"configuration": {
+					"gateway": {"mode": "local", "bind": "lan", "controlUi": {"enabled": false},
+						"auth": {"password": {"source": "env", "provider": "default", "id": "OPENCLAW_GATEWAY_PASSWORD"}}},
+					"agents": {"defaults": {
+						"model": "openai/gpt-4.1", "models": {"openai/gpt-4.1": {"agentRuntime": {"id": "openclaw"}}},
+						"workspace": "/sandbox/oce/workspace", "sandbox": {"mode": "off"}
+					}, "entries": {"main": {"identity": {"name": "Support"}}}},
+					"models": {"providers": {"openai": {"baseUrl": %q, "api": "openai-responses",
+						"models": [{"id": "gpt-4.1", "name": "gpt-4.1"}]}}},
+					"tools": {"exec": {"applyPatch": {"workspaceOnly": true}, "mode": "full", "strictInlineEval": false}},
+					"logging": {"level": "info", "consoleLevel": "info", "consoleStyle": "json"},
+					"diagnostics": {"otel": {"logs": false}}
+				},
+				"compute": {"id": "compute-kubernetes", "implementation": "kubernetes"}, "sandboxDriverId": "openshell-sandbox",
+				"harness": {"id": "openclaw", "version": "1", "mode": "dedicated", "overrides": {},
+					"configuration": {"modelProvider": {"protocol": "openai-responses", "baseUrl": %q, "supportsStandaloneWebSearch": false}}},
+				"harnessAuth": {"method": "credential_source", "sourceId": %q},
+				"credentialSources": [{"sourceId": %q}], "createdAt": %q
+			},
+			"meta": {"requestId": "req_66666666-6666-4666-8666-666666666666"}
+		}`, testRevision1ID, testNamespaceID, testAgentID, modelURL, modelURL, sourceID, sourceID, admittedAt),
+		status: fmt.Sprintf(`raw:200 {
+			"data": {
+				"deploymentId": %q, "namespaceId": %q, "agentId": %q, "status": "queued",
+				"progress": {"lastAttempt": null, "nextAttemptAt": %q}, "cleanup": null, "error": null, "warnings": []
+			},
+			"meta": {"requestId": "req_77777777-7777-4777-8777-777777777777"}
+		}`, testRevision1ID, testNamespaceID, testAgentID, admittedAt),
+		create: fmt.Sprintf(`raw:201 {
+			"data": {"id": %q, "name": "team-support", "status": "provisioning", "createdAt": "2026-10-01T12:00:00.000Z"},
+			"meta": {"requestId": "req_88888888-8888-4888-8888-888888888888"}
+		}`, testNamespaceID),
 	}
 	for _, test := range []struct {
 		name     string
