@@ -589,9 +589,16 @@ func TestMutationHTTPRepliesKeepTheirOutcome(t *testing.T) {
 				if err != nil || notices != "" || !strings.Contains(out, test.id) {
 					t.Errorf("success: error = %v, stdout = %q, stderr = %q", err, out, notices)
 				}
-				out, notices, err = run(&fakeOCC{refuse: "The operation is not permitted."}, test.requests[:1])
+				const refusal = `raw:403 {
+					"error": {"code": "FORBIDDEN", "message": "The operation is not permitted."},
+					"meta": {"requestId": "req_99999999-9999-4999-8999-999999999999"}
+				}`
+				refused := &fakeOCC{responses: map[string]string{test.requests[0]: refusal}}
+				out, notices, err = run(refused, test.requests[:1])
 				var apiErr *occclient.APIError
-				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || out != "" || notices != "" {
+				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden ||
+					apiErr.Code != "FORBIDDEN" || apiErr.Message != "The operation is not permitted." ||
+					out != "" || notices != "" {
 					t.Errorf("refusal: error = %v, stdout = %q, stderr = %q", err, out, notices)
 				}
 			})
