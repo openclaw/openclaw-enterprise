@@ -1,4 +1,4 @@
-import { dirname, join } from "node:path";
+import { dirname, join } from "node:path/posix";
 import ts from "typescript-compiler-api";
 
 // Resolve a literal const in its lexical scope. Parameters and other local
