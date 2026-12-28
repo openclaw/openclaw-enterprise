@@ -104,6 +104,47 @@ func TestWorkspaceReviewIncompleteTags(t *testing.T) {
 	}
 }
 
+func TestWorkspaceReviewShellEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name, env string
+		accepted  bool
+	}{
+		{"vars only", `{"vars":{"LANG":"C"}}`, true},
+		{"explicitly disabled", `{"shellEnv":{"enabled":false}}`, true},
+		{"disabled with timeout and vars", `{"vars":{"LANG":"C"},"shellEnv":{"timeoutMs":923,"enabled":false}}`, true},
+		{"zero timeout", `{"shellEnv":{"enabled":false,"timeoutMs":0}}`, true},
+		{"maximum safe timeout", `{"shellEnv":{"enabled":false,"timeoutMs":9007199254740991}}`, true},
+		{"enabled", `{"shellEnv":{"enabled":true}}`, false},
+		{"missing enabled", `{"shellEnv":{"timeoutMs":0}}`, false},
+		{"empty shell settings", `{"shellEnv":{}}`, false},
+		{"nonboolean enabled", `{"shellEnv":{"enabled":"false"}}`, false},
+		{"null settings", `{"shellEnv":null}`, false},
+		{"nonobject settings", `{"shellEnv":false}`, false},
+		{"unknown shell option", `{"shellEnv":{"enabled":false,"other":0}}`, false},
+		{"negative timeout", `{"shellEnv":{"enabled":false,"timeoutMs":-1}}`, false},
+		{"fractional timeout", `{"shellEnv":{"enabled":false,"timeoutMs":1.5}}`, false},
+		{"unsafe timeout", `{"shellEnv":{"enabled":false,"timeoutMs":9007199254740992}}`, false},
+		{"null timeout", `{"shellEnv":{"enabled":false,"timeoutMs":null}}`, false},
+		{"string timeout", `{"shellEnv":{"enabled":false,"timeoutMs":"251"}}`, false},
+		{"direct environment setting", `{"shellEnv":{"enabled":false},"LANG":"C"}`, false},
+		{"nonobject vars", `{"shellEnv":{"enabled":false},"vars":[]}`, false},
+		{"nonstring variable", `{"shellEnv":{"enabled":false},"vars":{"LANG":false}}`, false},
+		{"explicit shell env variable", `{"shellEnv":{"enabled":false},"vars":{"OPENCLAW_LOAD_SHELL_ENV":"1"}}`, false},
+		{"normalized layout variable", `{"shellEnv":{"enabled":false},"vars":{"\ufeff home ":"/other"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var env map[string]any
+			if err := json.Unmarshal([]byte(tc.env), &env); err != nil {
+				t.Fatal(err)
+			}
+			err := checkWorkspaceConfig(map[string]any{"env": env}, workspaceManifest{})
+			if tc.accepted && err != nil || !tc.accepted && !errors.Is(err, errWorkspaceLayout) {
+				t.Fatalf("workspace layout: %v", err)
+			}
+		})
+	}
+}
+
 func TestWorkspaceReviewAuthoredRoster(t *testing.T) {
 	// checkLayout has already matched the canonical roots before the config is read.
 	var manifest workspaceManifest

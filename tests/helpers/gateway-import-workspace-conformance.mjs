@@ -108,7 +108,7 @@ function expectedReport(files) {
   };
 }
 
-async function capture(source, home, basename) {
+async function capture(source, home, basename, expectedConfig) {
   const file = join(home, basename);
   const { stdout } = await execute(
     "openclaw",
@@ -119,8 +119,7 @@ async function capture(source, home, basename) {
   assert.ok(
     created.verified === true && created.onlyConfig === false && created.includeWorkspace === true,
   );
-  // Inspect only the manifest from the stock writer. Do not manufacture a
-  // database or tar entry to get past the shared and Agent ownership checks.
+  // Inspect stock output, without replacing any archived data or manifest entry.
   const entry = created.archiveRoot + "/manifest.json";
   const manifest = JSON.parse((await execute("tar", ["-xzOf", file, "--", entry], source)).stdout);
   const state = join(home, ".openclaw");
@@ -141,6 +140,10 @@ async function capture(source, home, basename) {
           s.sourcePath === join(agent, "openclaw-agent.sqlite"),
       ),
   );
+  // Check the original file bytes, not a resolved config or a preview summary.
+  const configEntry = created.archiveRoot + "/payload/posix" + state + "/openclaw.json";
+  const config = await execute("tar", ["-xzOf", file, "--", configEntry], source);
+  assert.equal(config.stdout, expectedConfig);
   return file;
 }
 
@@ -162,10 +165,10 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
     );
     // Keep the real stock-initialized SQLite stores. The fixture has only the
     // default main owner and an entirely synthetic workspace of known extent.
-    await writeFile(
-      join(state, "openclaw.json"),
-      JSON.stringify({ agents: { entries: { main: {} } } }),
-    );
+    const configPath = join(state, "openclaw.json");
+    const agents = { entries: { main: {} } };
+    const original = JSON.stringify({ agents });
+    await writeFile(configPath, original);
     await execute("openclaw", ["config", "validate"], source);
     await rm(workspace, { recursive: true });
     const files = corpus(randomUUID());
@@ -179,14 +182,31 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       }
     }
     stage = "capture";
-    const accepted = await capture(source, home, "conformance.tar.gz");
+    const accepted = await capture(source, home, "conformance.tar.gz", original);
+    const expectInventory = async (archive) => {
+      const { stdout, stderr } = await review(home, archive);
+      assert.ok(stderr === "" && isDeepStrictEqual(JSON.parse(stdout), expected));
+    };
     stage = "review";
-    const { stdout, stderr } = await review(home, accepted);
-    assert.ok(stderr === "" && isDeepStrictEqual(JSON.parse(stdout), expected));
+    await expectInventory(accepted);
+
+    stage = "shell-disabled config";
+    const disabled = JSON.stringify({
+      agents,
+      env: { shellEnv: { enabled: false, timeoutMs: 251 } },
+    });
+    await writeFile(configPath, disabled);
+    await execute("openclaw", ["config", "validate"], source);
+    stage = "shell-disabled capture";
+    const sibling = await capture(source, home, "conformance-shell-disabled.tar.gz", disabled);
+    stage = "shell-disabled review";
+    await expectInventory(sibling);
+    stage = "restore original config";
+    await writeFile(configPath, original);
 
     const expectConflict = async (name) => {
       stage = name + " capture";
-      const archive = await capture(source, home, "conformance-" + name + ".tar.gz");
+      const archive = await capture(source, home, "conformance-" + name + ".tar.gz", original);
       stage = name + " review";
       await assert.rejects(
         review(home, archive),

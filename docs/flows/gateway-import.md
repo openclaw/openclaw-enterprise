@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/9ff8333c-44d6-46d7-8915-b486a85f8762
+last_updated_session: authoring-run/e4db990d-b019-4a3c-90af-cb165753d683
 ---
 
 # Gateway backup check flow
@@ -140,9 +140,12 @@ and declared configuration from the same copy. The archive must end at the two-b
 belong to the state asset for one main Agent. `checkWorkspaceConfig` accepts an
 implicit main when the authored configuration omits `agents.entries` or sets it to
 `{}`. A null roster is not an empty roster. Explicit ownership requires one keyed
-main entry. The same default path checks apply in both cases. Entry and size limits include
-omitted files and directories. A directory with a document suffix is not a
-file candidate. The CLI checks the workspace and Agent paths before review.
+main entry. Both use the same default path checks. If the config declares
+`env.shellEnv`, review requires `enabled: false`. Its only other accepted key is
+`timeoutMs`, a nonnegative safe integer. Review does not load a shell or apply
+source variables. Layout-changing `env.vars` names still stop review.
+Entry and size limits include omitted files and directories. A directory with
+a document suffix is not a file candidate.
 
 `classifyWorkspaceFile` separates inactive bootstrap files from ordinary
 [document candidates](../guides/cli.md#review-workspace-files-locally).
@@ -197,6 +200,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 17:05: Accept explicitly disabled shell imports in workspace review. (authoring-run/e4db990d-b019-4a3c-90af-cb165753d683 - 5ac934f8e78d14defda8519b81c12ddbea018981)
 
 - 2026-12-28 16:23: Describe HTML attribute names in local workspace review. (authoring-run/9ff8333c-44d6-46d7-8915-b486a85f8762 - 7252c0d04aa855ec71cbcf288b1b0680c9f8ab78)
 

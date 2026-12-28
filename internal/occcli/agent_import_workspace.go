@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -227,15 +228,37 @@ func checkWorkspaceConfig(config map[string]any, m workspaceManifest) error {
 		}
 	}
 	environment, ok := workspaceObject(config, "env")
-	if !ok || !onlyWorkspaceKeys(environment, "vars") {
+	if !ok || !onlyWorkspaceKeys(environment, "shellEnv", "vars") {
 		return errWorkspaceLayout
+	}
+	shell, ok := workspaceObject(environment, "shellEnv")
+	if !ok {
+		return errWorkspaceLayout
+	}
+	if shell != nil {
+		if shell["enabled"] != false || !onlyWorkspaceKeys(shell, "enabled", "timeoutMs") {
+			return errWorkspaceLayout
+		}
+		if raw, exists := shell["timeoutMs"]; exists {
+			// Stock accepts nonnegative JavaScript safe integers. Never use this timeout.
+			n, ok := raw.(float64)
+			if !ok || n < 0 || n > 1<<53-1 || math.Trunc(n) != n {
+				return errWorkspaceLayout
+			}
+		}
 	}
 	vars, ok := workspaceObject(environment, "vars")
 	if !ok {
 		return errWorkspaceLayout
 	}
-	for name := range vars {
-		name = strings.ToUpper(name)
+	for name, value := range vars {
+		if _, ok := value.(string); !ok {
+			return errWorkspaceLayout
+		}
+		// Stock trims variable names with JavaScript String.trim before applying them.
+		name = strings.ToUpper(strings.TrimFunc(name, func(r rune) bool {
+			return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r))
+		}))
 		if strings.HasPrefix(name, "OPENCLAW_") || strings.HasPrefix(name, "CLAWDBOT_") || slices.Contains([]string{"HOME", "USERPROFILE", "PREFIX", "ANDROID_DATA"}, name) {
 			return errWorkspaceLayout
 		}
