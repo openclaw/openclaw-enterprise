@@ -645,6 +645,28 @@ for (const path of ["**/auth/session", "**/namespaces"]) {
   });
 }
 
+void test("Forward restores an Agents link interrupted before its first read settles", async (t) => {
+  const { page, second, listRead, listShown, detailShown, search } = await openFilteredVisits(t);
+  const pending = await holdRequests(t, page, listRead, {
+    once: true,
+    method: "GET",
+    afterServer: true,
+  });
+  try {
+    await goBackToList(page, "Agents navigation");
+    assert.equal((await pending.requested)?.status(), 200);
+    await page.goBack();
+    await detailShown(second);
+  } finally {
+    pending.release();
+  }
+  await page.goForward();
+  await search.waitFor();
+  await listShown(second);
+  await page.keyboard.press("Enter");
+  await detailShown(second);
+});
+
 for (const disconnected of [false, true]) {
   const source = disconnected ? "offline" : "unavailable";
   void test(`Forward restores an ${source} Agents link left before Retry`, async (t) => {

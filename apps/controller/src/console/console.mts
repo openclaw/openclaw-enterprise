@@ -2435,6 +2435,35 @@ async function loadPage({
   };
   const retainedView = initialEntry?.view ?? null;
   let retained = initialEntry;
+  const listPlace = (): ListRetry["visit"] => {
+    const unresolved = agentList && !listRoute && listVisit === "latest";
+    const destination = unresolved ? targetAddress : listRoute;
+    if (
+      !destination ||
+      listPosition === null ||
+      !draftUserId ||
+      (retained && retained.owner !== draftUserId)
+    ) {
+      return null;
+    }
+    const query = listRoute ? listQuery(retained, current.namespace ?? namespaceId) : undefined;
+    if (query === undefined && !unresolved) {
+      return null;
+    }
+    return {
+      route: destination,
+      owner: draftUserId,
+      agentSearch: query,
+      scrollY: retained?.scrollY ?? 0,
+      returnFocus: retained?.returnFocus ?? null,
+      view: null,
+    };
+  };
+  // Back can cancel a fresh link before admission or the first list read
+  // settles. Forward will look up this position, not the one it borrowed.
+  if (agentList && listVisit === "latest") {
+    retainListDestination({ position: listPosition, visit: listPlace() });
+  }
   // An Agent link opens its destination immediately. Other visits keep the shown page inert
   // until a retained view revalidates or admission and the destination's first read settle.
   // On a navigation, focus that was in the held page waits on its heading until the destination
@@ -2530,7 +2559,7 @@ async function loadPage({
     (current.url.searchParams.get("tab") ?? "configuration") === "configuration";
   // A public error panel has no session. Watch the reader now, then use
   // the visit only after the account and Namespace checks have succeeded.
-  const trackListReturn = returningToList && (initialEntry || savedPosition);
+  const trackListReturn = returningToList && (initialEntry !== null || savedPosition);
   const trackReturnFocus = returningToDraft || trackListReturn;
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
   const onFocus = (event: FocusEvent) => {
@@ -2952,6 +2981,9 @@ async function loadPage({
       listRoute = routeKey(current, selectedNamespace);
       taken = peekRetainedView(listRoute, listVisit);
       retained = taken?.retained ?? null;
+      if (listVisit === "latest") {
+        retainListDestination({ position: listPosition, visit: listPlace() });
+      }
     }
     if (current.namespace !== null && (!held || shownFeature === current.feature)) {
       // Namespace admission is done, so the header selector, when the shown page has one, is
@@ -3911,25 +3943,7 @@ async function loadPage({
       return;
     }
     stopLoadingTimer();
-    const query = listRoute ? listQuery(retained, current.namespace ?? namespaceId) : undefined;
-    const unresolved = agentList && !listRoute && listVisit === "latest";
-    const destination = unresolved ? targetAddress : listRoute;
-    const visit =
-      destination &&
-      listPosition !== null &&
-      draftUserId &&
-      (query !== undefined || unresolved) &&
-      (!retained || retained.owner === draftUserId) &&
-      !isAccessRefusal(status)
-        ? {
-            route: destination,
-            owner: draftUserId,
-            agentSearch: query,
-            scrollY: retained?.scrollY ?? 0,
-            returnFocus: retained?.returnFocus ?? null,
-            view: null,
-          }
-        : null;
+    const visit = isAccessRefusal(status) ? null : listPlace();
     const listRetry = returningToList || visit ? { position: listPosition, visit } : null;
     forgetRetainedView(taken, visit !== null);
     shownStandIn = null;
