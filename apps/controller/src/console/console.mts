@@ -1098,6 +1098,18 @@ function clearRetainedViews() {
   mountedRouteKey = null;
 }
 
+// Invalidate every preview, including controls and diagnostics. Numbered Agents
+// visits still have a place to restore after the next successful list read.
+function invalidatePreviews() {
+  for (const [key, entry] of retainedViews) {
+    if (typeof key === "number") {
+      entry.view = null;
+    } else {
+      retainedViews.delete(key);
+    }
+  }
+}
+
 function discardForward(position: number | null) {
   // A push after Back reuses the first discarded position.
   const discarded = (key: unknown) =>
@@ -1109,7 +1121,7 @@ function discardForward(position: number | null) {
   }
   // A Namespace search outlives view eviction, but not the branch that supplied it.
   // The mounted list is about to capture its own search over the previous snapshot.
-  for (const { id } of namespaces) {
+  for (const id of drafts.namespacesWith("create", "agent-search")) {
     if (mountedViewState?.agentListPosition !== undefined && id === namespaceId) {
       continue;
     }
@@ -1785,8 +1797,8 @@ function renderPendingNamespaceShell(feature: Page) {
   return shell;
 }
 
-function clearPrivate() {
-  session = null;
+function clearPrivate(offlineAccount: Session | null = null) {
+  session = offlineAccount;
   backendsDenied = false;
   namespaces = [];
   namespaceId = null;
@@ -1794,7 +1806,11 @@ function clearPrivate() {
   observabilityOwner = null;
   installationAccessProbe = null;
   installationAdmin = null;
-  clearRetainedViews();
+  if (offlineAccount) {
+    invalidatePreviews();
+  } else {
+    clearRetainedViews();
+  }
   clearRuntimeDenials();
 }
 
@@ -2271,8 +2287,9 @@ async function loadPage({
     previousMountedRouteKey && navigation.retainedViewKey(previousMountedRouteKey);
   const targetAddress = routeKey(current, current.namespace);
   const targetRetainedViewKey = targetAddress && navigation.retainedViewKey(targetAddress);
-  const listRoute = isAgentList(current) && current.namespace ? targetAddress : null;
-  const listPosition = listRoute ? navigation.position : null;
+  const agentList = isAgentList(current);
+  let listRoute = agentList && current.namespace ? targetAddress : null;
+  const listPosition = agentList ? navigation.position : null;
   const returningToList =
     listRoute !== null && (restoreHistory !== null || retryListReturn !== null);
   // Capture the current history return before resetting the previous load and its listeners.
@@ -2382,7 +2399,7 @@ async function loadPage({
     discardCreationOnExit = null;
   }
   const listVisit = fromNavigation && !restoreHistory ? "latest" : "current";
-  const taken = knownPrivateState
+  let taken = knownPrivateState
     ? peekRetainedView(targetRetainedViewKey, listRoute ? listVisit : undefined)
     : null;
   // A traversal during a refocus check rebuilds the page, but still returns to this visit.
@@ -2398,7 +2415,7 @@ async function loadPage({
     retryListReturn.visit?.route === listRoute
       ? retryListReturn.visit
       : null;
-  const retainedEntry = retryVisit ?? taken?.retained ?? null;
+  const initialEntry = retryVisit ?? taken?.retained ?? null;
   // Only a fresh link can borrow the Namespace draft after its view expires.
   // Reloads and history misses must not take a different position's query.
   const listQuery = (entry: RetainedEntry | null, selection: string | null) => {
@@ -2409,9 +2426,8 @@ async function loadPage({
     const { query } = responseFields(saved.get("agent-search"));
     return typeof query === "string" ? query : undefined;
   };
-  const retainedView = retainedEntry?.view ?? null;
-  const retainedFocus = retainedEntry?.returnFocus;
-  let retained = retainedEntry !== null;
+  const retainedView = initialEntry?.view ?? null;
+  let retained = initialEntry;
   // An Agent link opens its destination immediately. Other visits keep the shown page inert
   // until a retained view revalidates or admission and the destination's first read settle.
   // On a navigation, focus that was in the held page waits on its heading until the destination
@@ -2476,16 +2492,15 @@ async function loadPage({
     listRoute &&
     outgoingAgentView &&
     shell?.view === outgoingAgentView &&
-    retainedEntry &&
-    retainedFocus &&
-    "href" in retainedFocus;
+    initialEntry?.returnFocus &&
+    "href" in initialEntry.returnFocus;
   // An interrupted navigation can clear mountedAgent while the same Agent is still on screen.
   const heldAgentShell =
     shell && (heldAgentReturn || (fromNavigation && agentId && shownPage?.agentId === agentId))
       ? shell.view.closest(".shell")
       : null;
   if (heldAgentReturn) {
-    keepHeldAgentScroll(outgoingAgentView, outgoingScrollY, retainedEntry.scrollY);
+    keepHeldAgentScroll(outgoingAgentView, outgoingScrollY, initialEntry.scrollY);
   }
   let held = shell !== null;
   // The stand-in's heading while it holds focus for the page loading behind it.
@@ -2506,7 +2521,7 @@ async function loadPage({
     retainedView?.state?.agent?.id === current.agentId &&
     current.url.searchParams.get("revision") === "draft" &&
     (current.url.searchParams.get("tab") ?? "configuration") === "configuration";
-  const trackReturnFocus = returningToDraft || (returningToList && retainedEntry);
+  const trackReturnFocus = returningToDraft || (returningToList && initialEntry);
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
   const onFocus = (event: FocusEvent) => {
     // Chrome can refocus the same control before or after visibilitychange.
@@ -2628,7 +2643,7 @@ async function loadPage({
   // Replacing the public admission panel can blur its Retry button. Start
   // watching after that transfer, before any asynchronous admission check.
   const listScroll =
-    returningToList && retainedEntry
+    returningToList && initialEntry
       ? {
           y: window.scrollY,
           ...watchForReaderMovement(["touchstart", "visibilitychange"], () => expectedHeading),
@@ -2644,7 +2659,7 @@ async function loadPage({
   // A return or refocus that can reuse its retained view keeps the shown page and, past
   // stillCheckingDelayMs, says it is still checking. Other loads, Refresh included, show
   // loading after loadingDelayMs (finding 1442).
-  const recheck = held && retained && reuseView && !changingAgentScope;
+  const recheck = held && initialEntry !== null && reuseView && !changingAgentScope;
   const loadingDelay = startup ? startupStatusDelayMs : loadingDelayMs;
   const showReading = (view: HTMLElement, feature: Page) =>
     loadingPanel(
@@ -2808,7 +2823,7 @@ async function loadPage({
       observabilityOwner = null;
       installationAdmin = null;
       draftUserId = owner;
-      retained = false;
+      retained = null;
       if (shell && (!owner || (previousOwner !== null && previousOwner !== owner))) {
         // Another account's page, or a shell naming it, must not stay on screen.
         stopLoadingTimer();
@@ -2816,6 +2831,11 @@ async function loadPage({
         shell = null;
         showCheckingSession();
       }
+    }
+    if (retryVisit) {
+      // A public Retry has no previous session. Keep only a same-owner place
+      // through another failed Namespace check, never the old rows.
+      retained = owner === retryVisit.owner ? retryVisit : null;
     }
     const destination = pendingIntent;
     if (destination?.kind === "native" && validIntent(destination)) {
@@ -2907,10 +2927,14 @@ async function loadPage({
     const scopedNamespaceUnavailable =
       namespaceScoped &&
       (namespacePath === null || !namespaces.some((item) => item.id === selectedNamespace));
-    if (retryVisit) {
-      // A public Retry starts with no loaded session. Check the newly admitted
-      // owner and Namespace before using the place, never the previous rows.
-      retained = owner === retryVisit.owner && !scopedNamespaceUnavailable;
+    if (scopedNamespaceUnavailable) {
+      retained = null;
+    } else if (agentList && !listRoute && selectedNamespace) {
+      // The offline sidebar has no Namespace. Resolve its visit only after
+      // admission selects a readable Namespace, never from the old shell.
+      listRoute = routeKey(current, selectedNamespace);
+      taken = peekRetainedView(listRoute, listVisit);
+      retained = taken?.retained ?? null;
     }
     if (current.namespace !== null && (!held || shownFeature === current.feature)) {
       // Namespace admission is done, so the header selector, when the shown page has one, is
@@ -3080,8 +3104,8 @@ async function loadPage({
     // Resolve the old control in the admitted view, even if its reads were unfinished and we
     // must rebuild it. Capture focus before replacing the shell, not after it falls back to body
     // (or leaves the held heading).
+    const retainedFocus = retained?.returnFocus;
     if (
-      retained &&
       retainedFocus &&
       restoreEntry &&
       !scopedNamespaceUnavailable &&
@@ -3121,12 +3145,12 @@ async function loadPage({
         : null;
     // Check before swapping shells: a reader who moved on must not be scrolled
     // back or focused on a row below the viewport, even when that row still exists.
-    if (retained && retainedEntry && listScroll) {
+    if (retained && listScroll) {
       restoreListScroll =
         !listScroll.signal.aborted &&
-        (window.scrollY === listScroll.y || atListScroll(retainedEntry.scrollY));
+        (window.scrollY === listScroll.y || atListScroll(retained.scrollY));
     }
-    if (unchanged && retainedEntry && retainedView && retainedState) {
+    if (unchanged && retained && retainedView && retainedState) {
       stopLoadingTimer();
       forgetRetainedView(taken);
       if (firstAgent) {
@@ -3149,7 +3173,7 @@ async function loadPage({
       const topbarControl = restoreFocus ? focused : document.activeElement;
       const keptTopbarFocus = topbarControl?.matches(".mobile-toggle, .topbar-avatar");
       if (!listScroll && !headerFocus && !keptNamespaceFocus && !keptTopbarFocus) {
-        window.scrollTo({ top: retainedEntry.scrollY, left: 0 });
+        window.scrollTo({ top: retained.scrollY, left: 0 });
       }
       shell = restoredShell;
       // Landing notices stay on a refocus of the same view and clear on a new navigation.
@@ -3283,7 +3307,7 @@ async function loadPage({
       if (!read && !options.readOnly) {
         viewState.reusable = false;
         viewState.mutations += 1;
-        retainedViews.clear();
+        invalidatePreviews();
       }
       // Records a read's answer, and its administration option, for a return to replay.
       const recordRead = (signature: string) => {
@@ -3771,7 +3795,7 @@ async function loadPage({
         items,
         permissions: firstPermissions,
         resumed: resumingView,
-        searchQuery: listQuery(retained ? retainedEntry : null, selectedNamespace) ?? "",
+        searchQuery: listQuery(retained, selectedNamespace) ?? "",
         listPosition: () => viewState.agentListPosition ?? null,
         refocusLink:
           resumingView && owner === previousOwner && previousMountedRouteKey === listRoute
@@ -3870,20 +3894,20 @@ async function loadPage({
       return;
     }
     stopLoadingTimer();
-    const query = listRoute ? listQuery(retainedEntry, current.namespace) : undefined;
+    const query = listRoute ? listQuery(retained, current.namespace ?? namespaceId) : undefined;
     const visit =
       listRoute &&
       listPosition !== null &&
       draftUserId &&
       query !== undefined &&
-      (!retainedEntry || retainedEntry.owner === draftUserId) &&
+      (!retained || retained.owner === draftUserId) &&
       !isAccessRefusal(status)
         ? {
             route: listRoute,
             owner: draftUserId,
             agentSearch: query,
-            scrollY: retainedEntry?.scrollY ?? 0,
-            returnFocus: retainedEntry?.returnFocus ?? null,
+            scrollY: retained?.scrollY ?? 0,
+            returnFocus: retained?.returnFocus ?? null,
             view: null,
           }
         : null;
@@ -3901,14 +3925,11 @@ async function loadPage({
     if (!accessResolved || privatePage === null) {
       // Uncertain shared admission invalidates every preview, not just this route. Drafts stay:
       // a later read clears them only if it proves their Namespace or account gone (finding 1935).
-      const account = session;
       resetReads();
-      clearPrivate();
       shell = null;
       showAdmissionUnavailable(
         sessionResolved,
         error,
-        account,
         confirmAgentPermissions && Boolean(current.agentId),
         listRetry,
       );
@@ -4111,11 +4132,8 @@ async function loadPage({
           (returnFocus && !focusTarget && rebuiltList && mountedRouteKey === routeKey(current));
         // With no link, focus the heading without scrolling it into view. A link
         // that disappeared instead needs the visible heading fallback above.
-        if (
-          retainedEntry &&
-          (restoreScroll || (restoreListScroll && mountedRouteKey === listRoute))
-        ) {
-          window.scrollTo({ top: retainedEntry.scrollY, left: 0 });
+        if (retained && (restoreScroll || (restoreListScroll && mountedRouteKey === listRoute))) {
+          window.scrollTo({ top: retained.scrollY, left: 0 });
         }
         const revealName =
           revision && focusTarget && focusTarget.dataset.refocusKey === revision.fallbackKey;
@@ -4653,9 +4671,7 @@ async function revalidateMountedAgent(current: Route) {
     if (checking !== "detail") {
       resetReads();
       // Drafts survive an unavailable check, as in loadPage (finding 1935).
-      const account = session;
-      clearPrivate();
-      showAdmissionUnavailable(checking !== "session", error, account, true);
+      showAdmissionUnavailable(checking !== "session", error, true);
       return;
     }
     if (
@@ -4845,7 +4861,7 @@ function settingsView(user: Session["user"]) {
       return;
     }
     // Rebuild diagnostics with the new preference; retained pages must not restore old panels.
-    retainedViews.clear();
+    invalidatePreviews();
     void loadPage().then(() => {
       app.querySelector<HTMLInputElement>("#settings-debug")?.focus({ preventScroll: true });
     });
@@ -4929,21 +4945,20 @@ function unreachable(error: unknown) {
 // is confirmed, a refusal can be lasting (an account whose access was removed), and this panel
 // has no account menu, so it offers Sign out beside Retry (finding 1894).
 // A read that never reached the API says nothing about the session (finding 1896). A tab that
-// was signed in as `account` keeps its shell, without Namespace or page data, names the
+// was signed in keeps its shell, without Namespace or page data, names the
 // connection and puts focus on Retry. Any answer from the API (401, 403, 503) is shown below.
 function showAdmissionUnavailable(
   sessionChecked: boolean,
   error: unknown,
-  account: Session | null,
   confirmAgentPermissions = false,
   retryListReturn: ListRetry | null = null,
 ) {
   const current = route();
   const retryAdmission = () => void loadPage({ confirmAgentPermissions, retryListReturn });
-  if (unreachable(error) && account && hasKey(pages, current.feature)) {
+  if (unreachable(error) && session && hasKey(pages, current.feature)) {
     // The account alone stays known, so Retry, Refresh and a refocus hold this shell while they
     // check again, and a 401 then still signs the tab out.
-    session = account;
+    clearPrivate(session);
     retainListDestination(retryListReturn);
     const shell = renderShell(current.feature, true, { recovery: false });
     panel(shell.view, UNREACHABLE_TITLE, UNREACHABLE_TEXT, "Retry", retryAdmission);
@@ -4956,6 +4971,7 @@ function showAdmissionUnavailable(
     retry.focus();
     return;
   }
+  clearPrivate();
   if (unreachable(error)) {
     publicPanel(UNREACHABLE_TITLE, UNREACHABLE_TEXT, "Retry", retryAdmission);
     return;

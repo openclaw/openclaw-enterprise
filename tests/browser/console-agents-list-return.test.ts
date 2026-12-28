@@ -23,6 +23,7 @@ import {
   waitForCondition,
 } from "./console-agents-browser-helpers.ts";
 
+import { confirmAgentAction } from "./console-action-helpers.ts";
 import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { fulfillPatchedJson } from "./console-patched-response.ts";
 import { refocus, refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
@@ -462,6 +463,23 @@ async function openSecondSearch(t: TestContext) {
     await search.fill(agent.name);
     assert.equal(await view.locator(".agent-table tbody tr").count(), 1);
   };
+  // Even after readmission, an invalidated table must not appear before fresh rows arrive.
+  const rebuildList = async (start: () => Promise<unknown>) => {
+    const fresh = await holdRequests(t, page, team.listRead, {
+      once: true,
+      method: "GET",
+      afterServer: true,
+    });
+    try {
+      await Promise.all([page.waitForRequest("**/namespaces"), start()]);
+      assert.equal((await fresh.requested)?.status(), 200);
+      assert.equal(await page.locator(".agent-table").count(), 0);
+    } finally {
+      fresh.release();
+    }
+    await search.waitFor();
+    assert.equal(await viewTag(page), null, "the old list was not remounted");
+  };
   await tagView(page);
   await filter(first);
   await page.keyboard.press("Enter");
@@ -470,7 +488,7 @@ async function openSecondSearch(t: TestContext) {
   await listShown(first);
   assert.equal(await viewTag(page), "kept");
   await filter(second);
-  return { ...team, first, second, listUrl, search, overview, detailShown, listShown };
+  return { ...team, first, second, listUrl, search, overview, detailShown, listShown, rebuildList };
 }
 
 async function openFilteredVisits(t: TestContext) {
@@ -565,7 +583,8 @@ for (const [read, destination, controls] of [
   for (const control of controls) {
     const title = `${control} restores the Agents visit after ${read} fails on ${via}`;
     void test(title, async (t) => {
-      const { page, listRead, first, second, listShown, detailShown } = await openFilteredVisits(t);
+      const { page, listRead, first, second, listShown, detailShown, rebuildList } =
+        await openFilteredVisits(t);
       const agent = destination === -1 ? second : first;
       if (destination === "Agents navigation") {
         // Replace Forward from the first detail. Fail only the new list, not the jump.
@@ -582,23 +601,10 @@ for (const [read, destination, controls] of [
       ]);
       assert.equal(failure.status(), 503);
       await page.getByRole("button", { name: "Retry", exact: true }).waitFor();
-      const table = page.locator(".agent-table");
-      assert.equal(await table.count(), 0);
+      assert.equal(await page.locator(".agent-table").count(), 0);
 
-      // Even after readmission the old table must stay hidden until fresh rows arrive.
       const recover = page.getByRole("button", { name: control, exact: true });
-      const fresh = await holdRequests(t, page, listRead, {
-        once: true,
-        method: "GET",
-        afterServer: true,
-      });
-      try {
-        await Promise.all([page.waitForRequest("**/namespaces"), recover.click()]);
-        assert.equal((await fresh.requested)?.status(), 200);
-        assert.equal(await table.count(), 0);
-      } finally {
-        fresh.release();
-      }
+      await rebuildList(() => recover.click());
       await listShown(agent, control === "Refresh" ? recover : undefined);
       if (control === "Retry") {
         await page.keyboard.press("Enter");
@@ -607,6 +613,39 @@ for (const [read, destination, controls] of [
     });
   }
 }
+
+void test("Back after Stop rebuilds the Agents list at the selected visit", async (t) => {
+  const { page, overview, first, second, rebuildList, listShown, jumpToList } =
+    await openFilteredVisits(t);
+  await page.getByRole("button", { name: "Stop Agent", exact: true }).first().click();
+  await confirmAgentAction(page, "Stop this Agent?", "Stop");
+  await overview.getByText("Stop requested", { exact: true }).waitFor();
+
+  // The search and focus return, but the previously enabled Stop control must not.
+  await rebuildList(() => page.goBack());
+  await listShown(second);
+  const table = page.locator(settledView).getByRole("table", { name: "Agents" });
+  await table.getByText("Stop requested", { exact: true }).waitFor();
+  const stop = table.getByRole("button", { name: `Stop ${second.name}`, exact: true });
+  assert.ok(await stop.isDisabled());
+  await jumpToList(-2);
+  await listShown(first);
+});
+
+void test("Back after changing Debug mode rebuilds the filtered Agents list", async (t) => {
+  const { page, second, search, rebuildList } = await openSecondSearch(t);
+  await page.locator(".account-toggle").click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  await page.getByRole("switch", { name: "Debug mode" }).check();
+  // Settings reads the same list for diagnostics. Wait for that read before holding Back.
+  const panel = page.getByRole("region", { name: "Build and runtime images" });
+  await panel.getByText(second.name, { exact: true }).waitFor({ state: "attached" });
+  await rebuildList(() => page.goBack());
+  assert.equal(await search.inputValue(), second.name);
+  const names = page.locator(settledView).locator(".agent-table tbody tr td:first-child a");
+  assert.deepEqual(await names.allTextContents(), [second.name]);
+  await panel.getByText(second.name, { exact: true }).waitFor({ state: "attached" });
+});
 
 void test("Back and Forward keep each Agents search and focused row through rechecks", async (t) => {
   const {
@@ -698,6 +737,23 @@ void test("A new Agents visit replaces the discarded Forward search", async (t) 
   await page.evaluate(() => globalThis.history.go(-2));
   await detailShown(first);
   await goBackToList(page, "Agents navigation");
+  await listShown(first);
+  await page.keyboard.press("Enter");
+  await detailShown(first);
+});
+
+void test("A new Agents visit replaces the Forward search after an offline jump", async (t) => {
+  const { page, first, listShown, detailShown, rebuildList } = await openFilteredVisits(t);
+  await page.context().setOffline(true);
+  try {
+    await page.evaluate(() => globalThis.history.go(-2));
+    await page.getByRole("heading", { name: "Could not reach OpenClaw Enterprise" }).waitFor();
+    assert.doesNotMatch(await page.locator("body").innerText(), /Team Agent/);
+  } finally {
+    await page.context().setOffline(false);
+  }
+  // Replace Forward from the account-only shell, without retrying the detail first.
+  await rebuildList(() => goBackToList(page, "Agents navigation"));
   await listShown(first);
   await page.keyboard.press("Enter");
   await detailShown(first);

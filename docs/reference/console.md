@@ -85,7 +85,7 @@ unless the check denies it. The Actions column appears when a displayed row
 has a control.
 
 A 5xx without `Retry-After` hides rows and moves focus from **Search Agents**
-to **Retry**. Enter retries. **Agents** keeps your search across failed reloads.
+to **Retry**. Enter retries. Failed reloads keep the visit's search.
 Foreground success restores focus and selection unless the account, page,
 query or focus changed.
 
@@ -96,10 +96,10 @@ status replaces empty-list messages. Submitted requests report acceptance, refus
 or unknown outcomes without Agent names, IDs or replay. Session expiry requires
 sign-in. Clearing search cannot restore rows.
 
-**Back to Agents** can restore your place. Back and Forward restore separate
-searches. After list errors, **Retry** and **Refresh** recheck access before
-restoring that visit's search. Evicted visits start unfiltered. Moving cancels
-scroll and focus restoration. Missing rows focus the heading.
+**← Agents** recalls your search. Back and Forward restore separate visits.
+Writes and **Debug mode** changes rebuild rows. **Retry** and **Refresh**
+recheck access. Evicted visits start unfiltered. Movement cancels scroll and
+focus restoration. Missing rows focus the heading.
 
 Retained views stay visible but inactive. **Still checking…** appears after
 one second. Slow first visits show **Loading…**. **Refresh** reloads.

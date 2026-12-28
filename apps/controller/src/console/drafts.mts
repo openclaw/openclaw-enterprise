@@ -47,6 +47,19 @@ export function createDraftStore() {
       unsavedChecks.clear();
       owners.clear();
     },
+    // A failed Namespace read can leave saved drafts without a loaded selector.
+    *namespacesWith(...parts: string[]) {
+      for (const key of snapshots.keys()) {
+        const [namespaceId, ...path] = decodeKey(key);
+        if (
+          typeof namespaceId === "string" &&
+          path.length === parts.length &&
+          path.every((part, index) => part === parts[index])
+        ) {
+          yield namespaceId;
+        }
+      }
+    },
     // Forgets the drafts of every Namespace a successful read no longer lists. Each key's first
     // part names its Namespace (see scope).
     retainNamespaces(namespaceIds: Iterable<string>) {

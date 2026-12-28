@@ -8,6 +8,10 @@ This record preserves the dated changes to the platform console request flow. Se
 
 ## Changelog
 
+- 2026-12-28 01:48: Respect history misses and reader movement. (authoring-run/e3ea4c55-c0be-4121-aa5e-2caedb3b1b91 - da114b11edabccfd8f1b7c6324562e98b26c89cc)
+- 2026-12-28 01:17: Restore scroll and expire searches. (authoring-run/b32db139-f5c5-4ca9-884a-7b06c5d04690 - b96c31271e2ac6c6945d3872443aef46c303b2fc)
+- 2026-12-28 00:39: Restore each Agents list visit. (authoring-run/75510ef6-2f1f-429a-a2f5-9bd907a7acd4 - 826c58775ee6ce27229cd377b94cef0a8155577f)
+
 - 2026-12-22 10:06: Trace browser appearance during startup. (authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0 - 195994586771382fe45f552c7574e384efa431cc)
 - 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
 
