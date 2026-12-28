@@ -9,6 +9,8 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 
+import { verifyGatewayVersionNotice } from "./gateway-import-version-notice.ts";
+
 const execute = promisify(execFile);
 interface VersionProof {
   readonly occ: string;
@@ -260,6 +262,9 @@ export async function verifyUncommissionedGatewayVersion(
       status.status === 200 && isDeepStrictEqual(status.data, terminal),
       "authorized commissioning GET and replay agree",
     );
+    if (i === 0) {
+      await verifyGatewayVersionNotice(options, requestId, terminal.checkId);
+    }
     ids.push(terminal.checkId);
   }
   assert.equal(new Set(ids).size, 2, "refusal releases the active slot");

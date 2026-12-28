@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
 	"github.com/spf13/cobra"
+	"io"
 	"regexp"
 	"time"
 )
@@ -43,7 +44,8 @@ func (app *application) checkGatewayTargetVersion(cmd *cobra.Command, archive, r
 	if err := checkImportOrigin(app.url); err != nil {
 		return err
 	}
-	if requestID == "" {
+	generated := requestID == ""
+	if generated {
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err != nil {
 			return errors.New("cannot generate version-check request ID")
@@ -66,7 +68,9 @@ func (app *application) checkGatewayTargetVersion(cmd *cobra.Command, archive, r
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Version check request: %s. To recover a lost reply, repeat with --version-request-id %s and the same destination and archive.\n", requestID, requestID)
+	if err := writeGatewayVersionNotice(cmd.ErrOrStderr(), requestID, generated); err != nil {
+		return err
+	}
 	client = client.WithContext(ctx)
 	data, err := client.CheckGatewayImportVersion(namespace, requestID, version)
 	if err != nil {
@@ -112,4 +116,15 @@ func (app *application) checkGatewayTargetVersion(cmd *cobra.Command, archive, r
 			return err
 		}
 	}
+}
+
+// A generated ID is the only recovery handle for an accepted POST whose reply
+// is lost. Explicit IDs are already held by the caller; their notice is advisory.
+func writeGatewayVersionNotice(out io.Writer, requestID string, generated bool) error {
+	notice := fmt.Sprintf("Version check request: %s. To recover a lost reply, repeat with --version-request-id %s and the same destination and archive.\n", requestID, requestID)
+	n, err := io.WriteString(out, notice)
+	if generated && (err != nil || n != len(notice)) {
+		return errors.New("could not write the complete recovery notice; no version check was requested. Use writable stderr or supply --version-request-id")
+	}
+	return nil
 }

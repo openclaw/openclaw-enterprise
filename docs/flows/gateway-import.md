@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/7388cb75-373d-465c-8a0f-b9a3e49c13a3
+last_updated_session: authoring-run/d2edec95-f0c5-4e77-a9bd-8ff294eda71f
 ---
 
 # Gateway backup check and credential preparation flow
@@ -224,16 +224,15 @@ Cleanup precedes output. Review does not select or restore any file.
 
 ### 6. Measure the target without uploading
 
-`internal/occcli/agent_import_version.go:checkGatewayTargetVersion` verifies the
-archive locally. POST sends only the version and reusable request ID.
+`internal/occcli/agent_import_version.go:checkGatewayTargetVersion` verifies locally.
+POST sends only the version and request ID. Generated IDs require a complete stderr
+notice first; explicit IDs remain recoverable without it.
 `packages/occ/src/agent-provisioning-requests.ts:checkGatewayImportVersion`
-requires both create grants, Namespace readiness and Compute support. Under the
-Namespace lock, exact replay reuses work; changed input conflicts. While the slot is occupied, a different
-request gets a wait-and-retry conflict without the active request's identity.
-[0166](../../migrations/0166_gateway_version_checks.sql) adds the version fields
-and limits active checks. Ordinary writes do not require those fields. GET
-rechecks actor, grants and 15-minute expiry. The CLI maps fixed failure categories
-to remedies without echoing Driver errors.
+checks both create grants, Namespace readiness and Compute support. The Namespace
+lock serializes replay: changed input conflicts; competing requests cannot learn
+the holder's ID. [0166](../../migrations/0166_gateway_version_checks.sql) bounds
+active checks without changing ordinary writes. GET rechecks actor, grants and
+15-minute expiry. Fixed remedies omit Driver diagnostics.
 
 `apps/controller/src/worker.ts:processGatewayVersion` renews the claim and
 rechecks both Namespace create grants at dispatch, immediately before CREATE,
@@ -292,6 +291,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 02:56: Require delivery of generated recovery IDs before version requests (authoring-run/d2edec95-f0c5-4e77-a9bd-8ff294eda71f - 1d524616df8452632c9cf3fa8e9933af7825d4ce)
 
 - 2026-12-28 02:53: Recognize stock workspace ownership for declared config fragments (authoring-run/7388cb75-373d-465c-8a0f-b9a3e49c13a3 - f618c52741ae301b27822f70dfdf5aff22378cea)
 

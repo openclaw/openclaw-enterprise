@@ -3,6 +3,7 @@ package occcli
 import (
 	"crypto/rand"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -227,6 +228,37 @@ func TestGatewayVersionTerminalRemedies(t *testing.T) {
 		want := "the worker could not verify the target Gateway package. " + tc.remedy + " No archive was uploaded or imported"
 		if got := gatewayVersionFailure(tc.category).Error(); got != want {
 			t.Errorf("unexpected terminal remedy for %q: %q", tc.category, got)
+		}
+	}
+}
+
+type truncatedNoticeWriter struct{}
+
+func (truncatedNoticeWriter) Write(p []byte) (int, error) { return len(p) - 1, nil }
+
+func TestGatewayVersionRecoveryNotice(t *testing.T) {
+	const id = "req_11111111-1111-4111-8111-111111111111"
+	const want = "Version check request: " + id + ". To recover a lost reply, repeat with --version-request-id " + id + " and the same destination and archive.\n"
+	closed, err := os.CreateTemp(t.TempDir(), "notice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, generated := range []bool{true, false} {
+		var buf strings.Builder
+		if err := writeGatewayVersionNotice(&buf, id, generated); err != nil || buf.String() != want {
+			t.Fatal("complete recovery notice required")
+		}
+		for _, w := range []io.Writer{closed, truncatedNoticeWriter{}} {
+			err := writeGatewayVersionNotice(w, id, generated)
+			if generated && (err == nil || !strings.Contains(err.Error(), "no version check was requested")) {
+				t.Fatal("generated ID without a complete recovery notice")
+			}
+			if !generated && err != nil {
+				t.Fatal("operator already holds explicit replay ID")
+			}
 		}
 	}
 }
