@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
 updated: "2026-12-28"
-last_updated_session: "authoring-run/1b09dca4-b7d2-4cf2-8498-ca0460f4cf4e"
+last_updated_session: "authoring-run/4f782222-40ff-40a1-9ae5-21da1edffc37"
 ---
 
 # Platform console request flow
@@ -151,6 +151,8 @@ arrows visit visible names. Enter opens a nonempty query's sole match.
 When **Search Agents** has focus, a 5xx without `Retry-After` hides rows and
 focuses **Retry**. Enter retries. A successful foreground check restores focus
 and selection unless the account, route, query or focus changed.
+After a temporary list recheck failure, `forgetRetainedView` keeps the visit's
+search for fresh navigation, not its rows.
 
 `loadPage` reads `GET /api/auth/session`. Opening an Agent shows **Loading agent
 details…** and **Back to Agents**. Back cancels once. Refocus waits. Other Agent routes delay loading
@@ -394,6 +396,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-28 03:48: Keep searches after failed rechecks. (authoring-run/4f782222-40ff-40a1-9ae5-21da1edffc37 - 7d8fb0a73dc75ade0d021fdc9768780088e462ed)
 - 2026-12-28 03:30: Readmit Agents visits on Retry. (authoring-run/1b09dca4-b7d2-4cf2-8498-ca0460f4cf4e - 1a1194eba23002d01e2ad1b96d1656f929d8efb5)
 - 2026-12-28 02:59: Preserve Agents returns through loading, Retry and Namespace switches. (authoring-run/84791c87-afb2-4e90-b3fe-65764979bbac - 0c5ae694218500ec2da4d8e74713e86684eb5d79)
 - 2026-12-28 01:48: Respect history misses and reader movement. (authoring-run/e3ea4c55-c0be-4121-aa5e-2caedb3b1b91 - da114b11edabccfd8f1b7c6324562e98b26c89cc)
@@ -403,7 +406,5 @@ gateway startup and file availability.
 - 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
 - 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
 - 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
-- 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
-- 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.

@@ -103,6 +103,11 @@ deployment or clipboard permissions in a real browser profile.
    The cases fail one Namespace or list read. No rows should appear until Retry
    checks access and gets fresh rows. Enter should reopen the Agent from that visit.
 
+   To check leaving without **Retry**, use `--test-name-pattern='A fresh Agents visit keeps'`.
+   After the second search fails to refresh, the test opens **Plugins**, then
+   **Agents**. The new list should keep the second search. Back to the first
+   visit should still restore the first search and focused link.
+
 2. Sign in to a development Controller with enough Agents to scroll. Filter the Agents list, use the arrow keys to reach a row below the fold, and press Enter. Enable a browser network throttling profile with 1,500 ms latency for the return.
 3. From the top of the Agent page, press browser Back. Leave the keyboard and pointer alone until the list returns. The inert detail must stay in place. When **Still checking…** appears, it must be visible without shifting the heading or reading position. The list must restore the filter and show the focused Agent row. Repeat after scrolling the detail to Configuration, at desktop and phone widths.
 4. Repeat the slow return and press Tab until **Namespace** has focus while the list read is pending. Let the unchanged list load. Namespace must remain focused and visible, and the next Tab must continue from it. Repeat with browser Back and **← Agents** at desktop and phone widths.

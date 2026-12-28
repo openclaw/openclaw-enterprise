@@ -436,7 +436,7 @@ void test("A return rereads only the rows the search shows", async (t) => {
 
 // Open two searches at the same URL, separated by the first Agent's details.
 // The sidebar starts a new visit even though it reuses the first list.
-async function openFilteredVisits(t: TestContext) {
+async function openSecondSearch(t: TestContext) {
   const team = await openTeamList(t, "Team list visits");
   const { agents, page } = team;
   const first = required(agents[2]);
@@ -457,20 +457,59 @@ async function openFilteredVisits(t: TestContext) {
     assert.equal(await search.inputValue(), agent.name);
     assert.ok(await hasFocus(link), agent.name);
   };
-  const openMatch = async (agent: Agent) => {
+  const filter = async (agent: Agent) => {
     await search.fill(agent.name);
     assert.equal(await view.locator(".agent-table tbody tr").count(), 1);
-    await page.keyboard.press("Enter");
-    await detailShown(agent);
   };
   await tagView(page);
-  await openMatch(first);
+  await filter(first);
+  await page.keyboard.press("Enter");
+  await detailShown(first);
   await goBackToList(page, "Agents navigation");
   await listShown(first);
   assert.equal(await viewTag(page), "kept");
-  await openMatch(second);
+  await filter(second);
   return { ...team, first, second, listUrl, search, overview, detailShown, listShown };
 }
+
+async function openFilteredVisits(t: TestContext) {
+  const visits = await openSecondSearch(t);
+  await visits.page.keyboard.press("Enter");
+  await visits.detailShown(visits.second);
+  return visits;
+}
+
+void test("A fresh Agents visit keeps the latest search after a failed recheck", async (t) => {
+  const { page, search, first, second, listRead, jumpToList, listShown } =
+    await openSecondSearch(t);
+  const view = page.locator(settledView);
+  const failure = await holdRequests(t, page, listRead, {
+    once: true,
+    method: "GET",
+    fulfill: apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."),
+  });
+  await refocus(page);
+  await failure.requested;
+  failure.release();
+  await view.getByRole("button", { name: "Retry", exact: true }).waitFor();
+  assert.equal(await page.locator(".agent-table").count(), 0);
+
+  // Leave the error without retrying or discarding a Forward branch.
+  await page.getByRole("link", { name: "Plugins", exact: true }).click();
+  await view.getByRole("searchbox", { name: "Search plugins" }).waitFor();
+  await goBackToList(page, "Agents navigation");
+  await search.waitFor();
+  assert.equal(await viewTag(page), null, "the failed view was not reused");
+  assert.equal(await search.inputValue(), second.name);
+  const names = view.locator(".agent-table tbody tr td:first-child a");
+  assert.deepEqual(await names.allTextContents(), [second.name]);
+
+  await jumpToList(-4);
+  await listShown(first);
+  await jumpToList(2);
+  await search.waitFor();
+  assert.equal(await search.inputValue(), second.name);
+});
 
 void test("Enter after a Back menu jump opens the Agent from the earlier search", async (t) => {
   const { page, first, search, overview, detailShown } = await openFilteredVisits(t);

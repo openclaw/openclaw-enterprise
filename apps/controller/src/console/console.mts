@@ -3840,8 +3840,11 @@ async function loadPage({
       return;
     }
     stopLoadingTimer();
+    // Retire failed rows, not the rechecked visit. If the reader leaves without
+    // Retry, the next Agents link must not pick an older visit's search.
     const visit =
-      returningToList &&
+      listRoute !== null &&
+      (returningToList || resumingView) &&
       navigation.position !== null &&
       retainedEntry &&
       retainedEntry.owner === draftUserId &&

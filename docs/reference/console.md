@@ -85,8 +85,9 @@ unless the check denies it. The Actions column appears when a displayed row
 has a control.
 
 On return to **Search Agents**, a 5xx without `Retry-After` hides rows and
-focuses **Retry**. Enter retries. A successful foreground check restores focus
-and selection unless the account, page, query or focus changed.
+focuses **Retry**. Enter retries. Reopening **Agents** without retrying keeps
+your search. A successful foreground check restores focus and selection unless
+the account, page, query or focus changed.
 
 While a Namespace provisions, the Agents list checks every ten seconds. If the
 Namespace disappears, the Console removes Agent rows and row feedback, disables
