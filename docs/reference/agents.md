@@ -11,6 +11,8 @@ A [Preset](presets.md) supplies draft launch settings.
 
 Creation saves the identity and exact Namespace-owned Configuration with `active` status and `stopped` desired runtime state. Authorized [deployment](#identity-and-deployment) creates the first revision and starts the workload.
 
+For an existing standalone Gateway, see [Gateway import preview](agents/gateway-import-preview.md).
+
 ## Supported operations
 
 Operations beneath `/namespaces/:namespaceId/agents` return `201` for creation,

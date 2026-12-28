@@ -1,4 +1,5 @@
 import { importConfigurationEffect } from "./import-configuration-effect.ts";
+import { createGatewayImportProducer } from "./gateway-import-producer.ts";
 import {
   requireCredentialDelivery,
   type CredentialDeliveryPolicy,
@@ -116,7 +117,7 @@ import { authorizeGatewayManagedModeChange, refuseTakenAgentName } from "./agent
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
-interface ProvisioningRequestDependencies {
+export interface ProvisioningRequestDependencies {
   readonly credentialPolicy: CredentialDeliveryPolicy;
   readonly installationId: string;
   readonly resourceValues: Pick<ControllerResourceValues, "now" | "timestamp" | "nextIdentifier">;
@@ -125,7 +126,7 @@ interface ProvisioningRequestDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact" | "hasContext">;
   readonly authority: Pick<
     ControllerAuthority,
-    "authorize" | "canRead" | "authorizeAgentPrincipal"
+    "authorize" | "canRead" | "authorizeAgentPrincipal" | "holdAuthority"
   >;
   readonly runtimeCredentials: Pick<AgentRuntimeCredentials, "runtimeCredentialComputeDriver">;
   readonly settings: Pick<
@@ -1345,6 +1346,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
   }
 
   return {
+    ...createGatewayImportProducer(dependencies, authorizeProvisioningRequest),
     provisionAgent,
     getAgentProvisioning,
     retryAgentProvisioning,

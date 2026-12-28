@@ -12,6 +12,7 @@ kind: reference/driver
   - [`capability`](#property-capability)
   - [`activationOrder`](#property-activation-order)
   - [`agentProvisioning`](#property-agent-provisioning)
+  - [`importPreview`](#property-import-preview)
   - [`supportsPluginFiles`](#property-supports-plugin-files)
   - [`computeLifecycleHooks`](#property-compute-lifecycle-hooks)
   - [`namespaceLifecycleHooks`](#property-namespace-lifecycle-hooks)
@@ -81,12 +82,7 @@ gateway routing. A paired [Sandbox Driver](sandbox.md) can provision Harnesses.
 
 For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-owned `resolve(signal)` and `authorize(signal)` callbacks. Compute owns delivery, launch authorization and cleanup.
 
-`ComputeRevisionContext.initialState` carries the first bound revision’s restore reference, not bytes or grants.
-[Workspace selection](../../flows/agent-provisioning.md#2-occ-admits-one-job) returns a digest;
-[bundled Drivers refuse imports](../../flows/compute-driver-lifecycle-hooks.md#4-validate-launch-contributions-before-starting-a-workload).
-Compute verifies current Gateway and reserved Sandbox receipts before launch;
-[workers recheck before activation and release](../../flows/agent-provisioning.md#4-deployment-becomes-the-lifecycle-owner).
-After release, `verifyOnly` forbids staging reads or storage initialization.
+[Gateway import preview and restore](../agents/gateway-import-preview.md#compute-staging-and-restore) defines the optional staging and receipt contract.
 
 ### Properties
 
@@ -96,6 +92,7 @@ After release, `verifyOnly` forbids staging reads or storage initialization.
 | <a id="property-capability"></a>`capability`                                              | Required    | Must be `"compute"`.                                                                                                                                                            |
 | <a id="property-activation-order"></a>`activationOrder`                                   | Optional    | Defaults to `"afterCommit"`; controls traffic switching relative to saving the selected revision.                                                                               |
 | <a id="property-agent-provisioning"></a>`agentProvisioning`                               | Optional    | Lists supported execution modes; OCC rejects unlisted modes. Omission does not disable provisioning.                                                                            |
+| <a id="property-import-preview"></a>`importPreview`                                       | Optional    | Reserve protected staging, accept one stream, read immutable evidence and discard an import. Without this complete contract, OCC refuses before upload.                         |
 | <a id="property-supports-plugin-files"></a>`supportsPluginFiles`                          | Optional    | Deliver pinned plugin files.                                                                                                                                                    |
 | <a id="property-compute-lifecycle-hooks"></a>`computeLifecycleHooks`                      | Optional    | [Workload hooks](#optional-selected-driver-hooks).                                                                                                                              |
 | <a id="property-namespace-lifecycle-hooks"></a>`namespaceLifecycleHooks`                  | Optional    | [Registration-level Namespace hooks](namespace-lifecycle.md).                                                                                                                   |

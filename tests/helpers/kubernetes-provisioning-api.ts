@@ -34,6 +34,7 @@ import {
   ensureDevelopmentBootstrap,
   privateBootstrapDirectory,
 } from "./bootstrap-installation.mjs";
+import { previewBeforeUpload } from "./gateway-import-preview.ts";
 import { databaseUrl } from "./kubernetes-compute-real.mjs";
 
 const responseSchemas = {
@@ -304,6 +305,23 @@ export async function createProvisioningApiFixture(
     return { status: response.statusCode, body: payload };
   }
 
+  let previewAddress: string | undefined;
+  async function previewWithoutBody(
+    namespaceId: string,
+    metadata: unknown,
+    contentType = "application/gzip",
+  ): Promise<HttpResponse> {
+    previewAddress ??= await startedApp.listen({ host: "127.0.0.1", port: 0 });
+    return previewBeforeUpload({
+      address: previewAddress,
+      namespaceId,
+      session,
+      signal: context.signal,
+      metadata,
+      contentType,
+    });
+  }
+
   async function requestChecked<Schema extends TSchema>(
     schema: Schema,
     expectedStatus: number,
@@ -364,6 +382,7 @@ export async function createProvisioningApiFixture(
     },
     request,
     requestChecked,
+    previewWithoutBody,
     slackValidations,
     startWorker,
     stopWorker,

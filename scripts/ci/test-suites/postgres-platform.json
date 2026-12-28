@@ -659,6 +659,7 @@
         "scenario": "drivers/iam/grant-access"
       },
       "expectedTests": [
+        "drivers/iam/grant-access refuses another member's Source on Gateway import preview",
         "a Default user provisions an Agent and owns what the worker creates",
         "provisioning stops when its requester's account is disabled before the worker runs",
         "provisioning that turns off gatewayManagedMode stops when its requester loses Installation administer"

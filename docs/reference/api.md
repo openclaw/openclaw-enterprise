@@ -52,7 +52,9 @@ Operations that take a request body list `413` and `415`. Any request whose
 declared body size exceeds the route's limit is refused with
 `413 PAYLOAD_TOO_LARGE`, and any POST, PUT, PATCH or DELETE request with a
 body that is not JSON with `415 UNSUPPORTED_MEDIA_TYPE`, even on an
-operation that takes no body. A query string sent to an operation that lists
+operation that takes no body. Gateway import preview is the exception: send
+only the raw gzip backup as `application/gzip`, without Content-Encoding.
+A query string sent to an operation that lists
 no query parameters is refused with `400 INVALID_REQUEST`, except on the
 sign-in, sign-out, session and provider operations under `/api/auth`, which
 do not refuse one; most operations that take no body refuse a JSON body the
@@ -93,7 +95,7 @@ the paths.
 | [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 28 operations |
 | [Namespaces](#namespaces) | 15 operations |
-| [Agents](#agents) | 67 operations |
+| [Agents](#agents) | 69 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
 | [Agent revisions](#agent-revisions) | 2 operations |
 | [Configurations](#configurations) | 4 operations |
@@ -8594,6 +8596,8 @@ Unpublish a Namespace plugin release
 | [`POST /namespaces/{namespaceId}/agents/device-authorizations`](#post-namespacesnamespaceidagentsdeviceauthorizations) | Experimental: Start a private device login for Agent configuration |
 | [`DELETE /namespaces/{namespaceId}/agents/device-authorizations/{sessionId}`](#delete-namespacesnamespaceidagentsdeviceauthorizationssessionid) | Experimental: Discard a local device login without upstream revocation |
 | [`POST /namespaces/{namespaceId}/agents/device-authorizations/{sessionId}/poll`](#post-namespacesnamespaceidagentsdeviceauthorizationssessionidpoll) | Experimental: Complete device login without returning credential material |
+| [`POST /namespaces/{namespaceId}/agents/import-preview`](#post-namespacesnamespaceidagentsimportpreview) | Stream a gzip backup to protected Compute staging for owner review; create no Agent |
+| [`GET /namespaces/{namespaceId}/agents/import-preview/{previewId}`](#get-namespacesnamespaceidagentsimportpreviewpreviewid) | Read the original owner's unexpired verified Gateway import and private workspace inventory |
 | [`POST /namespaces/{namespaceId}/agents/models`](#post-namespacesnamespaceidagentsmodels) | List models for Agent creation using a saved provider and Credential Source or a supplied credential |
 | [`POST /namespaces/{namespaceId}/agents/plugins`](#post-namespacesnamespaceidagentsplugins) | List or search available plugins for Agent creation using the selected Driver; credential choices include only readable Sources |
 | [`POST /namespaces/{namespaceId}/agents/plugins/details`](#post-namespacesnamespaceidagentspluginsdetails) | Read plugin details using the selected Driver; managed MCP discovery requires operate access to the selected Source |
@@ -9315,6 +9319,254 @@ Example response
     "status": "pending",
     "userCode": "ABCD-EFGH",
     "verificationUrl": "https://auth.example.com/device"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /namespaces/{namespaceId}/agents/import-preview`
+
+<span id="post-namespacesnamespaceidagentsimportpreview"></span>
+
+Stream a gzip backup to protected Compute staging for owner review; create no Agent
+
+**Operation ID:** `createGatewayImportPreview`
+
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires operate permission on the exact model Credential Source bound to the preview.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `create` | `agent` | `namespace` |
+| `create` | `configuration` | `namespace` |
+| `operate` | `credential_source` | `requested` (when bound) |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `x-occ-import-metadata` | header | `string` | Yes | min length: 1; max length: 4096; pattern: `^[A-Za-z0-9_-]+$` | "eyJuYW1lIjoiSW1wb3J0ZWQgQWdlbnQiLCJtb2RlbCI6Im9wZW5haS9ncHQtNS4xIiwic291cmNlSWQiOiJjc18xMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAifQ" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/gzip`
+
+Schema: `string (binary)`.
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `201` | Created |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`201` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.actorId` | `string` | Yes | — |
+| `data.archiveDigest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.expiresAt` | `string (date-time)` | Yes | — |
+| `data.imageDigest` | `string` | Yes | pattern: `^sha256:[a-f0-9]{64}$` |
+| `data.installationId` | `string` | Yes | pattern: `^ins_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.inventory` | `array<object>` | Yes | max items: 1024 |
+| `data.inventory[].options` | `array<object>` | Yes | min items: 1; max items: 8 |
+| `data.inventory[].options[].action` | `"omit" or "copy" or "activate"` | Yes | — |
+| `data.inventory[].options[].destination` | `string` | No | min length: 1; max length: 1024 |
+| `data.inventory[].options[].optionId` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9._:-]+$` |
+| `data.inventory[].path` | `string` | Yes | min length: 1; max length: 1024 |
+| `data.inventory[].sha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.inventory[].size` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.inventoryDigest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.model` | `string` | Yes | max length: 200; pattern: `^openai/[A-Za-z0-9][A-Za-z0-9._-]*$` |
+| `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.previewId` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9._:-]+$` |
+| `data.report` | `array<object>` | Yes | max items: 32 |
+| `data.report[].decision` | `"kept" or "replaced" or "omitted"` | Yes | — |
+| `data.report[].field` | `"model" or "thinkingDefault" or "verboseDefault" or "gateway.bind" or "gateway.auth" or "channels" or "credentials" or "plugins" or "workspace" or "other"` | Yes | — |
+| `data.report[].reason` | `"Supported destination setting." or "Controlled by the destination." or "Not transferred by Gateway import."` | Yes | — |
+| `data.report[].remedy` | `"Review before Apply." or "Confirm destination settings before Apply." or "Configure separately if needed."` | Yes | — |
+| `data.sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.sourceReview` | `object` | Yes | — |
+| `data.sourceReview.excludedMetadata` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.excludedRows` | `object` | Yes | — |
+| `data.sourceReview.excludedRows.agent` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.excludedRows.client` | `integer` | No | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.excludedRows.daemon` | `integer` | No | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.excludedRows.quarantine` | `integer` | No | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.excludedRows.shared` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.sha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.sourceReview.version` | `1` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "actorId": "principal-administrator",
+    "archiveDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "expiresAt": "2026-10-01T12:00:00.000Z",
+    "imageDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "installationId": "ins_123e4567-e89b-42d3-a456-426614174000",
+    "inventory": [],
+    "inventoryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "model": "openai/gpt-5.1",
+    "name": "Imported Agent",
+    "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+    "previewId": "123e4567-e89b-42d3-a456-426614174000",
+    "report": [
+      {
+        "decision": "omitted",
+        "field": "credentials",
+        "reason": "Not transferred by Gateway import.",
+        "remedy": "Configure separately if needed."
+      }
+    ],
+    "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000",
+    "sourceReview": {
+      "excludedMetadata": 3,
+      "excludedRows": {
+        "agent": 0,
+        "client": 1,
+        "shared": 1
+      },
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "version": 1
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /namespaces/{namespaceId}/agents/import-preview/{previewId}`
+
+<span id="get-namespacesnamespaceidagentsimportpreviewpreviewid"></span>
+
+Read the original owner's unexpired verified Gateway import and private workspace inventory
+
+**Operation ID:** `getGatewayImportPreview`
+
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires operate permission on the exact model Credential Source bound to the preview.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `create` | `agent` | `namespace` |
+| `create` | `configuration` | `namespace` |
+| `operate` | `credential_source` | `requested` (when bound) |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `previewId` | path | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9._:-]+$` | "123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.actorId` | `string` | Yes | — |
+| `data.archiveDigest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.expiresAt` | `string (date-time)` | Yes | — |
+| `data.imageDigest` | `string` | Yes | pattern: `^sha256:[a-f0-9]{64}$` |
+| `data.installationId` | `string` | Yes | pattern: `^ins_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.inventory` | `array<object>` | Yes | max items: 1024 |
+| `data.inventory[].options` | `array<object>` | Yes | min items: 1; max items: 8 |
+| `data.inventory[].options[].action` | `"omit" or "copy" or "activate"` | Yes | — |
+| `data.inventory[].options[].destination` | `string` | No | min length: 1; max length: 1024 |
+| `data.inventory[].options[].optionId` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9._:-]+$` |
+| `data.inventory[].path` | `string` | Yes | min length: 1; max length: 1024 |
+| `data.inventory[].sha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.inventory[].size` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.inventoryDigest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.model` | `string` | Yes | max length: 200; pattern: `^openai/[A-Za-z0-9][A-Za-z0-9._-]*$` |
+| `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.previewId` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9._:-]+$` |
+| `data.report` | `array<object>` | Yes | max items: 32 |
+| `data.report[].decision` | `"kept" or "replaced" or "omitted"` | Yes | — |
+| `data.report[].field` | `"model" or "thinkingDefault" or "verboseDefault" or "gateway.bind" or "gateway.auth" or "channels" or "credentials" or "plugins" or "workspace" or "other"` | Yes | — |
+| `data.report[].reason` | `"Supported destination setting." or "Controlled by the destination." or "Not transferred by Gateway import."` | Yes | — |
+| `data.report[].remedy` | `"Review before Apply." or "Confirm destination settings before Apply." or "Configure separately if needed."` | Yes | — |
+| `data.sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.sourceReview` | `object` | Yes | — |
+| `data.sourceReview.excludedMetadata` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.excludedRows` | `object` | Yes | — |
+| `data.sourceReview.excludedRows.agent` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.excludedRows.client` | `integer` | No | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.excludedRows.daemon` | `integer` | No | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.excludedRows.quarantine` | `integer` | No | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.excludedRows.shared` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.sourceReview.sha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.sourceReview.version` | `1` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "actorId": "principal-administrator",
+    "archiveDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "expiresAt": "2026-10-01T12:00:00.000Z",
+    "imageDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "installationId": "ins_123e4567-e89b-42d3-a456-426614174000",
+    "inventory": [],
+    "inventoryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "model": "openai/gpt-5.1",
+    "name": "Imported Agent",
+    "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+    "previewId": "123e4567-e89b-42d3-a456-426614174000",
+    "report": [
+      {
+        "decision": "omitted",
+        "field": "credentials",
+        "reason": "Not transferred by Gateway import.",
+        "remedy": "Configure separately if needed."
+      }
+    ],
+    "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000",
+    "sourceReview": {
+      "excludedMetadata": 3,
+      "excludedRows": {
+        "agent": 0,
+        "client": 1,
+        "shared": 1
+      },
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "version": 1
+    }
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"

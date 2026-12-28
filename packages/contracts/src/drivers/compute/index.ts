@@ -72,6 +72,115 @@ export interface ComputeInitialStateReference {
   readonly workspaceManifestDigest: string;
 }
 
+/** OCC supplies the same immutable destination and owner on every preview operation. */
+export interface ComputeImportPreviewOwner {
+  readonly installationId: string;
+  readonly namespaceId: string;
+  readonly actorId: string;
+  readonly previewId: string;
+}
+export interface ComputeImportPreviewTarget extends ComputeImportPreviewOwner {
+  readonly name: string;
+  readonly model: string;
+  readonly sourceId: string;
+  /** Fingerprint of the current authorized Source binding, never a secret or a bearer grant. */
+  readonly sourceBindingDigest: string;
+  readonly sandbox: Readonly<Pick<Driver, "id" | "implementation">>;
+}
+export interface ComputeImportPreviewReservation extends ComputeImportPreviewTarget {
+  /** Stable opaque ID, not a path, URL, key or credential. */
+  readonly restoreId: string;
+  readonly imageDigest: string;
+  readonly expiresAt: string;
+  readonly stagingRetainedUntil: string;
+  readonly maxUploadBytes: number;
+}
+
+export type ComputeImportPreviewFailure =
+  | {
+      readonly status: "refused";
+      readonly reason:
+        | "unavailable"
+        | "capacity"
+        | "quota"
+        | "expired"
+        | "changed"
+        | "unsupported_layout"
+        | "invalid_archive"
+        | "incomplete_history";
+    }
+  | {
+      readonly status: "refused";
+      readonly reason: "version_mismatch";
+      readonly sourceVersion: string;
+      readonly targetVersion: string;
+    };
+export interface ComputeImportPreviewEvidence {
+  readonly reservation: ComputeImportPreviewReservation;
+  readonly archiveDigest: string;
+  /** SHA-256 of UTF-8 canonical JSON of the full ordered inventory (recursively sorted object keys). */
+  readonly inventoryDigest: string;
+  readonly inventory: import("../../api/common.ts").GatewayImportInventory;
+  readonly sourceReview: import("../../api/common.ts").GatewayImportSourceReview;
+  readonly report: import("../../api/common.ts").GatewayImportReport;
+  /** Only these enumerated preference values may enter the destination Configuration. */
+  readonly preferences: {
+    readonly thinkingDefault?:
+      | "off"
+      | "minimal"
+      | "low"
+      | "medium"
+      | "high"
+      | "xhigh"
+      | "adaptive"
+      | "max"
+      | "ultra"
+      | "persistent";
+    readonly verboseDefault?: "off" | "on" | "full";
+  };
+}
+export interface ComputeImportPreview {
+  /**
+   * Verify current protected custody, capacity for simultaneous copies, exact image, placement
+   * and selected Sandbox handoff before any body read. Before any external effect durably
+   * register cleanup under this owner. Reconcile it independently after crashes and until
+   * writers, temporary copies and keys are verifiably gone. Never rely on the HTTP caller
+   * or a later OCC transaction to record cleanup. Reject if this cannot be guaranteed.
+   */
+  reserve(
+    target: ComputeImportPreviewTarget,
+    signal: AbortSignal,
+  ): Promise<
+    { status: "ready"; reservation: ComputeImportPreviewReservation } | ComputeImportPreviewFailure
+  >;
+  /** Consume once with backpressure. Reauthorize before protected processing. Enforce retained
+   * byte, expansion, entry and scratch limits in staging. Only return verified, pinned evidence. */
+  stage(
+    reservation: ComputeImportPreviewReservation,
+    archive: AsyncIterable<Uint8Array>,
+    authorize: () => Promise<void>,
+    signal: AbortSignal,
+  ): Promise<
+    { status: "ready"; evidence: ComputeImportPreviewEvidence } | ComputeImportPreviewFailure
+  >;
+  /** Recheck pins, owner, Source binding, image, Sandbox and expiry without renewing custody. */
+  read(
+    target: ComputeImportPreviewTarget,
+    pins: Readonly<
+      Pick<
+        ComputeImportPreviewReservation,
+        "restoreId" | "imageDigest" | "expiresAt" | "stagingRetainedUntil"
+      > & { archiveDigest: string; inventoryDigest: string }
+    >,
+    signal: AbortSignal,
+  ): Promise<
+    { status: "ready"; evidence: ComputeImportPreviewEvidence } | ComputeImportPreviewFailure
+  >;
+  /** Interrupt writers and request verified destruction even if reserve or stage lost its reply.
+   * Idempotent; failure remains tracked for independent, audited retry by Compute. */
+  discard(owner: ComputeImportPreviewOwner, signal: AbortSignal): Promise<void>;
+}
+
 export interface ComputeRevisionContext {
   /**
    * Refuse an unsupported import instead of starting an empty Gateway. On repair after
@@ -315,6 +424,7 @@ export interface ComputeDriver extends Driver {
     /** Only the release of a revision already in durable custody can use its historical contract. */
     source?: SelectedDriverRegistration | "stored",
   ): void;
+  readonly importPreview?: ComputeImportPreview;
   /**
    * Validate the complete choice list against the immutable inventory in private staging.
    * Refuse missing, duplicate, extra, expired or changed choices and bindings. Do not consume

@@ -49,6 +49,7 @@ import Fastify, {
   type RouteGenericInterface,
 } from "fastify";
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   OCC_SERVICE_KEY_HEADER,
@@ -63,6 +64,7 @@ import type { ControllerWorkspaceFilesAccess } from "./gateway/contracts.ts";
 import type { NativeAdminAccessConfig } from "./gateway/native-admin.ts";
 import { isAgentAutomationOperation } from "./http/agent-automations.ts";
 import { AGENT_CHAT_BODY_LIMIT } from "./http/agent-chat.ts";
+import { gatewayImportHandlers, registerGatewayImportParser } from "./http/gateway-import.ts";
 import { createAgentHandlers } from "./http/agents.ts";
 import { isAuditOperation, registerAuditRoutes } from "./http/audit-routes.ts";
 import { registerScim } from "./auth/scim.ts";
@@ -243,6 +245,10 @@ function routeBodyLimit(
     return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
   }
   switch (operation.operationId) {
+    case "createGatewayImportPreview":
+      // Compute determines the Installation's finite quota before the first byte; generic
+      // JSON limits must not truncate a streaming backup. Preserve an explicit transport cap.
+      return maxBodyBytes ?? Number.MAX_SAFE_INTEGER;
     case "chatWithAgent":
       return AGENT_CHAT_BODY_LIMIT;
     case "putAgentWorkspaceFile":
@@ -607,6 +613,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     ...namespaceConnectionHandlers(connectionOrigin),
     ...resourceHandlers,
     ...sandboxPolicyHandlers,
+    ...gatewayImportHandlers,
     ...createAgentHandlers({
       nativeAdmin: options.nativeAdmin,
       publicOrigin,
@@ -792,6 +799,17 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         schema,
         onRequest: async (request) => {
           await requestAdmission.admit(request, operation);
+          if (
+            operation.operationId === "createGatewayImportPreview" &&
+            (request.headers["content-type"]?.toLowerCase() !== "application/gzip" ||
+              request.headers["content-encoding"] !== undefined)
+          ) {
+            throw failure(
+              415,
+              "UNSUPPORTED_MEDIA_TYPE",
+              "Send the raw backup as application/gzip without Content-Encoding.",
+            );
+          }
           if (authorizesBeforeBody(operation)) {
             await requestAdmission.resolveIdentity(request, operation);
             await requestAdmission.authorizeBeforeBody(request, operation);
@@ -845,7 +863,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           return reply;
         },
       };
-      if (isPluginReleaseUpload(operation)) {
+      if (operation.operationId === "createGatewayImportPreview") {
+        void routes.register(async (upload) => {
+          registerGatewayImportParser(upload);
+          upload.route(route);
+        });
+      } else if (isPluginReleaseUpload(operation)) {
         const { method: _method, url: _url, handler, onRequest: _onRequest, ...shared } = route;
         routes.post<
           RouteGenericInterface,
@@ -907,7 +930,18 @@ export function createControllerApp(options: ControllerAppOptions): ControllerAp
         headers[name] = value;
       });
       headers.host = url.host;
-      const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined;
+      // Pass a lazy stream to Fastify. The Fetch adapter must not read an archive before
+      // the same content-type, IAM and protected-custody checks as the HTTP listener.
+      // lib.dom and node:stream/web describe the same Web stream with different BYOB types.
+      const body = request.body
+        ? Readable.fromWeb(
+            request.body as unknown as import("node:stream/web").ReadableStream<Uint8Array>,
+            { signal: request.signal },
+          )
+        : undefined;
+      if (body && !headers["content-length"] && !headers["transfer-encoding"]) {
+        headers["transfer-encoding"] = "chunked";
+      }
       const result = await app.inject({
         method: request.method as NonNullable<InjectOptions["method"]>,
         url: `${url.pathname}${url.search}`,

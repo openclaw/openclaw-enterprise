@@ -765,6 +765,42 @@ export class OpenClawController {
     );
   }
 
+  createGatewayImportPreview(
+    actorId: string,
+    namespaceId: string,
+    metadata: import("@openclaw-enterprise/contracts").GatewayImportTarget,
+    archive: AsyncIterable<Uint8Array>,
+    signal: AbortSignal,
+    audit: (previewId: string) => AuditEvent,
+    declaredBytes?: number,
+    transportLimit?: number,
+  ) {
+    return this.composition.provisioningRequests.createGatewayImportPreview(
+      actorId,
+      namespaceId,
+      metadata,
+      archive,
+      signal,
+      audit,
+      declaredBytes,
+      transportLimit,
+    );
+  }
+
+  getGatewayImportPreview(
+    actorId: string,
+    namespaceId: string,
+    previewId: string,
+    signal: AbortSignal,
+  ) {
+    return this.composition.provisioningRequests.getGatewayImportPreview(
+      actorId,
+      namespaceId,
+      previewId,
+      signal,
+    );
+  }
+
   async provisionAgent(
     principalId: string,
     input: ProvisionAgentInput | ProvisionGatewayImportInput,
