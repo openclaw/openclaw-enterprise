@@ -160,6 +160,12 @@ export async function createGatewayMixedBackup({
         inPod(step, "stock", ["sh", "-ec", stockEnvironment + command, "stock-backup", commit]);
       await stock("validate mixed profile", prepareProfile);
       await stock("initialize mixed profile", "stock setup --baseline");
+      // The config already exists: baseline setup alone does not open main's SQLite store.
+      // On this fresh profile the stock writer prepares the Agent DB, but has no order to clear.
+      await stock(
+        "initialize main store",
+        "stock models auth order clear --agent main --provider mistral",
+      );
       await stock("create mixed backup", "stock backup create --verify --output /tmp/mixed.tar.gz");
       await stock(
         "verify mixed backup",
