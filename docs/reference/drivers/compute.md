@@ -93,7 +93,8 @@ preview in protected storage. It returns a digest, not files or permission to st
 same revision and current storage identities. It cannot write a missing receipt. The
 worker uses it before activation; Compute must also verify both receipts before it creates
 the first Gateway workload. A successful deployment alone does not release the Agent's
-restore hold.
+restore hold. On repair after release, `initialState.verifyOnly` forbids reading staging or
+initializing replacement stores. Later revisions do not receive the import reference.
 
 ### Properties
 

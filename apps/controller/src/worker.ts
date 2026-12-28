@@ -2705,7 +2705,7 @@ export class ControllerWorker {
             "The selected Compute Driver cannot verify the Gateway restore.",
           );
         }
-        await verify.call(this.compute, revision, restore.initialState, signal);
+        await verify.call(this.compute, revision, restore.receiptReference, signal);
         signal.throwIfAborted();
       }
       if (revision.platform?.length && !context?.authorizePlatform) {

@@ -352,6 +352,7 @@ async function exerciseBoundReceipts(
     (await fixture.requestChecked(AgentProvisioningStatusResponse, "GET", url)).data;
   const resume = Promise.withResolvers<void>();
   const verified = callbackGate(`${outcome} reached its bound receipt check`);
+  const prepare = compute.prepareRevision;
   const activate = required(compute.activateRevision);
   const verify = required(compute.verifyInitialStateReceipts);
   try {
@@ -395,14 +396,30 @@ async function exerciseBoundReceipts(
     let activated = false;
     let verifiedActivation = false;
     let verifiedRelease = false;
+    const ordinaryPreparations = new Set<string>();
+    const ordinaryActivations = new Set<string>();
+    const ordinaryReceiptReads = new Set<string>();
+    compute.prepareRevision = async function (revision, context) {
+      if (revision.agentId === agentId && revision.id !== revisionId) {
+        assert.equal(context?.initialState, undefined);
+        ordinaryPreparations.add(revision.id);
+      }
+      return prepare.call(this, revision, context);
+    };
     compute.activateRevision = async function (revision, context) {
       if (revision.id === revisionId) {
         activated = true;
+      } else if (revision.agentId === agentId) {
+        assert.equal(context?.initialState, undefined);
+        ordinaryActivations.add(revision.id);
       }
       return activate.call(this, revision, context);
     };
     compute.verifyInitialStateReceipts = async function (revision, reference, signal) {
       if (revision.id !== revisionId) {
+        if (revision.agentId === agentId) {
+          ordinaryReceiptReads.add(revision.id);
+        }
         return verify.call(this, revision, reference, signal);
       }
       assert.deepEqual(reference, restore);
@@ -448,6 +465,17 @@ async function exerciseBoundReceipts(
       assert.equal(successor.status, 202, JSON.stringify(successor.body));
       assert.equal(successor.data.revision, 2);
       assert.notEqual(successor.data.id, revisionId);
+      await waitFor("the ordinary successor to finish without restoring", async () => {
+        const work = await fixture.state.read((view) =>
+          view.operations.findWork(`agent_revision:${successor.data.id}:reconcile`),
+        );
+        assert.notEqual(work?.state, "failed_permanent", work?.reasonCode);
+        return (
+          (work?.state === "succeeded" && ordinaryActivations.has(successor.data.id)) || undefined
+        );
+      });
+      assert.ok(ordinaryPreparations.has(successor.data.id));
+      assert.equal(ordinaryReceiptReads.has(successor.data.id), false);
     } else {
       await verified.reached();
       if (competingClaim) {
@@ -510,6 +538,7 @@ async function exerciseBoundReceipts(
   } finally {
     resume.resolve();
     await fixture.stopWorker();
+    compute.prepareRevision = prepare;
     compute.activateRevision = activate;
     compute.verifyInitialStateReceipts = verify;
   }

@@ -203,7 +203,11 @@ export async function revisionInitialState(
     return refuseRevisionInputs("GATEWAY_RESTORE_UNSUPPORTED");
   }
   return {
-    initialState: binding.initialState,
+    initialState:
+      binding.status === "released"
+        ? { ...binding.initialState, verifyOnly: true as const }
+        : binding.initialState,
+    receiptReference: binding.initialState,
     verifyOnly: binding.status === "released",
     remainingMs: binding.remainingMs,
   } as const;
@@ -332,7 +336,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     if (restore && "verifyOnly" in restore && restore.verifyOnly) {
       // A replacement worker must see the completed stores before attempting repair.
       // Do not open staging or recreate a missing receipt after provisioning completed.
-      await compute.verifyInitialStateReceipts!(revision, restore.initialState, signal);
+      await compute.verifyInitialStateReceipts!(revision, restore.receiptReference, signal);
     }
     if (workspaceSetup !== undefined && compute.supportsWorkspaceSetup !== true) {
       return refuseRevisionInputs("WORKSPACE_SETUP_UNSUPPORTED");

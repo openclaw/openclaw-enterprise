@@ -73,8 +73,11 @@ export interface ComputeInitialStateReference {
 }
 
 export interface ComputeRevisionContext {
-  /** Refuse an unsupported import instead of starting an empty Gateway. */
-  readonly initialState?: ComputeInitialStateReference;
+  /**
+   * Refuse an unsupported import instead of starting an empty Gateway. On repair after
+   * release, verifyOnly forbids using staging or initializing missing or replaced stores.
+   */
+  readonly initialState?: ComputeInitialStateReference & { readonly verifyOnly?: true };
   readonly authorizePlatform?: () => Promise<void>;
   readonly platform?: readonly import("../platform/index.ts").GatewayContribution[];
   /** One authorized static model value for the Dedicated Harness reader only. */
