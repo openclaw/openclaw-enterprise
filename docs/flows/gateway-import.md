@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/1227be10-5f3a-4750-93c7-08c0b9f331c0
+last_updated_session: authoring-run/fdeefce7-258a-4721-8620-b8ff892ce194
 ---
 
 # Gateway backup check flow
@@ -83,8 +83,9 @@ It does not interpret the manifest until verification succeeds.
 runs OpenClaw there without an OCC service key. It discards diagnostics and
 limits the JSON report to 1 MiB. It rejects a missing inventory, a checkpoint,
 symbolic links or an unrecognized version. A verified SQLite inventory can be
-empty. The CLI checks `options.onlyConfig` in the same copy's manifest and
-requires `false`. Failure to remove the private directory stops the command.
+empty. For all three modes, the same verified manifest must declare
+`options.onlyConfig: false` and `postgresSnapshots: []`. Missing, null or
+nonempty PostgreSQL inventory stops the command before settings or file review. Failure to remove the private directory stops the command.
 
 In check mode, `internal/occcli/output.go:printItems` prints the selected Namespace, backup
 version, verification and placement results. The Installation response does
@@ -166,8 +167,10 @@ Cleanup precedes output. Review does not select or restore any file.
 - Under `docs/` and `memory/`, regular Markdown and text files can contain
   numeric data and comparisons such as `latency < 20 ms` or `0<x && y>=10`.
   Paired bounds can use `&&` or `||`, with either `>` or `>=`. Review
-  also recognizes a leading decimal point (`margin > .5`) and parentheses
-  around the second comparison or its operands (`0<x && (margin >= 10)`).
+  also recognizes signed decimals with a leading point (`margin > .5`)
+  or an exponent (`0<x && (margin >= 1e+3)`). The exponent starts with
+  `e` or `E`, then an optional sign and at least one digit. Parentheses
+  can wrap the second comparison or its operands.
   Names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -203,6 +206,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 21:31: Recognize scientific bounds and require an explicit SQLite-only backup in every mode. (authoring-run/fdeefce7-258a-4721-8620-b8ff892ce194 - 3cd77b7e9afc56c984e8a73c4676e27195d13fef)
 
 - 2026-12-28 20:19: Recognize fractional bounds and grouped operands during workspace review. (authoring-run/1227be10-5f3a-4750-93c7-08c0b9f331c0 - dc2bf831c64eab73837ded2cd99ded46aaa57962)
 

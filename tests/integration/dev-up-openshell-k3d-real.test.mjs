@@ -42,10 +42,12 @@ import {
   verifyArchivedIncludes,
   verifyWorkspaceCoveredIncludes,
 } from "../helpers/gateway-import-includes.mjs";
+import { createGatewayMixedBackup } from "../helpers/gateway-import-mixed-backup.mjs";
 import {
   verifyGatewayWorkspace,
   verifyImplicitMainWorkspace,
 } from "../helpers/gateway-import-workspace.mjs";
+import { verifyGatewayMixedBackupForWorkspace } from "../helpers/gateway-import-mixed-workspace.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
 import { waitForKubectlForwardPort } from "../helpers/kubectl-forward-port.ts";
@@ -556,7 +558,12 @@ async function startKubernetesProfile() {
     `k3d-${cluster}`,
   ];
   await verifyDevelopmentAgentSandbox(kubectl, environment, result.stdout, state);
-  await verifyManagedDevelopmentInstallation(kubectl, environment, stateDirectory, "oce-system");
+  const installation = await verifyManagedDevelopmentInstallation(
+    kubectl,
+    environment,
+    stateDirectory,
+    "oce-system",
+  );
   const { stdout: helmList } = await execute(
     "helm",
     [
@@ -645,6 +652,7 @@ async function startKubernetesProfile() {
   };
   const inventory = () => Promise.all(["agent", "credential-source"].map(listResourceIds));
   return {
+    runtimeImage: installation.drivers.compute.configuration.images.gateway,
     root,
     stateDirectory,
     suffix,
@@ -981,6 +989,43 @@ test(
       assert.deepEqual(await inventory(), before);
     } finally {
       await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Gateway import refuses verified mixed PostgreSQL and SQLite backups before preparation",
+  {
+    skip: selected
+      ? false
+      : "Set OCC_TEST_DEV_UP_OPENSHELL_REAL=1 to run the real development profile.",
+    timeout: 1_200_000,
+  },
+  async () => {
+    const profile = await kubernetesProfile();
+    const { cluster, environment, runtimeImage, stateDirectory, state, namespaceList, apiPort } =
+      profile;
+    const root = await mkdtemp(join(profile.root, "mixed-backup-"));
+    try {
+      const archive = await createGatewayMixedBackup({
+        root,
+        cluster,
+        environment,
+        runtimeImage,
+        kubeconfig: join(stateDirectory, "kubeconfig"),
+      });
+      await verifyGatewayMixedBackupForWorkspace({
+        occ,
+        root,
+        archive,
+        namespaceId: namespaceList.items[0].metadata.labels["openclaw.dev/namespace"],
+        url: `http://127.0.0.1:${apiPort}`,
+        keyPath: state.keyPath,
+        verifierPath: await gatewayVerifierPath(profile.root, environment, state),
+        inventory: profile.inventory,
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   },
 );

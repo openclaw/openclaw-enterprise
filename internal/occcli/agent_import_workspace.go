@@ -25,9 +25,8 @@ type workspaceManifest struct {
 		gatewayCoveredPaths
 		SharedDatabase string `json:"sharedDatabaseSourcePath"`
 	} `json:"paths"`
-	Schema    int        `json:"schemaVersion"`
-	Platform  string     `json:"platform"`
-	Postgres  []struct{} `json:"postgresSnapshots"`
+	Schema    int    `json:"schemaVersion"`
+	Platform  string `json:"platform"`
 	Snapshots []struct {
 		Role   string `json:"role"`
 		Agent  string `json:"agentId"`
@@ -107,6 +106,7 @@ func (index *reviewArchiveIndex) add(h *tar.Header) error {
 
 // The pinned producer includes the default state asset and records its workspace
 // as skipped(reason=covered). coveredBy is a display label, not an archive path.
+// The shared verified snapshot has already excluded PostgreSQL captures.
 func (index *reviewArchiveIndex) checkLayout(m workspaceManifest) error {
 	state := m.Paths.State
 	workspace, agent := state+"/workspace", state+"/agents/main/agent"
@@ -116,8 +116,7 @@ func (index *reviewArchiveIndex) checkLayout(m workspaceManifest) error {
 		(m.Paths.SharedDatabase != "" && m.Paths.SharedDatabase != state+"/state/openclaw.sqlite") ||
 		m.Paths.OAuth != state+"/credentials" || !slices.Equal(m.Paths.Workspaces, []string{workspace}) ||
 		len(m.Paths.Agents) != 1 || m.Paths.Agents[0].ID != "main" || m.Paths.Agents[0].Source != agent ||
-		len(m.Assets) != 1 || m.Assets[0].Kind != "state" || m.Assets[0].Source != state || m.Assets[0].Archive != m.payload(state) ||
-		len(m.Postgres) != 0 {
+		len(m.Assets) != 1 || m.Assets[0].Kind != "state" || m.Assets[0].Source != state || m.Assets[0].Archive != m.payload(state) {
 		return errWorkspaceLayout
 	}
 	for _, snapshot := range m.Snapshots {
@@ -347,10 +346,8 @@ var (
 	reviewTagStart    = regexp.MustCompile(`^` + reviewMarkupName)
 	reviewTagEnd      = regexp.MustCompile(`^\s*/?>`)
 	reviewAttribute   = regexp.MustCompile(`^\s+` + reviewAttrName + `(?:\s*=\s*` + reviewAttrValue + `)?`)
-	// The middle term uses the same identifier characters as before. For the
-	// bound, a leading dot is numeric only when a digit follows it.
-	reviewMiddleTerm = regexp.MustCompile(`^[\pL\pM\pN_.:-]+`)
-	reviewBoundTerm  = regexp.MustCompile(`^(?:\.[0-9]+|[\pL\pN_][\pL\pM\pN_.:-]*)`)
+	reviewMiddleName  = regexp.MustCompile(`^[\pL\pM\pN_.:-]+`)
+	reviewBoundName   = regexp.MustCompile(`^[\pL\pN_][\pL\pM\pN_.:-]*`)
 )
 
 // Read just the tokens that distinguish a paired comparison from a start
@@ -366,12 +363,41 @@ func reviewPairedTail(data []byte) bool {
 		data = bytes.TrimLeft(data[len(token):], space)
 		return true
 	}
-	term := func(pattern *regexp.Regexp) bool {
-		match := pattern.FindIndex(data)
-		if match == nil {
-			return false
+	digits := func() bool {
+		start := len(data)
+		for len(data) > 0 && data[0] >= '0' && data[0] <= '9' {
+			data = data[1:]
 		}
-		data = bytes.TrimLeft(data[match[1]:], space)
+		return len(data) < start
+	}
+	term := func(name *regexp.Regexp) bool {
+		// A digit or decimal point starts a number, not an identifier.
+		// Keep the mantissa and optional signed exponent contiguous.
+		integer := digits()
+		if integer || (len(data) > 0 && data[0] == '.') {
+			if len(data) > 0 && data[0] == '.' {
+				data = data[1:]
+				if !digits() && !integer {
+					return false
+				}
+			}
+			if len(data) > 0 && (data[0] == 'e' || data[0] == 'E') {
+				data = data[1:]
+				if len(data) > 0 && (data[0] == '+' || data[0] == '-') {
+					data = data[1:]
+				}
+				if !digits() {
+					return false
+				}
+			}
+		} else {
+			match := name.FindIndex(data)
+			if match == nil {
+				return false
+			}
+			data = data[match[1]:]
+		}
+		data = bytes.TrimLeft(data, space)
 		return true
 	}
 	if !take("&&") && !take("||") {
@@ -389,7 +415,7 @@ func reviewPairedTail(data []byte) bool {
 		skipSign()
 	}
 	grouped := depth != 0
-	if !term(reviewMiddleTerm) {
+	if !term(reviewMiddleName) {
 		return false
 	}
 	// A group closed here wraps the operand; one left open wraps the
@@ -404,13 +430,13 @@ func reviewPairedTail(data []byte) bool {
 	// Preserve the existing ungrouped comparison prefix: text after the
 	// operator can continue with an expression such as (limit + delta).
 	if !grouped {
-		return take("(") || term(reviewBoundTerm)
+		return take("(") || term(reviewBoundName)
 	}
 	for take("(") {
 		depth++
 		skipSign()
 	}
-	if !term(reviewBoundTerm) {
+	if !term(reviewBoundName) {
 		return false
 	}
 	for depth > 0 && take(")") {

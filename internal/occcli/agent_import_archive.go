@@ -29,8 +29,9 @@ type gatewayConfigPaths struct {
 }
 type gatewayArchiveHeader struct {
 	gatewayArchiveRoot
-	Paths   gatewayConfigPaths `json:"paths"`
-	Options struct {
+	PostgresSnapshots []struct{}         `json:"postgresSnapshots"`
+	Paths             gatewayConfigPaths `json:"paths"`
+	Options           struct {
 		OnlyConfig *bool `json:"onlyConfig"`
 	} `json:"options"`
 }
@@ -132,6 +133,11 @@ func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiv
 	}
 	if json.Unmarshal(manifestData, &manifest) != nil || manifest.Options.OnlyConfig == nil || *manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
 		return "", errors.New("create a full OpenClaw backup with openclaw backup create --verify, without --only-config")
+	}
+	// The stock verifier checks both engines. In older manifests the absence
+	// of postgresSnapshots even permits captures inferred from archive members.
+	if manifest.PostgresSnapshots == nil || len(manifest.PostgresSnapshots) != 0 {
+		return "", errors.New("use a full SQLite-only backup with an explicit empty PostgreSQL snapshot inventory")
 	}
 	return version, inspect(staged, manifest, manifestData)
 }

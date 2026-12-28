@@ -21,7 +21,9 @@ occ agent import --check --archive "$ARCHIVE" --output json
 
 The command checks Dedicated OpenClaw provisioning and runs
 `openclaw backup verify` locally. It requires a verified SQLite inventory,
-no symbolic links and a recognized release version. Run `openclaw backup create
+an explicit empty PostgreSQL snapshot inventory, no symbolic links and a
+recognized release version. If the inventory is missing, create a fresh backup
+from SQLite state. Backups with PostgreSQL captures are not supported. Run `openclaw backup create
 --verify` without `--only-config`. Do not use a local-companion checkpoint.
 Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
 and verifier scratch. Before verification, the CLI rejects archives that

@@ -92,6 +92,11 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"Alternate: -2<score\n\t|| (marge) >= (-.25).",
 		"Nested: start<now && ((+métrique) >= ( +.75 )).",
 		"Limits: low<level && level > (cutoff + delta).",
+		"Bounds: 0<x && (margin >= 1e+3).",
+		"Tolerance: low<sample || ((ratio) > (-.75E-2)).",
+		"Range: -2<score || (+1.25E+2) > (-.5).",
+		"Distance: 0<x && (length >= +2.4e6).",
+		"Ratio: low<sample && (.25e-1 >= (-3.E2)).",
 	} {
 		if hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("omitted comparison %q", input)
@@ -110,6 +115,12 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"0<x && (margin) >= ()", // Empty parentheses are not an operand.
 		"0<x && y> =10",         // A separated equals sign cannot start a bound.
 		"0<x && y>=",            // Nor can a missing operand.
+		"Form: <x && (margin >= 1e+3).",
+		`0<x && (margin >= 1e+3). Later: <note [limit]="1e+3">`,
+		"0<x && (margin >= 1e).",     // An exponent requires at least one digit.
+		"0<x && margin >= .25E-.",    // An ungrouped bound has the same rule.
+		"0<x && (1e+ 2) > 10.",       // The exponent cannot contain whitespace.
+		"0<x && (margin >= (.E+3)).", // Nor can the exponent replace the mantissa.
 	} {
 		if !hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("did not omit markup %q", input)

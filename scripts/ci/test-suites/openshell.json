@@ -180,6 +180,7 @@
       "ownership": {
         "cases": {
           "Gateway import checks full and config-only backups without creating resources": "agent/recover",
+          "Gateway import refuses verified mixed PostgreSQL and SQLite backups before preparation": "agent/recover",
           "Gateway workspace review lists metadata offline without selecting files": "agent/recover",
           "dev-up installs the pinned OpenShell profile in its owned k3d cluster": {
             "kubernetes-installation": "installation/initialize",
@@ -200,6 +201,7 @@
       "expectedTests": [
         "dev-up installs the pinned OpenShell profile in its owned k3d cluster",
         "Gateway import checks full and config-only backups without creating resources",
+        "Gateway import refuses verified mixed PostgreSQL and SQLite backups before preparation",
         "Gateway workspace review lists metadata offline without selecting files",
         "dev-up runs OCC in Compose with OpenShell and Kubernetes Compute in k3d"
       ]

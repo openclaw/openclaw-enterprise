@@ -68,6 +68,17 @@ export const workspaceOperandExpected = {
   omit: [...workspaceRelationalExpected.omit, "memory/zz-boundary.txt", "memory/zz-later.txt"],
 };
 
+export const workspaceNumericExpected = {
+  activate: [...workspaceOperandExpected.activate],
+  copy: [
+    ...workspaceOperandExpected.copy,
+    ["memory/zzz-fraction.txt", "imported/zzz-fraction.txt"],
+    ["memory/zzz-integer.txt", "imported/zzz-integer.txt"],
+    ["memory/zzz-operand.txt", "imported/zzz-operand.txt"],
+  ],
+  omit: [...workspaceOperandExpected.omit, "memory/zzz-boundary.txt", "memory/zzz-later.txt"],
+};
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -309,6 +320,32 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       isDeepStrictEqual(
         JSON.parse(operandResult.stdout),
         expectedReport(operandFiles, workspaceOperandExpected),
+      ),
+    );
+
+    // A fresh stock capture preserves the operand gate above. Each new
+    // eligible document needs its whole numeric token to finish the group.
+    stage = "numeric setup";
+    const numericFiles = new Map(operandFiles);
+    for (const [name, body] of [
+      ["memory/zzz-fraction.txt", "Tolerance: low<sample || ((ratio) > (-.75E-2)).\n"],
+      ["memory/zzz-integer.txt", "Bounds: 0<x && (margin >= 1e+3).\n"],
+      ["memory/zzz-operand.txt", "Range: -2<score || (+1.25E+2) > (-.5).\n"],
+      ["memory/zzz-boundary.txt", "Form: <x && (margin >= 1e+3).\n"],
+      ["memory/zzz-later.txt", 'Bounds: 0<x && (margin >= 1e+3). Later: <note [limit]="1e+3">\n'],
+    ]) {
+      numericFiles.set(name, { body, mode: 0o600 });
+      await writeFile(join(workspace, name), body, { flag: "wx", mode: 0o600 });
+    }
+    stage = "numeric capture";
+    const numeric = await capture(source, home, "conformance-numeric.tar.gz", original);
+    stage = "numeric review";
+    const numericResult = await review(home, numeric);
+    assert.equal(numericResult.stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(numericResult.stdout),
+        expectedReport(numericFiles, workspaceNumericExpected),
       ),
     );
   } catch {
