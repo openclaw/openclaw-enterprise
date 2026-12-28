@@ -103,7 +103,9 @@ async function observeEnrollment(origin, namespaceId, name, enroll) {
         let size = 0;
         for await (const chunk of req) {
           size += chunk.length;
-          if (size > 65536) throw new Error();
+          if (size > 65536) {
+            throw new Error();
+          }
           chunks.push(chunk);
         }
         body = Buffer.concat(chunks);
@@ -125,8 +127,11 @@ async function observeEnrollment(origin, namespaceId, name, enroll) {
         },
       );
       target.on("error", () => res.destroy());
-      if (post) target.end(body);
-      else req.pipe(target);
+      if (post) {
+        target.end(body);
+      } else {
+        req.pipe(target);
+      }
     } catch {
       res.destroy();
     }
@@ -187,7 +192,7 @@ export async function verifyGatewayImportSource({
   const receipt = join(root, receiptName);
   const enroll = [...prepare, "--enroll-openai", name, "--enrollment-receipt", receipt];
   const terminal = async (mode, origin = url) => {
-    let timedOut;
+    let exitCode;
     try {
       return await execute(
         "python3",
@@ -211,30 +216,30 @@ export async function verifyGatewayImportSource({
       );
     } catch (error) {
       // Preserve only the fixed outcome. execFile errors also hold private streams and argv.
-      if (mode === "tab" && error.code === 4) {
-        // Clean up only this invocation's confirmed synthetic Source.
-        const events = (await readEnrollmentReceipt(receipt))
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line));
-        const id = events[1]?.credentialSourceId;
-        assert.ok(
-          events[0]?.name === name &&
-            events[1]?.event === "confirmed" &&
-            typeof id === "string" &&
-            /^cs_[a-f0-9-]+$/u.test(id),
-        );
-        const record = await json("credential-source", "get", id);
-        assert.ok(
-          record.namespaceId === namespaceId && record.name === name && record.state === "ready",
-        );
-        await json("credential-source", "delete", id);
-        throw new Error("Embedded tab unexpectedly produced a confirmed Credential Source");
-      }
-      timedOut = mode === "sigterm" && error.code === 3;
+      exitCode = error.code;
+    }
+    if (mode === "tab" && exitCode === 4) {
+      // Clean up only this invocation's confirmed synthetic Source.
+      const events = (await readEnrollmentReceipt(receipt))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const id = events[1]?.credentialSourceId;
+      assert.ok(
+        events[0]?.name === name &&
+          events[1]?.event === "confirmed" &&
+          typeof id === "string" &&
+          /^cs_[a-f0-9-]+$/u.test(id),
+      );
+      const record = await json("credential-source", "get", id);
+      assert.ok(
+        record.namespaceId === namespaceId && record.name === name && record.state === "ready",
+      );
+      await json("credential-source", "delete", id);
+      throw new Error("Embedded tab unexpectedly produced a confirmed Credential Source");
     }
     throw new Error(
-      timedOut
+      mode === "sigterm" && exitCode === 3
         ? "Idle SIGTERM did not release the hidden prompt within three seconds"
         : "Gateway Source terminal check failed: " + mode,
     );

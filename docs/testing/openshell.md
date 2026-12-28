@@ -141,13 +141,10 @@ the commit still matches.
 
 ## Linear tool-use qualification
 
-The opt-in `openshell-linear-read` scenario boots the shipped Kubernetes and
-OpenShell stack. Through OCE APIs it creates the credential source and a dedicated
-Linear Agent with the shipped Codex configuration. A normal turn through the
-configured OCE Gateway route must call a native Linear tool and return known
-data successfully. Kubernetes access runs the API client in the existing
-controller and reads evidence without replacing Drivers, reading Gateway
-passwords from Secrets, or patching workloads.
+The opt-in `openshell-linear-read` scenario starts Kubernetes and OpenShell.
+OCE creates a Credential Source and dedicated Linear Agent with stock Codex settings.
+A Gateway turn must call a native Linear tool and return known data. The controller
+runs the API client without replacing Drivers, reading Gateway passwords or patching workloads.
 
 Set `OCC_TEST_QA_CODEX_TOKEN_FILE` to an existing connected account's token file
 and `OCC_TEST_QA_CODEX_MODEL` to an authorized model ID. Supply the harmless read
@@ -181,35 +178,30 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Gateway import cases require the selected runtime’s verifier. Source enrollment also
-requires Python 3 with a POSIX pseudo-terminal. Its loopback observer hashes the
-synthetic key on the successful OCC registration request; it does not read a
-stored credential. The mixed-backup case runs the stock runtime and PostgreSQL
-in a separate Pod in the owned k3d cluster. Both use ephemeral storage with no
-host mount, Service or service account token. The fixture verifies the stock
-archive and checks both store families before testing the CLI refusal.
-On an engine cache miss, keep the selected loopback registry running. Install
-Skopeo; allow scratch space for verified layer blobs and the uncompressed Docker
-archive, and engine space for loaded layers.
+Gateway import requires the runtime verifier. Enrollment uses a Python 3 POSIX
+terminal and compares synthetic input with the loopback registration request,
+not stored credentials. A separate ephemeral k3d Pod verifies a stock backup
+with PostgreSQL shared state and SQLite Agent data before testing refusal.
+No host mounts, Services or service account tokens.
 
-Each command tests its own profile’s setup, Workspace reconciliation and cleanup.
-Kubernetes tests browser access and an Agent reply with OIDC and `OPENAI_API_KEY`
-or `OPENAI_API_KEY_FILE`, never PATs. Compose needs no model call or credential.
-Docker is default; select Podman with `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman`.
+On cache misses, keep the loopback registry running. Install Skopeo and reserve
+space for verified blobs, the uncompressed archive and loaded layers.
 
-To replace all five Compose builds without changing assertions, pin
-`OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE` under
-`127.0.0.1:<port>/openclaw-ci-first-images-<id>/controller` and pin
-`OCC_KUBERNETES_RUNTIME_IMAGE`. Both images must be locally inspectable, built
-from and labeled with this revision. Preserve provenance; never relabel.
-Unset both for source-build coverage.
+Both profiles test setup, Workspace reconciliation and cleanup. Kubernetes tests
+OIDC browser access and a reply with `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`,
+never PATs. Compose needs neither credentials nor inference.
+Set `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman` to replace Docker.
 
-For Kubernetes, `OCC_TEST_NATIVE_BROWSER_RECEIPT` selects a new file in an existing
-directory for source, image identities, and assertions; otherwise a temporary
-path is printed. Overwrites are refused. CI retains `native-browser-receipt-*`
-JSON for seven days, including successes, without cookies, OAuth exchanges,
-model text, or media. [Console visual review](../contributing/console-storybook.md#appearance-review)
-separately requires screenshots and video.
+To skip all five Compose builds, pin `OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE`
+under `127.0.0.1:<port>/openclaw-ci-first-images-<id>/controller` and
+`OCC_KUBERNETES_RUNTIME_IMAGE`. Both images must be locally inspectable and built
+and labeled at this revision. Never relabel. Unset both for source builds.
+
+Kubernetes writes image, source and assertion evidence to a new
+`OCC_TEST_NATIVE_BROWSER_RECEIPT` file in an existing directory or prints a
+temporary path. CI keeps all `native-browser-receipt-*` JSON for seven days
+without cookies, OAuth exchanges, model text or media.
+[Console review](../contributing/console-storybook.md#appearance-review) also requires screenshots and video.
 
 ## OpenShell
 

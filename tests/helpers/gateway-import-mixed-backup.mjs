@@ -30,20 +30,32 @@ CREATE EXTENSION pg_trgm;
 SQL
 `;
 
-const createArchive = `
+// Start with the intended engines. Porting an existing SQLite store is a
+// separate maintenance operation, not a prerequisite for a mixed backup.
+const stockEnvironment = `
 set -eu
 umask 077
 export HOME=/tmp/import-home OPENCLAW_HOME=/tmp/import-home
-mkdir -m 700 "$HOME"
+export OPENCLAW_DATABASE_DSN='postgresql://127.0.0.1/gateway_import?user=gateway_fixture&sslmode=disable'
 stock() { node /app/node_modules/openclaw/openclaw.mjs "$@"; }
+`;
+
+const prepareProfile = `
 # The package in the Pod must be the very source pinned by this checkout.
 node -e 'if (require("/opt/oce/runtime/provenance.json").commit !== process.argv[1]) process.exit(1)' "$1"
-stock setup --baseline
-stock config set database.postgres.connection '{"source":"env","provider":"default","id":"OPENCLAW_DATABASE_DSN"}' --strict-json
-export OPENCLAW_DATABASE_DSN='postgresql://gateway_fixture@127.0.0.1/gateway_import?sslmode=disable'
-stock database port --family state --to postgres
-stock backup create --verify --output /tmp/mixed.tar.gz
-stock backup verify /tmp/mixed.tar.gz --json >/tmp/verified.json
+mkdir -m 700 "$HOME" "$HOME/.openclaw"
+cat >"$HOME/.openclaw/openclaw.json" <<'CONFIG'
+{
+  "agents": { "entries": { "main": {} } },
+  "database": {
+    "families": { "state": { "engine": "postgres" }, "agent": { "engine": "sqlite" } },
+    "postgres": {
+      "connection": { "source": "env", "provider": "default", "id": "OPENCLAW_DATABASE_DSN" }
+    }
+  }
+}
+CONFIG
+stock config validate
 `;
 
 // Only the dev profile's recorded context/images are inputs. In particular,
@@ -144,13 +156,15 @@ export async function createGatewayMixedBackup({
       const inPod = (step, c, args, options) =>
         kubectl(step, ["exec", name, "-c", c, "--", ...args], options);
       await inPod("prepare isolated database", "postgres", ["sh", "-ec", provisionDatabase]);
-      await inPod("stock setup, port, create and verify", "stock", [
-        "sh",
-        "-ec",
-        createArchive,
-        "stock-backup",
-        commit,
-      ]);
+      const stock = (step, command) =>
+        inPod(step, "stock", ["sh", "-ec", stockEnvironment + command, "stock-backup", commit]);
+      await stock("validate mixed profile", prepareProfile);
+      await stock("initialize mixed profile", "stock setup --baseline");
+      await stock("create mixed backup", "stock backup create --verify --output /tmp/mixed.tar.gz");
+      await stock(
+        "verify mixed backup",
+        "stock backup verify /tmp/mixed.tar.gz --json >/tmp/verified.json",
+      );
       const verified = JSON.parse(
         (await inPod("read verification", "stock", ["cat", "/tmp/verified.json"])).stdout,
       );
