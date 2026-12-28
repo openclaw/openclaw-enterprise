@@ -141,7 +141,15 @@ async function openTeamList(
     .waitFor();
   // Every row's deployment has landed, so the list is reusable when the reader leaves.
   await page.getByText(READING).first().waitFor({ state: "detached" });
-  return { fixture, namespace, agents, page };
+  // Two visits can have the same URL. Wait for the destination's own read.
+  const listRead = `**/namespaces/${namespace.id}/agents`;
+  const jumpToList = async (delta: number) => {
+    await Promise.all([
+      page.waitForRequest(listRead),
+      page.evaluate((by) => globalThis.history.go(by), delta),
+    ]);
+  };
+  return { fixture, namespace, agents, page, listRead, jumpToList };
 }
 
 // The text of each row's Latest deployment cell, by Agent name.
@@ -481,9 +489,48 @@ void test("Enter after a Back menu jump opens the Agent from the earlier search"
   assert.deepEqual(focused, [first.name]);
 });
 
-void test("Back and Forward keep each Agents search and focused row through rechecks", async (t) => {
-  const { fixture, namespace, agents, page, first, second, search, detailShown, listShown } =
+void test("Retry returns to the requested Agents visit after a failed history read", async (t) => {
+  const { page, listRead, jumpToList, first, second, listShown, detailShown } =
     await openFilteredVisits(t);
+  const retry = page.locator(settledView).getByRole("button", { name: "Retry", exact: true });
+  let failNext = false;
+  await page.route(listRead, (route) => {
+    if (!failNext || route.request().method() !== "GET") {
+      return route.fallback();
+    }
+    failNext = false;
+    return route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."));
+  });
+
+  // Enter on the newer visit returns to the second detail, ready for the longer jump.
+  for (const [delta, agent] of [
+    [-1, second],
+    [-3, first],
+  ] as const) {
+    failNext = true;
+    await jumpToList(delta);
+    await retry.waitFor();
+    assert.equal(await page.getByRole("table", { name: "Agents" }).count(), 0);
+    await retry.click();
+    await listShown(agent);
+    await page.keyboard.press("Enter");
+    await detailShown(agent);
+  }
+});
+
+void test("Back and Forward keep each Agents search and focused row through rechecks", async (t) => {
+  const {
+    fixture,
+    namespace,
+    agents,
+    page,
+    first,
+    second,
+    search,
+    detailShown,
+    listShown,
+    jumpToList,
+  } = await openFilteredVisits(t);
   await page.goBack();
   await listShown(second);
   await page.goBack();
@@ -543,12 +590,6 @@ void test("Back and Forward keep each Agents search and focused row through rech
     await page.keyboard.press("Enter");
     assert.equal(page.url(), url, "Enter must not open another visit's Agent");
   };
-  const jumpToList = async (delta: number) => {
-    await Promise.all([
-      page.waitForRequest(`**/namespaces/${namespace.id}/agents`),
-      page.evaluate((by) => globalThis.history.go(by), delta),
-    ]);
-  };
   await jumpToList(-35);
   await unfiltered();
   await jumpToList(2);
@@ -572,10 +613,17 @@ void test("A new Agents visit replaces the discarded Forward search", async (t) 
   await detailShown(first);
 });
 
-// A short branch still has the old search in the view cache. A longer branch
-// evicts it while the reader is in a different Namespace.
-for (const cycles of [1, 18]) {
-  void test(`Agents drops a discarded Namespace search (list returns: ${cycles})`, async (t) => {
+// Eviction alone must not erase a Namespace's search. Replacing its Forward
+// branch must erase it both before and after eviction.
+for (const { cycles, fresh } of [
+  { cycles: 1, fresh: false },
+  { cycles: 18, fresh: false },
+  { cycles: 18, fresh: true },
+]) {
+  const title = fresh
+    ? "A fresh Namespace switch recalls the Agents search after the visit expires"
+    : `Agents drops a discarded Namespace search (list returns: ${cycles})`;
+  void test(title, async (t) => {
     const { fixture, namespace } = await createReadyConsoleNamespace(t, "First team");
     const other = await fixture.createNamespace("Other team", { ready: true });
     const first = await fixture.createAgent(namespace.id, "First Agent", nativeValues("first"));
@@ -590,7 +638,8 @@ for (const cycles of [1, 18]) {
     await goBackToList(page, "Agents navigation");
     await search.fill(discarded.name);
     assert.deepEqual(await names.allTextContents(), [discarded.name]);
-    await page.getByRole("combobox", { name: "Namespace", exact: true }).selectOption(other.id);
+    const selector = page.getByRole("combobox", { name: "Namespace", exact: true });
+    await selector.selectOption(other.id);
     const otherLink = view.getByRole("link", { name: agent.name, exact: true });
     await otherLink.waitFor();
     await search.fill("Other");
@@ -601,6 +650,14 @@ for (const cycles of [1, 18]) {
     await otherLink.waitFor();
     assert.equal(await search.inputValue(), "Other", "the current search survives reuse");
     assert.equal(await asksBeforeUnload(page), false, "a search is not an unsaved edit");
+
+    if (fresh) {
+      await selector.selectOption(namespace.id);
+      await view.getByRole("link", { name: discarded.name, exact: true }).waitFor();
+      assert.equal(await search.inputValue(), discarded.name);
+      assert.deepEqual(await names.allTextContents(), [discarded.name]);
+      return;
+    }
 
     // Skip both list visits and each detail/list pair. A new link now replaces
     // the Forward branch starting at the original search's position.
@@ -1399,8 +1456,9 @@ void test("Back restores each scrolled Agents visit without a focused row", asyn
 // A retained view keeps the reader's place: from a list scrolled down, Back from the Agent it
 // opened lands where it was, not at the top. The last Agent is in view at full scroll, so opening
 // it scrolls nothing and the retained position is exactly the one measured.
-void test("Back to a scrolled Agents list restores its position and row focus after Forward", async (t) => {
-  const { namespace, agents, page } = await openTeamList(t, "Team scroll return");
+async function openScrolledAgent(t: TestContext) {
+  const team = await openTeamList(t, "Team scroll return");
+  const { agents, page } = team;
   const list = page.locator(settledView).getByRole("table", { name: "Agents" });
   const target = list.getByRole("link", { name: required(agents.at(-1)).name, exact: true });
   const detail = page.locator(settledView).getByRole("region", { name: "Agent state at a glance" });
@@ -1413,6 +1471,46 @@ void test("Back to a scrolled Agents list restores its position and row focus af
   assert.ok(scrolled > 0, "the list scrolls at this height");
   await target.press("Enter");
   await detail.waitFor();
+  return { ...team, list, target, detail, scrolled };
+}
+
+void test("Slow Back restores the Agent row after the loading heading takes focus", async (t) => {
+  const { page, listRead, list, target, detail, scrolled } = await openScrolledAgent(t);
+  const heading = page.getByRole("heading", { name: "Agents", level: 1, exact: true });
+  for (const move of [false, true]) {
+    await page.locator(".content h1").focus();
+    const read = await holdRequests(t, page, listRead, { once: true, method: "GET" });
+    await refocusHeld(t, page, async () => {
+      try {
+        await page.goBack();
+        await read.requested;
+        await page.getByRole("heading", { name: "Loading…", exact: true }).waitFor();
+        assert.ok(await hasFocus(heading));
+        if (move) {
+          // Going away and back is a reader choice, even with the same final heading.
+          const account = page.locator(".account-toggle");
+          await account.focus();
+          assert.ok(await hasFocus(account));
+          await heading.focus();
+          assert.ok(await hasFocus(heading));
+        }
+      } finally {
+        read.release();
+      }
+      await list.waitFor();
+    });
+    assert.equal(await page.evaluate(() => globalThis.scrollY), move ? 0 : scrolled);
+    assert.equal(await hasFocus(target), !move);
+    if (!move) {
+      await page.keyboard.press("Enter");
+      await detail.waitFor();
+    }
+  }
+});
+
+void test("Back to a scrolled Agents list restores its position and row focus after Forward", async (t) => {
+  const { namespace, agents, page, list, target, detail, scrolled, listRead, jumpToList } =
+    await openScrolledAgent(t);
   const detailUrl = page.url();
   await page.goBack();
   await list.waitFor();
@@ -1442,15 +1540,8 @@ void test("Back to a scrolled Agents list restores its position and row focus af
   await list.waitFor();
   assert.ok(await hasFocus(second));
   assert.equal(await page.evaluate(() => globalThis.scrollY), scrolled);
-  const listRead = `**/namespaces/${namespace.id}/agents`;
-  const jump = async (delta: number) => {
-    await Promise.all([
-      page.waitForRequest(listRead),
-      page.evaluate((by) => globalThis.history.go(by), delta),
-    ]);
-  };
   const jumpBack = async () => {
-    await jump(-2);
+    await jumpToList(-2);
     await list.waitFor();
     assert.ok(await hasFocus(target));
     assert.equal(await page.evaluate(() => globalThis.scrollY), scrolled);
@@ -1461,7 +1552,14 @@ void test("Back to a scrolled Agents list restores its position and row focus af
   // Hold and answer the same GET. A separate hold that continues the request
   // would bypass the changed response. Keep the name stable across rechecks.
   const first = required(agents[0]);
-  let reply = { name: first.name, ready: Promise.resolve() };
+  let reply = { name: first.name, ready: Promise.resolve(), rows: Promise.resolve() };
+  // A deployment follows its revision read. Hold that first step with a single
+  // route across all returns, leaving the team's deployment handler in place.
+  const revisions = revisionsRead(namespace);
+  await page.route(revisions, async (route) => {
+    await reply.rows;
+    await route.fallback();
+  });
   await page.route(listRead, async (route) => {
     if (route.request().method() !== "GET") {
       await route.fallback();
@@ -1495,12 +1593,12 @@ void test("Back to a scrolled Agents list restores its position and row focus af
       const name = path === "changed" ? `${first.name} ${suffix}` : first.name;
       const expected = [{ name }, ...agents.slice(1)];
       const pending = Object.fromEntries(expected.map((agent) => [agent.name, READING]));
-      const rows = await holdRowReads(t, page, namespace);
+      const rows = Promise.withResolvers<void>();
       const forward = async () => {
         const gate = Promise.withResolvers<void>();
-        reply = { name, ready: gate.promise };
+        reply = { name, ready: gate.promise, rows: rows.promise };
         try {
-          await jump(2);
+          await jumpToList(2);
           if (move) {
             await page.keyboard.press("Home");
             await page.waitForFunction(() => globalThis.scrollY === 0);
@@ -1510,21 +1608,21 @@ void test("Back to a scrolled Agents list restores its position and row focus af
         }
         await list.waitFor();
       };
-      if (path === "refocus") {
-        await refocusHeld(t, page, forward);
-      } else {
-        await forward();
-      }
-      await rows.revisions.requested;
-      assert.equal(await viewTag(page), path === "reuse" ? "kept" : null);
-      assert.deepEqual(await deploymentCells(page), pending);
-      await assertPlace(move);
+      try {
+        await Promise.all([
+          page.waitForRequest(revisions),
+          path === "refocus" ? refocusHeld(t, page, forward) : forward(),
+        ]);
+        assert.equal(await viewTag(page), path === "reuse" ? "kept" : null);
+        assert.deepEqual(await deploymentCells(page), pending);
+        await assertPlace(move);
 
-      // A later recheck restarts the row reads. Observe the pending rows and
-      // their successful replies before checking that focus and scroll stayed put.
-      await Promise.all([page.waitForRequest(revisionsRead(namespace)), refocusHeld(t, page)]);
-      assert.deepEqual(await deploymentCells(page), pending);
-      rows.release();
+        // Refocus starts a new set of row reads before the first set settles.
+        await Promise.all([page.waitForRequest(revisions), refocusHeld(t, page)]);
+        assert.deepEqual(await deploymentCells(page), pending);
+      } finally {
+        rows.resolve();
+      }
       await list.getByText(READING).first().waitFor({ state: "detached" });
       await assertCompletedDeployments(page, expected);
       await assertPlace(move);

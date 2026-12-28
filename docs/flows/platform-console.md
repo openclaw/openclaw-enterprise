@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
 updated: "2026-12-28"
-last_updated_session: "authoring-run/e3ea4c55-c0be-4121-aa5e-2caedb3b1b91"
+last_updated_session: "authoring-run/84791c87-afb2-4e90-b3fe-65764979bbac"
 ---
 
 # Platform console request flow
@@ -187,9 +187,12 @@ retains 403s. Reused deployment cells show **Reading deployment…** after 250 m
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
 
-`loadPage` restores per-visit Agents searches. Scroll and focus return unless the
-reader moves during the check. History misses start unfiltered. `evictRetainedView`
-clears unused searches on eviction or branch replacement.
+`loadPage` restores the admitted visit's search. After a temporary list error,
+**Retry** rechecks access and rows. Evicted visits start unfiltered. Reader
+movement cancels scroll and focus restoration; the loading heading does not.
+
+Namespace switches recall the `renderAgentList` search draft after eviction.
+`discardForward` removes searches from discarded branches.
 
 Version focus waits in its column during Back or tab-triggered rebuilds; Enter
 does nothing until the read settles. `collection.mts:fillRevisionCell` focuses
@@ -390,6 +393,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-28 02:59: Preserve Agents returns through loading, Retry and Namespace switches. (authoring-run/84791c87-afb2-4e90-b3fe-65764979bbac - 0c5ae694218500ec2da4d8e74713e86684eb5d79)
 - 2026-12-28 01:48: Respect history misses and reader movement. (authoring-run/e3ea4c55-c0be-4121-aa5e-2caedb3b1b91 - da114b11edabccfd8f1b7c6324562e98b26c89cc)
 - 2026-12-28 01:17: Restore scroll and expire searches. (authoring-run/b32db139-f5c5-4ca9-884a-7b06c5d04690 - b96c31271e2ac6c6945d3872443aef46c303b2fc)
 - 2026-12-28 00:39: Restore each Agents list visit. (authoring-run/75510ef6-2f1f-429a-a2f5-9bd907a7acd4 - 826c58775ee6ce27229cd377b94cef0a8155577f)
@@ -399,12 +403,5 @@ gateway startup and file availability.
 - 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
 - 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
 - 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
-- 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
-
-- 2026-12-04 23:33: Trace the single Credentials inventory and its Source requests. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
-
-- 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
-
-- 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.

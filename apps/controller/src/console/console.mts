@@ -1093,36 +1093,23 @@ function clearRetainedViews() {
 
 function discardForward(position: number | null) {
   // A push after Back reuses the first discarded position.
+  const discarded = (key: unknown) =>
+    typeof key === "number" && (position === null || key >= position);
   for (const key of retainedViews.keys()) {
-    if (typeof key === "number" && (position === null || key >= position)) {
-      evictRetainedView(key);
+    if (discarded(key)) {
+      retainedViews.delete(key);
     }
   }
-}
-
-function evictRetainedView(key: string | number) {
-  const entry = retainedViews.get(key);
-  retainedViews.delete(key);
-  // Once evicted, a visit can't retire its fallback when a later push discards it.
-  if (!entry?.agentSearch) {
-    return;
-  }
-  const selection = retainedViewNamespace(entry.route);
-  // Keep the mounted list's capture and any search still used by another visit.
-  if (
-    (mountedViewState?.agentListPosition !== undefined &&
-      mountedRouteKey &&
-      retainedViewNamespace(mountedRouteKey) === selection) ||
-    [...retainedViews.values()].some(
-      (other) =>
-        other.agentSearch === entry.agentSearch && retainedViewNamespace(other.route) === selection,
-    )
-  ) {
-    return;
-  }
-  const saved = drafts.scope(selection, "create");
-  if (saved.get("agent-search") === entry.agentSearch) {
-    saved.forget("agent-search");
+  // A Namespace search outlives view eviction, but not the branch that supplied it.
+  // The mounted list is about to capture its own search over the previous snapshot.
+  for (const { id } of namespaces) {
+    if (mountedViewState?.agentListPosition !== undefined && id === namespaceId) {
+      continue;
+    }
+    const saved = drafts.scope(id, "create");
+    if (discarded(responseFields(saved.get("agent-search")).position)) {
+      saved.forget("agent-search");
+    }
   }
 }
 
@@ -1286,7 +1273,7 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
     },
   });
   while (retainedViews.size > 16) {
-    evictRetainedView(retainedViews.keys().next().value!);
+    retainedViews.delete(retainedViews.keys().next().value!);
   }
   mountedRouteKey = null;
 }
@@ -1316,10 +1303,10 @@ function peekRetainedView(address: string | null, list?: "current" | "latest") {
   return { key, retained };
 }
 
-function forgetRetainedView(taken: ReturnType<typeof peekRetainedView>) {
+function forgetRetainedView(taken: ReturnType<typeof peekRetainedView>, keepVisit = false) {
   if (taken && retainedViews.get(taken.key) === taken.retained) {
-    if (typeof taken.key === "number" && taken.key !== navigation.position) {
-      // The new visit can take the live list, but not the old visit's place in it.
+    if (typeof taken.key === "number" && (keepVisit || taken.key !== navigation.position)) {
+      // A new visit or a failed read can retire the list without losing its place.
       retainedViews.set(taken.key, { ...taken.retained, view: null });
       return;
     }
@@ -2098,10 +2085,22 @@ function showCheckingSession(checking = () => true) {
   }, startupStatusDelayMs);
 }
 
-function watchForReaderMovement(additionalEvents: string[] = []) {
+function watchForReaderMovement(
+  additionalEvents: string[] = [],
+  expectedHeading?: () => HTMLElement | null,
+) {
   const cancel = new AbortController();
   const signal = AbortSignal.any([cancel.signal, lifetime.signal]);
   const stop = () => cancel.abort();
+  const onMovement = (event: Event) => {
+    if (
+      (event.type === "blur" || event.type === "focusin") &&
+      event.target === expectedHeading?.()
+    ) {
+      return;
+    }
+    stop();
+  };
   for (const event of [
     "focusin",
     "blur",
@@ -2112,7 +2111,7 @@ function watchForReaderMovement(additionalEvents: string[] = []) {
     "pagehide",
     ...additionalEvents,
   ]) {
-    window.addEventListener(event, stop, { capture: true, passive: true, signal });
+    window.addEventListener(event, onMovement, { capture: true, passive: true, signal });
   }
   return { signal, stop };
 }
@@ -2168,6 +2167,7 @@ async function loadPage({
   chatLinkFailure = null,
   agentsLanding = null,
   retrySearch = null,
+  retryListReturn = false,
 }: {
   fromNavigation?: boolean;
   reuseView?: boolean;
@@ -2178,6 +2178,7 @@ async function loadPage({
   chatLinkFailure?: keyof typeof chatLinkFailures | null;
   agentsLanding?: AgentsLanding | null;
   retrySearch?: AgentSearchFocus | null;
+  retryListReturn?: boolean;
 } = {}) {
   noteConsoleLoad();
   if (loggingOut) {
@@ -2244,7 +2245,7 @@ async function loadPage({
   const targetAddress = routeKey(current, current.namespace);
   const targetRetainedViewKey = targetAddress && navigation.retainedViewKey(targetAddress);
   const listRoute = isAgentList(current) && current.namespace ? targetAddress : null;
-  const returningToList = restoreHistory !== null && listRoute !== null;
+  const returningToList = listRoute !== null && (restoreHistory !== null || retryListReturn);
   // Capture the current history return before resetting the previous load and its listeners.
   const continuingDraftFocus =
     resumingView &&
@@ -2462,7 +2463,10 @@ async function loadPage({
   const trackReturnFocus = returningToDraft || (returningToList && retainedEntry);
   const listScroll =
     returningToList && retainedEntry
-      ? { y: window.scrollY, ...watchForReaderMovement(["touchstart", "visibilitychange"]) }
+      ? {
+          y: window.scrollY,
+          ...watchForReaderMovement(["touchstart", "visibilitychange"], () => expectedHeading),
+        }
       : null;
   let restoreListScroll = false;
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
@@ -2631,8 +2635,9 @@ async function loadPage({
               }
               return;
             }
-            // The loading page's heading takes focus from the held one it replaces.
+            // Replacing the shell can blur the old heading before we focus its replacement.
             const headingFocused = heldHeadingHasFocus();
+            expectedHeading = headingFocused ? heldHeading : null;
             const keepHeadingFocus = () => {
               heldHeading = headingFocused
                 ? app.querySelector<HTMLHeadingElement>(".content h1")
@@ -3716,6 +3721,7 @@ async function loadPage({
         resumed: resumingView,
         // An evicted history visit has no query, not the latest visit's shared draft.
         searchQuery: searchQuery ?? (returningToList ? "" : undefined),
+        listPosition: () => viewState.agentListPosition ?? null,
         refocusLink:
           resumingView && owner === previousOwner && previousMountedRouteKey === listRoute
             ? (restoreFocus?.pendingLink ?? null)
@@ -3813,7 +3819,10 @@ async function loadPage({
       return;
     }
     stopLoadingTimer();
-    forgetRetainedView(taken);
+    // A temporary failure after admission keeps the visit, not its rows. Retry
+    // rechecks the current entry; a refusal leaves a miss, not a fresh visit.
+    const keepVisit = returningToList && accessResolved && !isAccessRefusal(status);
+    forgetRetainedView(taken, keepVisit);
     shownStandIn = null;
     if (status === 401) {
       if (confirming !== null) {
@@ -3950,7 +3959,12 @@ async function loadPage({
       status === 403 ? undefined : "Retry",
       status === 403
         ? undefined
-        : () => void loadPage({ confirmAgentPermissions, retrySearch: searchForRetry }),
+        : () =>
+            void loadPage({
+              confirmAgentPermissions,
+              retrySearch: searchForRetry,
+              retryListReturn: returningToList,
+            }),
       status === 403 ? null : requestId,
     );
     if (searchForRetry) {

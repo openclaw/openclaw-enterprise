@@ -85,8 +85,8 @@ unless the check denies it. The Actions column appears when a displayed row
 has a control.
 
 On return to **Search Agents**, a 5xx without `Retry-After` hides rows and
-focuses **Retry**. Press Enter to retry. The next successful foreground check
-restores focus and selection unless the account, page, query or focus changed.
+focuses **Retry**. Enter retries. A successful foreground check restores focus
+and selection unless the account, page, query or focus changed.
 
 While a Namespace provisions, the Agents list checks every ten seconds. If the
 Namespace disappears, the Console removes Agent rows and row feedback, disables
@@ -96,15 +96,15 @@ or unknown outcomes without Agent names, IDs or replay. Session expiry requires
 sign-in. Clearing search cannot restore rows.
 
 **Back to Agents** can restore your place. Back and Forward restore searches by
-visit. Scroll and focus return unless you move during checks. Evicted visits
-start unfiltered; missing rows focus the heading.
+visit, including on **Retry** after temporary errors. Evicted visits start
+unfiltered. Moving cancels scroll and focus restoration. Missing rows focus the heading.
 
-Retained views stay visible but inactive during checks. **Still checking…**
-appears after one second. Slow first visits show **Loading…**. **Refresh**
-reloads. Refocusing unchanged pages preserves edits, Slack searches, focus and
-Namespace selection. On phones, an open drawer returns focus to **Open navigation**.
-Views belong to one account, session, route and Namespace. Sign-out, session
-changes, exit or Backend denial clear them.
+Retained views stay visible but inactive. **Still checking…** appears after
+one second. Slow first visits show **Loading…**. **Refresh** reloads.
+Refocus preserves edits, Slack searches, focus and Namespace selection on
+unchanged pages. On phones, an open drawer returns focus to **Open navigation**.
+Sign-out, session changes, exit or Backend denial clear views scoped to one
+account, session, route and Namespace.
 
 A previously shown Configuration denial can leave Agent metadata visible after
 reload and refocus. Refocus still checks current access. If the read before a
@@ -132,10 +132,11 @@ its choices until access checks finish. Refocusing Agent details leaves it
 available. Switching cannot grant access. Agents and Namespaces explain
 how to get access.
 
-Switching Namespaces from an Agent hides its details and focuses the **Agents**
-heading. Focus can return to the row you last opened in the new Namespace,
-unless you moved focus or the row disappeared. Switching from Create also
-opens **Agents**. Global pages stay open, even without Namespace access.
+Switching Namespaces recalls the last Agents search unless its Forward branch
+was discarded. From an Agent, switching hides its details and focuses **Agents**.
+Focus can return to the last opened row unless you moved or it disappeared.
+Switching from Create opens **Agents** too. Global pages stay open without
+Namespace access.
 
 ## Inspect build and runtime images
 

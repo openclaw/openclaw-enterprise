@@ -8,7 +8,12 @@ import type {
   NamespaceCallerPermissionsResponse,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
-import { GENERIC_DENIAL, type RequestOptions, requestFailure } from "../api-client.mjs";
+import {
+  GENERIC_DENIAL,
+  type RequestOptions,
+  requestFailure,
+  responseFields,
+} from "../api-client.mjs";
 import { resourceActionIcon } from "../resource-actions.mjs";
 import {
   button,
@@ -75,6 +80,7 @@ interface AgentListContext extends AgentNavigation {
   /** A refocus recheck rebuilds this list (not Refresh or a navigation). */
   resumed?: boolean;
   searchQuery?: string | undefined;
+  listPosition(): number | null;
   refocusLink?: { key: string; href: string } | null;
   request(
     path: string,
@@ -269,9 +275,13 @@ export function renderAgentList(context: AgentListContext) {
     },
     resourceActionIcon("remove"),
   );
-  const savedSearch = context.searchQuery ?? context.drafts.get("agent-search");
+  const savedSearch =
+    context.searchQuery ?? responseFields(context.drafts.get("agent-search")).query;
   search.value = typeof savedSearch === "string" ? savedSearch : "";
-  context.drafts.track("agent-search", () => search.value || undefined);
+  // A reused list can belong to a new visit by the time it leaves the screen.
+  context.drafts.track("agent-search", () =>
+    search.value ? { query: search.value, position: context.listPosition() } : undefined,
+  );
   // Discarding another visit can forget the shared draft while this list is detached.
   const excludeSearchFromWarnings = () => context.drafts.unsavedWhen("agent-search", () => false);
   excludeSearchFromWarnings();
