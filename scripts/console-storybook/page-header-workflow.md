@@ -99,9 +99,14 @@ deployment or clipboard permissions in a real browser profile.
    Without input, the saved row and position return. Moving focus or pressing
    Home takes precedence, including after the deployment cells finish loading.
 
-   For **Retry**, run the same file with `--test-name-pattern='Retry restores the Agents visit'`.
-   The cases fail one Namespace or list read. No rows should appear until Retry
-   checks access and gets fresh rows. Enter should reopen the Agent from that visit.
+   Run the same file with `--test-name-pattern='restores the Agents visit'`.
+   The cases open **Team Agent 03**, then **Team Agent 09**, from separate
+   searches. Jump back three entries, or go back two and choose **Agents**
+   in the sidebar to replace Forward. If the list read fails, use **Retry**
+   or **Refresh**. Both routes should show only **Team Agent 03**. After
+   **Retry**, Enter should reopen the Agent. **Refresh** should keep focus.
+   A failed Namespace check offers **Retry**. In each case, rows must stay
+   hidden until the Console checks access and reads the list again.
 
    Run `--test-name-pattern='A fresh Agents visit keeps'` against the same file.
    The cases fail a foreground check, two further retries, or a toolbar **Refresh**.

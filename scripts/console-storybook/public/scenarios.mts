@@ -447,7 +447,7 @@ const authoredScenarios = {
       "Repeat with three separate Back steps. The first restores Documentation, the third Research. Go Forward twice and press Enter on the restored name. Documentation assistant opens.",
       "Reset the story. Alternate the two searches across 18 list visits. Jump back to the first list: its evicted query is empty. Forward to the latest list restores its query, and a new sidebar visit reuses it.",
       "For scroll and held reads, use the 12-Agent browser cases in the page-header walkthrough, including “Back to a scrolled Agents list restores its position and row focus after Forward”. This preview has two Agents.",
-      "Use the browser cases in the same walkthrough for temporary Namespace and list errors. They cover leaving through Plugins after a failed Refresh or repeated retries. This preview does not simulate those failures.",
+      "Use the walkthrough’s browser cases for temporary Namespace and list errors. Check Retry and Refresh after a Back jump or a sidebar visit that replaces Forward. Also check leaving through Plugins after failed reloads. This preview does not simulate those errors.",
       "Open a current-version or latest-deployment link and confirm its version is selected.",
       "Open Stop or Delete and cancel. The list stays visible. In Row restricted, disabled buttons and their icons do not open the Agent.",
       "Select part of an Agent ID with the mouse. Releasing the mouse keeps the selected text and list visible.",

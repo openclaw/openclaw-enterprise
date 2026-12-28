@@ -450,12 +450,13 @@ async function openSecondSearch(t: TestContext) {
     await overview.waitFor();
     assert.equal(new URL(page.url()).pathname, `/console/agents/${agent.id}`);
   };
-  const listShown = async (agent: Agent) => {
+  const listShown = async (agent: Agent, focused?: Locator) => {
     const link = view.getByRole("link", { name: agent.name, exact: true });
     await link.waitFor();
     assert.equal(page.url(), listUrl);
     assert.equal(await search.inputValue(), agent.name);
-    assert.ok(await hasFocus(link), agent.name);
+    assert.equal(await view.locator(".agent-table tbody tr").count(), 1);
+    assert.ok(await hasFocus(focused ?? link), agent.name);
   };
   const filter = async (agent: Agent) => {
     await search.fill(agent.name);
@@ -479,6 +480,17 @@ async function openFilteredVisits(t: TestContext) {
   return visits;
 }
 
+function failVisitReads(page: Page, path: string, times = 1) {
+  return page.route(
+    path,
+    (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."))
+        : route.fallback(),
+    { times },
+  );
+}
+
 for (const { name, start, failures } of [
   { name: "a failed recheck", start: refocus, failures: 1 },
   { name: "a failed recheck and two failed retries", start: refocus, failures: 3 },
@@ -493,14 +505,7 @@ for (const { name, start, failures } of [
       await openSecondSearch(t);
     const view = page.locator(settledView);
     const retry = view.getByRole("button", { name: "Retry", exact: true });
-    await page.route(
-      listRead,
-      (route) =>
-        route.request().method() === "GET"
-          ? route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."))
-          : route.fallback(),
-      { times: failures },
-    );
+    await failVisitReads(page, listRead, failures);
     for (let attempt = 0; attempt < failures; attempt++) {
       // Each Retry replaces the previous error. Wait for the new read, not just the button.
       const [response] = await Promise.all([
@@ -547,44 +552,58 @@ void test("Enter after a Back menu jump opens the Agent from the earlier search"
   assert.deepEqual(focused, [first.name]);
 });
 
-// A failed Namespace check clears every preview, so each jump starts from
-// its own pair of visits. Neither error panel may supply rows to Retry.
-for (const read of ["Namespace access", "the Agents list"]) {
-  for (const delta of [-1, -3]) {
-    const title = `Retry restores the Agents visit after ${read} fails on history.go(${delta})`;
+// A failed Namespace check clears every preview. A list error keeps the toolbar
+// available, so either control can recover the earlier or replacement visit.
+for (const [read, destination, controls] of [
+  ["Namespace access", -1, ["Retry"]],
+  ["Namespace access", -3, ["Retry"]],
+  ["the Agents list", -1, ["Retry"]],
+  ["the Agents list", -3, ["Retry", "Refresh"]],
+  ["the Agents list", "Agents navigation", ["Retry", "Refresh"]],
+] as const) {
+  const via = typeof destination === "number" ? `history.go(${destination})` : destination;
+  for (const control of controls) {
+    const title = `${control} restores the Agents visit after ${read} fails on ${via}`;
     void test(title, async (t) => {
       const { page, listRead, first, second, listShown, detailShown } = await openFilteredVisits(t);
-      const agent = delta === -3 ? first : second;
+      const agent = destination === -1 ? second : first;
+      if (destination === "Agents navigation") {
+        // Replace Forward from the first detail. Fail only the new list, not the jump.
+        await page.evaluate(() => globalThis.history.go(-2));
+        await detailShown(first);
+      }
       const path = read === "Namespace access" ? "**/namespaces" : listRead;
-      const failure = await holdRequests(t, page, path, {
-        once: true,
-        method: "GET",
-        fulfill: apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."),
-      });
-      await page.evaluate((by) => globalThis.history.go(by), delta);
-      await failure.requested;
-      failure.release();
-      const retry = page.getByRole("button", { name: "Retry", exact: true });
-      await retry.waitFor();
+      await failVisitReads(page, path);
+      const [failure] = await Promise.all([
+        page.waitForResponse(path),
+        destination === "Agents navigation"
+          ? goBackToList(page, destination)
+          : page.evaluate((by) => globalThis.history.go(by), destination),
+      ]);
+      assert.equal(failure.status(), 503);
+      await page.getByRole("button", { name: "Retry", exact: true }).waitFor();
       const table = page.locator(".agent-table");
       assert.equal(await table.count(), 0);
 
       // Even after readmission the old table must stay hidden until fresh rows arrive.
+      const recover = page.getByRole("button", { name: control, exact: true });
       const fresh = await holdRequests(t, page, listRead, {
         once: true,
         method: "GET",
         afterServer: true,
       });
       try {
-        await Promise.all([page.waitForRequest("**/namespaces"), retry.click()]);
+        await Promise.all([page.waitForRequest("**/namespaces"), recover.click()]);
         assert.equal((await fresh.requested)?.status(), 200);
         assert.equal(await table.count(), 0);
       } finally {
         fresh.release();
       }
-      await listShown(agent);
-      await page.keyboard.press("Enter");
-      await detailShown(agent);
+      await listShown(agent, control === "Refresh" ? recover : undefined);
+      if (control === "Retry") {
+        await page.keyboard.press("Enter");
+        await detailShown(agent);
+      }
     });
   }
 }

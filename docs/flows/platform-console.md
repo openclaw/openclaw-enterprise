@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
 updated: "2026-12-28"
-last_updated_session: "authoring-run/dfe6c19c-706c-45f3-be40-cff3443ce83e"
+last_updated_session: "authoring-run/0815b783-a0cd-4686-a560-338c13e86fb3"
 ---
 
 # Platform console request flow
@@ -151,16 +151,17 @@ arrows visit visible names. Enter opens a nonempty query's sole match.
 When **Search Agents** has focus, a 5xx without `Retry-After` hides rows and
 focuses **Retry**. Enter retries. A successful foreground check restores focus
 and selection unless the account, route, query or focus changed.
-`forgetRetainedView` drops cached rows on reload but keeps the visit through
-temporary failures. A fresh **Agents** link uses the Namespace search's source
-position, not an older match.
+`forgetRetainedView` drops rows on reload, not the search. A fresh **Agents**
+link uses the Namespace draft's position or the last surviving visit.
+On temporary failure, `retainListDestination` saves that place without rows
+at the new position.
 
 `loadPage` reads `GET /api/auth/session`. Opening an Agent shows **Loading agent
 details…** and **Back to Agents**. Back cancels once. Refocus waits. Other Agent routes delay loading
 400 ms, other visits and Refresh 250 ms. Loading stays visible at least 300 ms.
 
 Retained views stay inert during rechecks; **Still checking…** appears after
-one second. `console.mts:retainMountedView` keeps up to 16 entries per document,
+one second. `console.mts:retainEntry` keeps up to 16 entries per document,
 scoped by route, Namespace and session. Changed reads, newly readable Namespaces
 and Refresh rebuild. Cancelled returns preserve views; cancelled Refresh discards
 them. Discovery, passwords, mutations and pending or failed reads prevent reuse.
@@ -190,10 +191,10 @@ retains 403s. Reused deployment cells show **Reading deployment…** after 250 m
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
 
-`loadPage` clears previews on admission failure. **Retry** requires the same
-session, readable Namespace and fresh rows before restoring a visit. Evicted
-visits start unfiltered. Reader movement, not the loading heading, cancels
-scroll and focus restoration.
+`loadPage` clears previews on admission failure. **Retry** and **Refresh**
+require the same session, readable Namespace and fresh rows to restore the
+destination search. Evicted history visits start unfiltered. Reader movement,
+not the loading heading, cancels scroll and focus restoration.
 
 Namespace switches recall the `renderAgentList` search draft after eviction.
 `discardForward` removes searches from discarded branches.
@@ -397,6 +398,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-28 04:25: Recover the destination search after list errors. (authoring-run/0815b783-a0cd-4686-a560-338c13e86fb3 - 138f3a8b8b460d710d422cadd11a101c29d17781)
 - 2026-12-28 04:05: Keep searches across failed reloads. (authoring-run/dfe6c19c-706c-45f3-be40-cff3443ce83e - 78dcdf99bb6c35155c4724cf931c8be892722d6c)
 - 2026-12-28 03:48: Keep searches after failed rechecks. (authoring-run/4f782222-40ff-40a1-9ae5-21da1edffc37 - 7d8fb0a73dc75ade0d021fdc9768780088e462ed)
 - 2026-12-28 03:30: Readmit Agents visits on Retry. (authoring-run/1b09dca4-b7d2-4cf2-8498-ca0460f4cf4e - 1a1194eba23002d01e2ad1b96d1656f929d8efb5)
@@ -404,7 +406,5 @@ gateway startup and file availability.
 - 2026-12-28 01:48: Respect history misses and reader movement. (authoring-run/e3ea4c55-c0be-4121-aa5e-2caedb3b1b91 - da114b11edabccfd8f1b7c6324562e98b26c89cc)
 - 2026-12-28 01:17: Restore scroll and expire searches. (authoring-run/b32db139-f5c5-4ca9-884a-7b06c5d04690 - b96c31271e2ac6c6945d3872443aef46c303b2fc)
 - 2026-12-28 00:39: Restore each Agents list visit. (authoring-run/75510ef6-2f1f-429a-a2f5-9bd907a7acd4 - 826c58775ee6ce27229cd377b94cef0a8155577f)
-- 2026-12-22 10:06: Trace browser appearance during startup. (authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0 - 195994586771382fe45f552c7574e384efa431cc)
-- 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.

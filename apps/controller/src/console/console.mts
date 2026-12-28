@@ -171,8 +171,8 @@ interface RetainedEntry {
   view: RetainedView | null;
 }
 
-// Admission failures clear every preview. Only the Retry action can carry the
-// failed visit's place. A missing or refused visit must still start unfiltered.
+// Retry can cross a public admission panel, which clears every preview.
+// Carry only the place, never the rows. A missing or refused visit stays empty.
 interface ListRetry {
   position: number | null;
   visit: (RetainedEntry & { view: null }) | null;
@@ -1238,6 +1238,21 @@ function cancelOnFocusMove(control: Element | null) {
   return cancel;
 }
 
+function retainEntry(key: string | number, entry: RetainedEntry) {
+  retainedViews.set(key, entry);
+  while (retainedViews.size > 16) {
+    retainedViews.delete(retainedViews.keys().next().value!);
+  }
+}
+
+// A fresh link can borrow another position's place. Recovery belongs to the
+// destination, without the source's rows, even when the shell is offline.
+function retainListDestination(retry: ListRetry | null) {
+  if (retry?.visit && retry.position !== null && retry.visit.owner === sessionOwnerKey(session)) {
+    retainEntry(retry.position, retry.visit);
+  }
+}
+
 function retainMountedView(returnControl: Element | null, scrollY = window.scrollY) {
   const owner = sessionOwnerKey(session);
   // The mounted view's own node, never another page shown in its place: an Agent page renders
@@ -1262,7 +1277,7 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
   }
   const route = navigation.retainedViewKey(mountedRouteKey);
   const position = mountedViewState?.agentListPosition;
-  retainedViews.set(position ?? route, {
+  retainEntry(position ?? route, {
     route,
     owner,
     agentSearch:
@@ -1279,9 +1294,6 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
       scope: app.querySelector(".content .scope")?.textContent ?? null,
     },
   });
-  while (retainedViews.size > 16) {
-    retainedViews.delete(retainedViews.keys().next().value!);
-  }
   mountedRouteKey = null;
 }
 
@@ -2260,6 +2272,7 @@ async function loadPage({
   const targetAddress = routeKey(current, current.namespace);
   const targetRetainedViewKey = targetAddress && navigation.retainedViewKey(targetAddress);
   const listRoute = isAgentList(current) && current.namespace ? targetAddress : null;
+  const listPosition = listRoute ? navigation.position : null;
   const returningToList =
     listRoute !== null && (restoreHistory !== null || retryListReturn !== null);
   // Capture the current history return before resetting the previous load and its listeners.
@@ -2381,11 +2394,21 @@ async function loadPage({
   }
   const retryVisit =
     retryListReturn &&
-    retryListReturn.position === navigation.position &&
+    retryListReturn.position === listPosition &&
     retryListReturn.visit?.route === listRoute
       ? retryListReturn.visit
       : null;
   const retainedEntry = retryVisit ?? taken?.retained ?? null;
+  // Only a fresh link can borrow the Namespace draft after its view expires.
+  // Reloads and history misses must not take a different position's query.
+  const listQuery = (entry: RetainedEntry | null, selection: string | null) => {
+    if (entry || listVisit === "current") {
+      return entry?.agentSearch;
+    }
+    const saved = drafts.scope(selection, "create");
+    const { query } = responseFields(saved.get("agent-search"));
+    return typeof query === "string" ? query : undefined;
+  };
   const retainedView = retainedEntry?.view ?? null;
   const retainedFocus = retainedEntry?.returnFocus;
   let retained = retainedEntry !== null;
@@ -3742,15 +3765,13 @@ async function loadPage({
     }
     viewState.reads.set(itemsPath, JSON.stringify(items));
     if (current.feature === "agents" && selectedNamespace !== null) {
-      const searchQuery = retained && restoreEntry ? retainedEntry?.agentSearch : undefined;
       renderAgentList({
         ...agentContext,
         namespaceId: selectedNamespace,
         items,
         permissions: firstPermissions,
         resumed: resumingView,
-        // An evicted history visit has no query, not the latest visit's shared draft.
-        searchQuery: searchQuery ?? (returningToList ? "" : undefined),
+        searchQuery: listQuery(retained ? retainedEntry : null, selectedNamespace) ?? "",
         listPosition: () => viewState.agentListPosition ?? null,
         refocusLink:
           resumingView && owner === previousOwner && previousMountedRouteKey === listRoute
@@ -3849,16 +3870,24 @@ async function loadPage({
       return;
     }
     stopLoadingTimer();
-    // A temporary read failure does not end the visit, even across retries.
+    const query = listRoute ? listQuery(retainedEntry, current.namespace) : undefined;
     const visit =
-      listRoute !== null &&
-      navigation.position !== null &&
-      retainedEntry &&
-      retainedEntry.owner === draftUserId &&
+      listRoute &&
+      listPosition !== null &&
+      draftUserId &&
+      query !== undefined &&
+      (!retainedEntry || retainedEntry.owner === draftUserId) &&
       !isAccessRefusal(status)
-        ? { ...retainedEntry, view: null }
+        ? {
+            route: listRoute,
+            owner: draftUserId,
+            agentSearch: query,
+            scrollY: retainedEntry?.scrollY ?? 0,
+            returnFocus: retainedEntry?.returnFocus ?? null,
+            view: null,
+          }
         : null;
-    const listRetry = returningToList ? { position: navigation.position, visit } : null;
+    const listRetry = returningToList || visit ? { position: listPosition, visit } : null;
     forgetRetainedView(taken, accessResolved && visit !== null);
     shownStandIn = null;
     if (status === 401) {
@@ -3885,6 +3914,7 @@ async function loadPage({
       );
       return;
     }
+    retainListDestination(listRetry);
     mountedRouteKey = null;
     if (isAccessRefusal(status)) {
       const selection = current.namespace ?? namespaceId;
@@ -4914,6 +4944,7 @@ function showAdmissionUnavailable(
     // The account alone stays known, so Retry, Refresh and a refocus hold this shell while they
     // check again, and a 401 then still signs the tab out.
     session = account;
+    retainListDestination(retryListReturn);
     const shell = renderShell(current.feature, true, { recovery: false });
     panel(shell.view, UNREACHABLE_TITLE, UNREACHABLE_TEXT, "Retry", retryAdmission);
     shell.refresh.disabled = false;
