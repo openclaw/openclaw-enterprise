@@ -210,7 +210,10 @@ describe("runner cleanup allowances", { concurrency: true }, () => {
       const summary: RunnerSummary = JSON.parse(await readFile(resultsPath, "utf8"));
       const [first, second, queued] = summary.files;
       assert.ok(first && second && queued);
-      assert.deepEqual(summary.files.map((file) => file.path), files);
+      assert.deepEqual(
+        summary.files.map((file) => file.path),
+        files,
+      );
       assert.equal(first.status, "passed");
       assert.equal(second.counts.passed, 1);
       const markers = (await readdir(join(root, "state"))).filter((name) =>
