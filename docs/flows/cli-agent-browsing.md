@@ -1,7 +1,7 @@
 ---
 created: 2026-10-10
-updated: 2026-12-15
-last_updated_session: authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44
+updated: 2026-12-16
+last_updated_session: authoring-run/6255d2d3-b04c-4e0c-95f4-84ae83ed711b
 ---
 
 # CLI Agent metadata browsing flow
@@ -158,6 +158,13 @@ record nor retries deployment work.
 
 ## Debugging and Verification
 
+If stdout returns a write error after OCC accepts `occ agent deploy`,
+`internal/occcli/cli.go:agentCommand` includes the exact revision ID in the
+`deployment-status` command on stderr. Run that command with the same connection
+options and [read access to the revision](../guides/topics/agent-revisions.md#update-and-deploy).
+Omitting the ID can select a different readable revision. A signal such as
+`SIGPIPE` can terminate the CLI before it reports the error.
+
 Run `occ agent get AGENT_ID`, `occ agent list`, and `occ agent revisions AGENT_ID`
 with the same Namespace. A saved-settings problem appears as
 `SAVED_CONFIGURATION_UNREADABLE (field)` in tables and as the typed object with
@@ -188,6 +195,8 @@ for each version, and that `--cursor` continues the history. See the PostgreSQL 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 00:21: Explain how to check the accepted revision when deployment output fails. (authoring-run/6255d2d3-b04c-4e0c-95f4-84ae83ed711b - 95cd0ce86eee511c2906f2642c7c4d04fb5abbba)
 
 - 2026-12-15 11:55: Show when the CLI writes the selection notice and when it returns without printing status. (authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44 - fb0ce1468eebf45dfa82b4d4f2e23bc74e8a466c)
 

@@ -737,7 +737,9 @@ func (app *application) agentCommand() *cobra.Command {
 				{title: "AGENT", key: "agentId"},
 				{title: "CONFIGURATION", key: "configurationId"},
 			}); err != nil {
-				return err
+				return fmt.Errorf("OCC accepted the deployment, but writing the result failed (%w).\n"+
+					"Do not deploy again. Check this revision with the same connection options.\n"+
+					"  occ --namespace %s agent deployment-status %s %s", err, namespace, args[0], revision["id"])
 			}
 			unreadableRevisionNotice(client, command.ErrOrStderr(), namespace, args[0], revision)
 			return nil
