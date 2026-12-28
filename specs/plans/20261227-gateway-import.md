@@ -102,6 +102,25 @@ requirements. A local check leaves the runtime comparison open.
   Only protected references and digests travel with work for file delivery.
   Transfer cleanup to the job. At its deadline stop restore and clean staging;
   never extend preview or admit twice.
+- Add an optional recovery capability to the [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts).
+  Check support before an import can dispatch a Configuration write. Reuse the
+  existing effect identity and store the selected Driver identity. The exact
+  create must distinguish confirmed storage with an opaque receipt, definite
+  non-dispatch and an unknown outcome. A timeout, lost claim or missing document
+  proves neither non-dispatch nor completion. Preserve the original evidence on
+  replays. Never clear an earlier uncertain send on a later refusal.
+- Inspect the exact operation after a lost reply. Bind its receipt to the job,
+  Namespace, document and backend instance. Under a live claim, record cleanup
+  before deletion. The Driver verifies the document and atomically checks the
+  stored identity and version on delete. Keep Kubernetes UID and resource version
+  checks inside that Driver. Do not pass backend fields or callbacks to OCC.
+- After expiry, allow only inspection and cleanup of the original write, including
+  retry after a failed delete or exhausted attempts. Never repeat creation,
+  reopen staging or hand off a deployment. Reauthorize the initiator and check
+  the original Driver. Hold unresolved work and refuse changed documents. Give
+  matching recovery guidance on status and retry, including retained Agents.
+  Check unsent, late, changed, replaced and already deleted targets, interruption
+  and lease loss. Verify ordinary provisioning with and without this capability.
 
 ### 4. Restore once and start through normal provisioning
 
@@ -224,6 +243,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28: Propose Configuration Driver receipts and cleanup-only recovery after import expiry. Revises `b2cd7521713e`.
 
 - 2026-12-28: Include detached cold transcripts in the archive inventory and acceptance checks. Revises `c661e90add57`.
 

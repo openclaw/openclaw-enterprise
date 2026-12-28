@@ -258,9 +258,22 @@ contents, including approved instructions, in protected staging, never
 `initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields,
 `workspace_setups` or the bootstrap Secret. Sandbox reads approved files through
 the protected handoff. Only the live destination retains approved copies after
-cleanup. Retain restore status and volume identities.
+cleanup. Retain restore status and volume identities. Store an opaque, nonsecret
+Configuration receipt with the exact provisioning effect, not in the public status.
 
 ### Driver contracts
+
+Recommend optional [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts)
+recovery for import. Require support before dispatch. The Driver distinguishes
+an unsent create from an unknown outcome and returns a receipt for a confirmed
+write. After a lost reply, inspect the original operation. Absence alone cannot
+exclude a late write. Only the Driver interprets receipts and conditionally
+deletes the exact unchanged document. Never delete by name or remove a replacement.
+
+OCC authorizes recovery under a live claim. After expiry, retry may inspect or
+finish cleanup only. Keep uncertain or unsupported cases held. Status and retry
+explain expiry, how to obtain a new preview and what to do with a retained Agent.
+Ordinary provisioning is unchanged.
 
 Compute owns private staging and the offline restore helper. Check the selected
 image and storage identity before accepting a restore result. A missing helper,
@@ -314,7 +327,9 @@ Compute and a matching runtime. All criteria remain open.
 - **AC-3:** Apply from a fresh CLI. Lose the reply; replay after cleanup.
   Expect one handle and Agent. Refuse changed choices and expired unused
   previews. Interrupt restore; verify no start on partial state. Stall enrollment;
-  verify no channel traffic through activation.
+  verify no channel traffic through activation. Expire an unsent create, lose a
+  write reply and interrupt cleanup. Verify exact recovery, no late deployment,
+  and preservation of changed or replaced documents.
 - **AC-5:** Verify file bytes for a nested document and approved startup file
   in the real Harness. Keep unapproved instructions and hooks absent. Reject
   changed approval digests; preserve later edits on retry. Refuse unsupported
@@ -336,6 +351,7 @@ Compute and a matching runtime. All criteria remain open.
 | Platform: verification location? | Isolated staging with consent. Verify the exact restored bytes. |
 | Runtime: older backups? | Require matching versions and verified schemas until upgrade pairs pass continuity checks. |
 | Storage: initial layouts? | One SQLite agent. Avoid cross-agent disclosure and external database writes. |
+| Configuration: recover expired writes? | Driver receipts. Only the backend can distinguish a late write from a replacement. |
 | Security: archived identities? | Fresh identities and explicit Sources. Old grants cannot authorize OCE access. |
 | Sandbox: workspace trees? | Separate handoff. The bootstrap Secret cannot preserve a tree. |
 | Security: instructions active by default? | No. Startup reads require file-specific consent. |
