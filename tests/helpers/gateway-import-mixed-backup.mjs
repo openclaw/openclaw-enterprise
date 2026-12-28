@@ -41,9 +41,11 @@ stock() { node /app/node_modules/openclaw/openclaw.mjs "$@"; }
 `;
 
 const prepareProfile = `
+# The worker and SQLite cache resolvers select the same private directory outside state.
+test "$(stat -c %u:%a /tmp)" = "1000:700"
+mkdir -m 700 "$TMPDIR" "$OPENCLAW_INTERNAL_WORKER_TMPDIR" "$HOME" "$HOME/.openclaw"
 # The package in the Pod must be the very source pinned by this checkout.
 node -e 'if (require("/opt/oce/runtime/provenance.json").commit !== process.argv[1]) process.exit(1)' "$1"
-mkdir -m 700 "$HOME" "$HOME/.openclaw"
 cat >"$HOME/.openclaw/openclaw.json" <<'CONFIG'
 {
   "agents": { "entries": { "main": {} } },
@@ -115,6 +117,7 @@ export async function createGatewayMixedBackup({
       limits: { cpu: "2", memory: name === "stock" ? "2Gi" : "512Mi" },
     },
   });
+  const stockContainer = container("stock", runtimeImage, 1000, ["sleep", "540"]);
   const pod = {
     apiVersion: "v1",
     kind: "Pod",
@@ -129,6 +132,20 @@ export async function createGatewayMixedBackup({
         fsGroup: 999,
         seccompProfile: { type: "RuntimeDefault" },
       },
+      // A 0700 leaf under a writable non-sticky ancestor still fails stock's worker policy.
+      // Mount the newly owned child directly; never change the shared emptyDir root.
+      initContainers: [
+        {
+          ...stockContainer,
+          name: "prepare-stock-volume",
+          command: [
+            "sh",
+            "-ec",
+            'umask 077; mkdir /volume/stock-private; chmod 00700 /volume/stock-private; test "$(stat -c %u:%a /volume/stock-private)" = 1000:700',
+          ],
+          volumeMounts: [{ name: "stock", mountPath: "/volume" }],
+        },
+      ],
       containers: [
         {
           ...container("postgres", pgImage, 999, ["sh", "-ec", startPostgres]),
@@ -137,7 +154,15 @@ export async function createGatewayMixedBackup({
             periodSeconds: 2,
           },
         },
-        container("stock", runtimeImage, 1000, ["sleep", "540"]),
+        {
+          ...stockContainer,
+          env: [
+            { name: "TMPDIR", value: "/tmp/stock-tmp" },
+            { name: "XDG_CACHE_HOME", value: "/tmp" },
+            { name: "OPENCLAW_INTERNAL_WORKER_TMPDIR", value: "/tmp/openclaw" },
+          ],
+          volumeMounts: [{ name: "stock", mountPath: "/tmp", subPath: "stock-private" }],
+        },
       ],
       volumes: ["postgres", "stock"].map((name) => ({ name, emptyDir: { sizeLimit: "1Gi" } })),
     },
