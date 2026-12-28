@@ -92,17 +92,23 @@ func TestGatewayArchivedConfigOwnership(t *testing.T) {
 		{"wrong-cover", strings.Replace(inventory, "~/state", "~/other", 1), false},
 		{"workspace", strings.Replace(inventory, `"kind":"state"`, `"kind":"workspace"`, 1), false},
 		{"missing", strings.Replace(inventory, `"covered"`, `"missing"`, 1), false},
+		{"noncanonical-owner", strings.Replace(inventory, `"assets":[`, `"assets":[{"kind":"workspace","sourcePath":"/cfg/sub/../state","archivePath":"capture/payload/posix/cfg/sub/../state"},`, 1), false},
+		{"alias-destination", strings.Replace(inventory, `"assets":[`, `"assets":[{"kind":"workspace","sourcePath":"/else","archivePath":"capture/payload/posix/cfg/state"},`, 1), false},
+		{"overlapping-config-files", strings.Replace(inventory, `"skipped":[`, `"skipped":[{"kind":"config","sourcePath":"/cfg/state/part/child","reason":"covered","coveredBy":"~/state"},`, 1), false},
+		{"skipped-nonconfig-owner", strings.Replace(inventory, `"skipped":[`, `"skipped":[{"kind":"workspace","sourcePath":"/cfg/state","reason":"covered","coveredBy":"~/state"},`, 1), false},
+		{"duplicate-skipped", strings.Replace(inventory, `"skipped":[`, `"skipped":[{"kind":"entry","sourcePath":"/cfg/state/part"},`, 1), false},
+		{"invalid-declared-skip", strings.Replace(inventory, `"skipped":[`, `"skipped":[{"kind":"workspace","sourcePath":"/cfg/state/dir/../part"},`, 1), false},
 		{"different-root", strings.Replace(inventory, "/cfg/state/part", "/cfg/elsewhere/part", 1), false},
 		{"ambiguous", strings.Replace(inventory, `"assets":[`, `"assets":[{"kind":"workspace","sourcePath":"/cfg/state"},`, 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var m gatewayConfigManifest
+			var m importManifest
 			if err := json.Unmarshal([]byte(tc.manifest), &m); err != nil {
 				t.Fatal(err)
 			}
 			members, err := m.configMembers("/cfg/root")
 			if tc.accept {
-				if err != nil || len(members) != 2 || members[m.member("/cfg/state/part")] == "" || members[m.member("/cfg/state/other")] != "" {
+				if err != nil || len(members) != 2 || members[m.payload("/cfg/state/part")] == "" || members[m.payload("/cfg/state/other")] != "" {
 					t.Fatal("incorrect configuration inventory")
 				}
 			} else if !errors.Is(err, errConfigProvenance) {
@@ -118,9 +124,9 @@ func TestGatewayArchivedConfigOwnership(t *testing.T) {
 func TestGatewayArchivedConfigRegularMembers(t *testing.T) {
 	const root = "/cfg/root"
 	const manifest = `{"archiveRoot":"capture","paths":{"configPath":"/cfg/root","stateDir":"/cfg"},"assets":[{"kind":"state","sourcePath":"/cfg","archivePath":"capture/payload/posix/cfg"}],"skipped":[{"kind":"config","sourcePath":"/cfg/part","reason":"covered","coveredBy":"/cfg"}]}`
-	for _, name := range []string{"declared", "undeclared", "missing-member", "link", "duplicate", "alias"} {
+	for _, name := range []string{"declared", "undeclared", "missing-member", "link", "duplicate", "alias", "case-alias", "backslash-alias"} {
 		t.Run(name, func(t *testing.T) {
-			var m gatewayConfigManifest
+			var m importManifest
 			if err := json.Unmarshal([]byte(manifest), &m); err != nil {
 				t.Fatal(err)
 			}
@@ -147,19 +153,25 @@ func TestGatewayArchivedConfigRegularMembers(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			member(m.member(root), rootData, tar.TypeReg)
-			member(m.member("/cfg/other"), []byte(`{"present":true}`), tar.TypeReg)
+			member(m.payload(root), rootData, tar.TypeReg)
+			member(m.payload("/cfg/other"), []byte(`{"present":true}`), tar.TypeReg)
 			switch name {
 			case "link":
-				member(m.member("/cfg/part"), nil, tar.TypeSymlink)
+				member(m.payload("/cfg/part"), nil, tar.TypeSymlink)
 			case "missing-member":
 			default:
-				member(m.member("/cfg/part"), []byte(`{"present":true}`), tar.TypeReg)
+				member(m.payload("/cfg/part"), []byte(`{"present":true}`), tar.TypeReg)
 				if name == "duplicate" {
-					member(m.member("/cfg/part"), []byte("{}"), tar.TypeReg)
+					member(m.payload("/cfg/part"), []byte("{}"), tar.TypeReg)
+				}
+				if name == "case-alias" {
+					member(m.payload("/cfg/Part"), []byte("{}"), tar.TypeReg)
+				}
+				if name == "backslash-alias" {
+					member(m.payload(`/cfg\part`), []byte("{}"), tar.TypeReg)
 				}
 				if name == "alias" {
-					member(m.member("/cfg/./part"), []byte("{}"), tar.TypeReg)
+					member(m.payload("/cfg/./part"), []byte("{}"), tar.TypeReg)
 				}
 			}
 			if err := errors.Join(w.Close(), z.Close(), f.Close()); err != nil {

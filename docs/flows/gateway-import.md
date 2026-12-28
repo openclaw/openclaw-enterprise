@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/461d4a1f-d96b-4cf2-a9f1-02410d46e304
+last_updated_session: authoring-run/bb6d2f91-ee83-42ae-acf0-d25d3723327b
 ---
 
 # Gateway backup check flow
@@ -88,7 +88,8 @@ Preview reads the primary configuration declared in the verified manifest.
 For `$include`, `internal/occcli/agent_import_includes.go:readArchivedIncludes`
 scans the same copy once more. It selects explicit configuration assets and
 configuration files declared as covered by the archived state directory.
-Other payload files are not configuration. Resolution uses archived POSIX names
+Overlapping asset roots, conflicting skipped declarations and tar members
+that alias a selected file are refused. Other payload files are not configuration. Resolution uses archived POSIX names
 only. Missing, ambiguous, cyclic, non-JSON or unsupported references stop
 preview before draft validation. No source path or value appears in the refusal.
 
@@ -137,6 +138,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 01:34: Reject overlapping config claims and aliased members before projection (authoring-run/bb6d2f91-ee83-42ae-acf0-d25d3723327b - 9d0740372edc38bd38a74adda4e529ef465f0bc5)
 
 - 2026-12-28 01:18: Resolve declared JSON fragments from the verified backup (authoring-run/461d4a1f-d96b-4cf2-a9f1-02410d46e304 - c871a103a73e751767d726fc2a46ef61d4a47137)
 

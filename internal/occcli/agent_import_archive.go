@@ -14,6 +14,38 @@ import (
 	"strings"
 )
 
+type gatewayConfigAsset struct {
+	Kind    string `json:"kind"`
+	Source  string `json:"sourcePath"`
+	Archive string `json:"archivePath"`
+}
+type gatewayArchiveHeader struct {
+	Root  string `json:"archiveRoot"`
+	Paths struct {
+		Config string `json:"configPath"`
+		Source string `json:"configSourcePath"`
+		State  string `json:"stateDir"`
+	} `json:"paths"`
+	Options struct {
+		OnlyConfig *bool `json:"onlyConfig"`
+	} `json:"options"`
+}
+
+type importManifest struct {
+	gatewayArchiveHeader
+	Assets  []gatewayConfigAsset `json:"assets"`
+	Skipped []struct {
+		Kind      string `json:"kind"`
+		Source    string `json:"sourcePath"`
+		Reason    string `json:"reason"`
+		CoveredBy string `json:"coveredBy"`
+	} `json:"skipped"`
+}
+
+func (m gatewayArchiveHeader) payload(source string) string {
+	return m.Root + "/payload/posix" + source
+}
+
 // The verifier retains a record per tar member and indexes their paths. Bound the
 // entire inventory, not just the manifest or files an operator might select.
 const maxGatewayArchiveEntries = 16_384
@@ -66,7 +98,7 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 	if !path.IsAbs(source) || path.Clean(source) != source || strings.Contains(source, "\\") {
 		return "", nil, errors.New("settings preview requires a backup with an absolute POSIX configuration path")
 	}
-	target := manifest.Root + "/payload/posix" + source
+	target := manifest.payload(source)
 	_, data, err := readGatewayEntry(ctx, staged, func(name string) bool { return name == target })
 	if err != nil {
 		return "", nil, err
@@ -75,7 +107,7 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 		return "", nil, errors.New("settings preview requires a strict JSON configuration object")
 	}
 	if hasConfigInclude(config) {
-		m := gatewayConfigManifest{gatewayArchiveHeader: manifest}
+		m := importManifest{gatewayArchiveHeader: manifest}
 		if json.Unmarshal(manifestData, &m) != nil {
 			return "", nil, errConfigProvenance
 		}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"path"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -25,34 +26,6 @@ var (
 	errConfigGraphLimit = errors.New("archived configuration exceeds settings preview limits; consolidate the configuration and capture again")
 )
 
-type gatewayConfigAsset struct {
-	Kind   string `json:"kind"`
-	Source string `json:"sourcePath"`
-	Member string `json:"archivePath"`
-}
-type gatewayArchiveHeader struct {
-	Root  string `json:"archiveRoot"`
-	Paths struct {
-		Config string `json:"configPath"`
-		Source string `json:"configSourcePath"`
-		State  string `json:"stateDir"`
-	} `json:"paths"`
-	Options struct {
-		OnlyConfig *bool `json:"onlyConfig"`
-	} `json:"options"`
-}
-
-type gatewayConfigManifest struct {
-	gatewayArchiveHeader
-	Assets  []gatewayConfigAsset `json:"assets"`
-	Skipped []struct {
-		Kind      string `json:"kind"`
-		Source    string `json:"sourcePath"`
-		Reason    string `json:"reason"`
-		CoveredBy string `json:"coveredBy"`
-	} `json:"skipped"`
-}
-
 // These are archived POSIX names, never filesystem paths on the operator's host.
 func canonicalConfigPath(s string) bool {
 	return path.IsAbs(s) && path.Clean(s) == s && s != "/" && len(s) < 4096 && !strings.Contains(s, "\\") && strings.IndexFunc(s, unicode.IsControl) < 0
@@ -62,75 +35,96 @@ func withinConfigDir(dir, s string) bool {
 	return strings.HasPrefix(s, strings.TrimSuffix(dir, "/")+"/")
 }
 
-// For a fragment covered by a directory, that directory must be its only
-// possible owner. Neither overlapping assets nor a display path locate a file.
-func (m gatewayConfigManifest) soleOwner(source string) (gatewayConfigAsset, bool) {
-	var owner gatewayConfigAsset
-	found := false
+// Validate all asset declarations before using any as an include owner. A
+// noncanonical source or an archivePath alias could otherwise hide an overlap.
+func (m importManifest) unambiguousAssets() bool {
+	roots := make([]string, 0, len(m.Assets))
 	for _, a := range m.Assets {
-		if a.Source == source || withinConfigDir(a.Source, source) {
-			if found {
-				return gatewayConfigAsset{}, false
-			}
-			found, owner = true, a
+		if !canonicalConfigPath(a.Source) || a.Archive != m.payload(a.Source) {
+			return false
+		}
+		roots = append(roots, strings.ToLower(a.Source)+"/")
+	}
+	slices.Sort(roots)
+	for i := 1; i < len(roots); i++ {
+		if strings.HasPrefix(roots[i], roots[i-1]) {
+			return false
 		}
 	}
-	return owner, found
+	return true
 }
 
-func (m gatewayConfigManifest) stateCovers(source, display string) bool {
-	a, ok := m.soleOwner(source)
-	if !ok || a.Kind != "state" || !canonicalConfigPath(a.Source) || a.Source != m.Paths.State || a.Member != m.member(a.Source) || source == a.Source {
+func (m importManifest) stateCovers(source, display string) bool {
+	if !withinConfigDir(m.Paths.State, source) {
+		return false
+	}
+	stateAsset := false
+	for _, a := range m.Assets {
+		if a.Kind == "state" && a.Source == m.Paths.State {
+			stateAsset = true
+			break
+		}
+	}
+	if !stateAsset {
 		return false
 	}
 	// Stock shortens coveredBy relative to the source home; never expand it here.
-	if display == "" || display == a.Source {
+	if display == "" || display == m.Paths.State {
 		return true
 	}
 	for _, prefix := range []string{"~", "$OPENCLAW_HOME"} {
 		if display == prefix {
 			return true
 		}
-		if suffix, ok := strings.CutPrefix(display, prefix+"/"); ok && suffix != "" && strings.HasSuffix(a.Source, "/"+suffix) {
+		if suffix, ok := strings.CutPrefix(display, prefix+"/"); ok && suffix != "" && strings.HasSuffix(m.Paths.State, "/"+suffix) {
 			return true
 		}
 	}
 	return false
 }
 
-func (m gatewayConfigManifest) member(source string) string {
-	return m.Root + "/payload/posix" + source
+func configPathsOverlap(a, b string) bool {
+	return a == b || withinConfigDir(a, b) || withinConfigDir(b, a)
 }
 
-func (m gatewayConfigManifest) configMembers(root string) (map[string]string, error) {
+func (m importManifest) configMembers(root string) (map[string]string, error) {
 	// The manifest cannot resolve lexical aliases for references next to a symlinked root.
-	if !canonicalConfigPath(root) || m.Root == "." || m.Root == ".." || (m.Paths.Source != "" && m.Paths.Config != root) {
+	if !canonicalConfigPath(root) || m.Root == "." || m.Root == ".." || (m.Paths.Source != "" && m.Paths.Config != root) || !m.unambiguousAssets() {
 		return nil, errConfigProvenance
 	}
 	members := make(map[string]string)
 	add := func(source string) error {
-		member := m.member(source)
-		if !canonicalConfigPath(source) || !withinConfigDir(path.Dir(root), source) || members[member] != "" {
+		member := m.payload(source)
+		if !canonicalConfigPath(source) || !withinConfigDir(path.Dir(root), source) {
 			return errConfigProvenance
 		}
 		if len(members) >= maxGatewayConfigFiles {
 			return errConfigGraphLimit
 		}
-		members[member] = source
+		key := strings.ToLower(member)
+		for existing := range members {
+			if configPathsOverlap(key, existing) {
+				return errConfigProvenance
+			}
+		}
+		members[key] = source
 		return nil
 	}
 	for _, a := range m.Assets {
 		if a.Kind != "config" {
 			continue
 		}
-		if _, unique := m.soleOwner(a.Source); !unique || a.Member != m.member(a.Source) {
-			return nil, errConfigProvenance
-		}
 		if err := add(a.Source); err != nil {
 			return nil, err
 		}
 	}
+	skipped := make(map[string]bool)
 	for _, s := range m.Skipped {
+		key := strings.ToLower(s.Source)
+		if !canonicalConfigPath(s.Source) || skipped[key] {
+			return nil, errConfigProvenance
+		}
+		skipped[key] = true
 		if s.Kind != "config" {
 			continue
 		}
@@ -142,7 +136,7 @@ func (m gatewayConfigManifest) configMembers(root string) (map[string]string, er
 		}
 	}
 	// Stock full backups need not list the primary config separately from state.
-	if members[m.member(root)] == "" {
+	if members[strings.ToLower(m.payload(root))] != root {
 		if !m.stateCovers(root, "") {
 			return nil, errConfigProvenance
 		}
@@ -150,10 +144,23 @@ func (m gatewayConfigManifest) configMembers(root string) (map[string]string, er
 			return nil, err
 		}
 	}
+	// A skipped non-config claim is not evidence of config ownership, even
+	// if its source path also appears as (or encloses) a candidate fragment.
+	for _, s := range m.Skipped {
+		if s.Kind == "config" {
+			continue
+		}
+		key := strings.ToLower(m.payload(s.Source))
+		for selected := range members {
+			if configPathsOverlap(key, selected) {
+				return nil, errConfigProvenance
+			}
+		}
+	}
 	return members, nil
 }
 
-func readArchivedIncludes(ctx context.Context, staged string, m gatewayConfigManifest, root string, data []byte) (map[string]any, error) {
+func readArchivedIncludes(ctx context.Context, staged string, m importManifest, root string, data []byte) (map[string]any, error) {
 	members, err := m.configMembers(root)
 	if err != nil {
 		return nil, err
@@ -162,12 +169,13 @@ func readArchivedIncludes(ctx context.Context, staged string, m gatewayConfigMan
 	total := int64(len(data))
 	// One extra bounded traversal for the entire declared graph, never one per include.
 	err = scanGatewayMembers(ctx, staged, func(h *tar.Header, r io.Reader) error {
-		name := path.Clean(h.Name)
-		source := members[name]
+		// Never resolve an alias. Look it up only so a colliding member is refused.
+		name := strings.TrimLeft(path.Clean(strings.ReplaceAll(h.Name, "\\", "/")), "/")
+		source := members[strings.ToLower(name)]
 		if source == "" {
 			return nil
 		}
-		if h.Name != name || h.Typeflag != tar.TypeReg {
+		if h.Name != m.payload(source) || h.Typeflag != tar.TypeReg || h.Linkname != "" {
 			return errConfigProvenance
 		}
 		// The primary read already checked exact-name uniqueness.
