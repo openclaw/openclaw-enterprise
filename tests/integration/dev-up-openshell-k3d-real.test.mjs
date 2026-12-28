@@ -42,6 +42,10 @@ import {
   verifyArchivedIncludes,
   verifyWorkspaceCoveredIncludes,
 } from "../helpers/gateway-import-includes.mjs";
+import {
+  createGatewayMixedBackup,
+  verifyGatewayMixedBackup,
+} from "../helpers/gateway-import-mixed-backup.mjs";
 import { verifyGatewayImportSource } from "../helpers/gateway-import-source.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
@@ -553,7 +557,12 @@ async function startKubernetesProfile() {
     `k3d-${cluster}`,
   ];
   await verifyDevelopmentAgentSandbox(kubectl, environment, result.stdout, state);
-  await verifyManagedDevelopmentInstallation(kubectl, environment, stateDirectory, "oce-system");
+  const installation = await verifyManagedDevelopmentInstallation(
+    kubectl,
+    environment,
+    stateDirectory,
+    "oce-system",
+  );
   const { stdout: helmList } = await execute(
     "helm",
     [
@@ -641,7 +650,10 @@ async function startKubernetesProfile() {
     return items.map((item) => item.id).sort();
   };
   const inventory = () => Promise.all(["agent", "credential-source"].map(listResourceIds));
+  let verifier;
   return {
+    runtimeImage: installation.drivers.compute.configuration.images.gateway,
+    verifierPath: () => (verifier ??= gatewayVerifierPath(root, environment, state)),
     root,
     stateDirectory,
     suffix,
@@ -666,10 +678,16 @@ test(
     timeout: 1_200_000,
   },
   async () => {
-    const { root, environment, state, namespaceList, apiPort, inventory } =
-      await kubernetesProfile();
+    const {
+      root,
+      state,
+      namespaceList,
+      apiPort,
+      inventory,
+      verifierPath: getVerifier,
+    } = await kubernetesProfile();
     const resourcesBefore = await inventory();
-    const verifierPath = await gatewayVerifierPath(root, environment, state);
+    const verifierPath = await getVerifier();
     // The operator's verifier must see only disposable state, not the credentials
     // used by the subsequent browser and model workflow.
     const home = await mkdtemp(join(root, "backup-source-"));
@@ -968,10 +986,16 @@ test(
     timeout: 1_200_000,
   },
   async () => {
-    const { root, environment, state, namespaceList, apiPort } = await kubernetesProfile();
+    const {
+      root,
+      state,
+      namespaceList,
+      apiPort,
+      verifierPath: getVerifier,
+    } = await kubernetesProfile();
     const directory = await mkdtemp(join(root, "source-enrollment-"));
     try {
-      const verifierPath = await gatewayVerifierPath(directory, environment, state);
+      const verifierPath = await getVerifier();
       const home = await mkdtemp(join(directory, "standalone-"));
       const source = { cwd: home, env: { PATH: verifierPath, HOME: home, OPENCLAW_HOME: home } };
       const archive = join(directory, "backup.tar.gz");
@@ -998,6 +1022,42 @@ test(
       }
     } finally {
       await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Gateway import refuses verified mixed PostgreSQL and SQLite backups before preparation",
+  {
+    skip: selected
+      ? false
+      : "Set OCC_TEST_DEV_UP_OPENSHELL_REAL=1 to run the real development profile.",
+    timeout: 1_200_000,
+  },
+  async () => {
+    const profile = await kubernetesProfile();
+    const { cluster, environment, runtimeImage, stateDirectory, state, namespaceList, apiPort } =
+      profile;
+    const root = await mkdtemp(join(profile.root, "mixed-backup-"));
+    try {
+      const archive = await createGatewayMixedBackup({
+        root,
+        cluster,
+        environment,
+        runtimeImage,
+        kubeconfig: join(stateDirectory, "kubeconfig"),
+      });
+      await verifyGatewayMixedBackup({
+        occ,
+        root,
+        archive,
+        namespaceId: namespaceList.items[0].metadata.labels["openclaw.dev/namespace"],
+        url: `http://127.0.0.1:${apiPort}`,
+        keyPath: state.keyPath,
+        verifierPath: await profile.verifierPath(),
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   },
 );

@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/8bc2dc12-39a4-4e4d-b89c-268586a79161
+last_updated_session: authoring-run/dc06869a-32a2-4ce0-a0f5-1bac8e6c4116
 ---
 
 # Gateway backup check flow
@@ -36,13 +36,13 @@ graph TD
   D --> E{"Dedicated OpenClaw and provisioning?"}
   E -->|No| C
   E -->|Yes| F["Run local backup verification"]
-  F --> G{"Supported report?"}
+  F --> G{"Full SQLite-only backup?"}
   G -->|No| H["Refuse without printing archive details"]
   G -->|Yes| I{"Preview settings?"}
   I -->|No| S{"Source preparation?"}
   S -->|Existing ID| R["Check ready OpenAI Source metadata"]
   S -->|Fresh key| T["Ask for consent in a hidden terminal prompt"]
-  T -->|Cancel| Stop["No receipt or registration"]
+  T -->|Cancel or invalid input| Stop["No receipt or registration"]
   T -->|Consent| P["Save attempt receipt before the single registration request"]
   P --> Outcome["Record confirmed result or reconcile unknown custody"]
   S -->|No| J["Print backup version and check results"]
@@ -88,7 +88,10 @@ runs OpenClaw there without an OCC service key. It discards diagnostics and
 limits the JSON report to 1 MiB. It rejects a missing inventory, a checkpoint,
 symbolic links or an unrecognized version. A verified SQLite inventory can be
 empty. The CLI checks `options.onlyConfig` in the same copy's manifest and
-requires `false`. Failure to remove the private directory stops the command.
+requires `false`. It also requires an explicit empty `postgresSnapshots` array.
+The stock verifier can verify both engines. Legacy manifests can omit this array
+even when the archive contains PostgreSQL captures. Failure to remove the
+private directory stops the command.
 
 In check mode, `internal/occcli/output.go:printItems` prints the selected Namespace, backup
 version, verification and placement results. The Installation response does
@@ -148,9 +151,11 @@ manifest, not configuration or archived sign-ins. Cleanup must finish before
 the CLI prompts for a key or returns a Source ID.
 
 `internal/occcli/agent_import_source.go:enrollImportOpenAI` takes input from a
-terminal with echo disabled. If the command receives SIGTERM at the prompt, it
-stops reading, restores the terminal and exits without a receipt or POST. With
-consent, it sends one fresh key through
+terminal with echo disabled. The CLI reads the raw line without editing or
+trimming it. It rejects control characters such as tabs, invalid UTF-8 and
+oversized input. Pressing Enter with an empty line, Ctrl-C or SIGTERM cancels
+enrollment. The CLI restores the terminal before writing a receipt or sending
+a key through
 `internal/occclient/client.go:CreateCredentialSource`, with the built-in OpenAI
 preset and no Connection Template. The client does not follow redirects.
 Before the POST, it creates the private attempt receipt without replacing a file.
@@ -191,6 +196,8 @@ checks provider-side validity or compares runtime image versions.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 08:47: Refuse mixed backups and invalid hidden input before enrollment (authoring-run/dc06869a-32a2-4ce0-a0f5-1bac8e6c4116 - b62edf5e59fbdb97a855d916637f8313f5c79edc)
 
 - 2026-12-28 06:23: Trace fresh Source enrollment and read-only reuse (authoring-run/8bc2dc12-39a4-4e4d-b89c-268586a79161 - 052f7dc5ccbe95f18606122094fa2f373a6044a7)
 

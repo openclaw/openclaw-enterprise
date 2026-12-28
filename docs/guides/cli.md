@@ -21,7 +21,9 @@ occ agent import --check --archive "$ARCHIVE" --output json
 
 The command checks Dedicated OpenClaw provisioning and runs
 `openclaw backup verify` locally. It requires a verified SQLite inventory,
-no symbolic links and a recognized release version. Run `openclaw backup create
+an explicit empty PostgreSQL snapshot inventory, no symbolic links and a
+recognized release version. If the inventory is missing, create a fresh backup
+from SQLite state. Backups with PostgreSQL captures are not supported. Run `openclaw backup create
 --verify` without `--only-config`. Do not use a local-companion checkpoint.
 Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
 and verifier scratch. Before verification, the CLI rejects archives that
@@ -100,7 +102,10 @@ occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIV
 ```
 
 Confirm the destination in the hidden terminal prompt. Enter the key to send it to
-TokenService, or press Enter to cancel. Keep the metadata-only receipt. If OCC
+TokenService, or press Enter with no key to cancel. The CLI does not edit the
+line. A tab or other control character causes a refusal, not a shortened key.
+Use Ctrl-C to cancel and start again if you mistype. Keep the metadata-only
+receipt. If OCC
 denies access, follow the printed remedy. If custody is unknown, **do not repeat
 enrollment**. List Sources in the same Namespace; if none matches, ask the
 TokenService operator to reconcile custody first.

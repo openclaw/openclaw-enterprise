@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer, request } from "node:http";
 import { constants, open, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -10,7 +12,7 @@ const execute = promisify(execFile);
 // The PTY hosts only occ. Generate the disposable value after the no-echo
 // prompt appears. Never return its bytes or a raw transcript to the test runner.
 const terminalProof = String.raw`
-import os, pty, secrets, select, signal, subprocess, sys, termios, time
+import hashlib, json, os, pty, secrets, select, signal, subprocess, sys, termios, time
 
 mode = sys.argv[1]
 master, slave = pty.openpty()
@@ -39,9 +41,13 @@ try:
     if mode == "sigterm":
         child.send_signal(signal.SIGTERM)
     else:
-        if mode == "enroll":
-            key = b"sk-proj-" + secrets.token_hex(24).encode()
-        os.write(master, key + b"\r")
+        if mode in ("enroll", "tab"):
+            key = b" sk-proj-" + secrets.token_hex(24).encode() + " +/=é ".encode()
+            if mode == "tab":
+                key = key[:16] + b"\t" + key[16:]
+        elif mode == "interrupt":
+            key = b"\x03"
+        os.write(master, key if mode == "interrupt" else key + b"\r")
     try:
         stdout, _ = child.communicate(timeout=3 if mode == "sigterm" else 60)
     except subprocess.TimeoutExpired:
@@ -53,12 +59,15 @@ try:
         raise RuntimeError("credential prompt did not restore terminal settings")
     while receive(0):
         pass
-    if b"sk-proj-" in transcript or b"sk-proj-" in stdout or (key and (key in transcript or key in stdout)):
+    if b"sk-proj-" in transcript or b"sk-proj-" in stdout or (mode in ("tab", "enroll") and (key in transcript or key in stdout)):
         raise RuntimeError("unsafe credential output")
     if mode == "enroll":
         if child.returncode != 0:
             raise RuntimeError("credential enrollment failed")
-        sys.stdout.buffer.write(stdout)
+        print(json.dumps({"report": json.loads(stdout), "digest": hashlib.sha256(key).hexdigest()}))
+    elif mode == "tab" and child.returncode == 0 and json.loads(stdout).get("created") is True:
+        # Distinguish a real registration on an unfixed CLI from fixture failure.
+        sys.exit(4)
     elif child.returncode == 0 or stdout or b"no credential sent" not in transcript:
         raise RuntimeError("cancellation did not refuse enrollment")
 finally:
@@ -68,6 +77,74 @@ finally:
     os.close(master)
     os.close(slave)
 `;
+
+// Forward the one enrollment to the real OCC. Hash only the synthetic field
+// on its way in; never read a stored secret or log a body, header, or digest.
+async function observeEnrollment(origin, namespaceId, name, enroll) {
+  const collection = "/namespaces/" + namespaceId;
+  const sources = collection + "/credential-sources";
+  const reads = new Set([
+    "/installation",
+    collection,
+    sources,
+    collection + "/connection-templates",
+  ]);
+  let observed;
+  const server = createServer(async (req, res) => {
+    const post = req.method === "POST" && req.url === sources && observed === undefined;
+    if (!post && !(req.method === "GET" && reads.has(req.url))) {
+      res.writeHead(403).end();
+      return;
+    }
+    try {
+      let body;
+      if (post) {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > 65536) throw new Error();
+          chunks.push(chunk);
+        }
+        body = Buffer.concat(chunks);
+        const input = JSON.parse(body.toString("utf8"));
+        if (input.type !== "static" || input.name !== name || typeof input.secret !== "string") {
+          throw new Error();
+        }
+        observed = createHash("sha256").update(input.secret).digest("hex");
+      }
+      const target = request(
+        new URL(req.url, origin),
+        {
+          method: req.method,
+          headers: { ...req.headers, host: new URL(origin).host },
+        },
+        (upstream) => {
+          res.writeHead(upstream.statusCode, upstream.headers);
+          upstream.pipe(res);
+        },
+      );
+      target.on("error", () => res.destroy());
+      if (post) target.end(body);
+      else req.pipe(target);
+    } catch {
+      res.destroy();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const url = "http://127.0.0.1:" + server.address().port;
+    const { stdout } = await enroll(url);
+    const { report, digest } = JSON.parse(stdout);
+    return { report, url, unchanged: typeof observed === "string" && observed === digest };
+  } finally {
+    const closed = once(server, "close");
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  }
+}
 
 async function readEnrollmentReceipt(path) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -109,15 +186,51 @@ export async function verifyGatewayImportSource({
   const receiptName = name + ".jsonl";
   const receipt = join(root, receiptName);
   const enroll = [...prepare, "--enroll-openai", name, "--enrollment-receipt", receipt];
-  const terminal = async (mode) => {
+  const terminal = async (mode, origin = url) => {
     let timedOut;
     try {
-      return await execute("python3", ["-c", terminalProof, mode, occ, ...target, ...enroll], {
-        cwd,
-        env,
-      });
+      return await execute(
+        "python3",
+        [
+          "-c",
+          terminalProof,
+          mode,
+          occ,
+          "--namespace",
+          namespaceId,
+          "--url",
+          origin,
+          "--output",
+          "json",
+          ...enroll,
+        ],
+        {
+          cwd,
+          env,
+        },
+      );
     } catch (error) {
       // Preserve only the fixed outcome. execFile errors also hold private streams and argv.
+      if (mode === "tab" && error.code === 4) {
+        // Clean up only this invocation's confirmed synthetic Source.
+        const events = (await readEnrollmentReceipt(receipt))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        const id = events[1]?.credentialSourceId;
+        assert.ok(
+          events[0]?.name === name &&
+            events[1]?.event === "confirmed" &&
+            typeof id === "string" &&
+            /^cs_[a-f0-9-]+$/u.test(id),
+        );
+        const record = await json("credential-source", "get", id);
+        assert.ok(
+          record.namespaceId === namespaceId && record.name === name && record.state === "ready",
+        );
+        await json("credential-source", "delete", id);
+        throw new Error("Embedded tab unexpectedly produced a confirmed Credential Source");
+      }
       timedOut = mode === "sigterm" && error.code === 3;
     }
     throw new Error(
@@ -159,6 +272,10 @@ export async function verifyGatewayImportSource({
     assert.match(error.stderr, /interactive terminal/u);
     return true;
   });
+  await terminal("tab");
+  assert.equal((await readdir(root)).includes(receiptName), false);
+  assert.deepEqual(await inventory(), before);
+  await terminal("interrupt");
   await terminal("cancel");
   await terminal("sigterm");
   assert.equal((await readdir(root)).includes(receiptName), false);
@@ -203,11 +320,17 @@ export async function verifyGatewayImportSource({
   assert.equal((await readdir(root)).includes(receiptName), false);
   assert.deepEqual(await inventory(), before);
 
-  const { stdout } = await terminal("enroll");
-  const report = JSON.parse(stdout);
+  const observed = await observeEnrollment(url, namespaceId, name, (origin) =>
+    terminal("enroll", origin),
+  );
+  const { report } = observed;
   const id = report.credentialSourceId;
   assert.match(id, /^cs_[a-f0-9-]+$/u);
   try {
+    assert.ok(
+      observed.unchanged,
+      "The successful registration must receive the complete entered value",
+    );
     assert.equal(report.namespaceId, namespaceId);
     assert.equal(report.created, true);
     assert.equal(report.imported, false);
@@ -220,7 +343,7 @@ export async function verifyGatewayImportSource({
         .split("\n")
         .map((line) => JSON.parse(line)),
       [
-        { event: "attempt", origin: url, namespaceId, name, provider: "openai" },
+        { event: "attempt", origin: observed.url, namespaceId, name, provider: "openai" },
         { event: "confirmed", credentialSourceId: id },
       ],
     );

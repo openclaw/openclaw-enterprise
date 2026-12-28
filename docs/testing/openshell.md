@@ -182,7 +182,12 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
 ```
 
 Gateway import cases require the selected runtime’s verifier. Source enrollment also
-requires Python 3 with a POSIX pseudo-terminal.
+requires Python 3 with a POSIX pseudo-terminal. Its loopback observer hashes the
+synthetic key on the successful OCC registration request; it does not read a
+stored credential. The mixed-backup case runs the stock runtime and PostgreSQL
+in a separate Pod in the owned k3d cluster. Both use ephemeral storage with no
+host mount, Service or service account token. The fixture verifies the stock
+archive and checks both store families before testing the CLI refusal.
 On an engine cache miss, keep the selected loopback registry running. Install
 Skopeo; allow scratch space for verified layer blobs and the uncompressed Docker
 archive, and engine space for loaded layers.

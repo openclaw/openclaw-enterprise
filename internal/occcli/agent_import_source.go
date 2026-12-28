@@ -135,24 +135,54 @@ func promptFreshOpenAIKey(cmd *cobra.Command, origin, namespace, name string) (k
 	if err != nil {
 		return "", errors.New("cannot prepare cancellable terminal input; no credential sent")
 	}
-	device := struct {
-		io.Reader
-		io.Writer
-	}{reader, output}
-	if _, err := fmt.Fprintf(output, "Transfer one fresh OpenAI project key to TokenService at %s, Namespace %s, Source %q. No archive credential is sent.\r\n", origin, namespace, name); err != nil {
+	if _, err := fmt.Fprintf(output, "Transfer one fresh OpenAI project key to TokenService at %s, Namespace %s, Source %q. No archive credential is sent.\r\nEnter the key to consent, or press Enter to cancel: ", origin, namespace, name); err != nil {
 		return "", errors.New("cannot display enrollment prompt; no credential sent")
 	}
-	key, err = term.NewTerminal(device, "").ReadPassword("Enter the key to consent, or press Enter to cancel: ")
-	if err != nil || cmd.Context().Err() != nil || key == "" {
-		return "", errors.New("enrollment canceled; no credential sent")
+	defer fmt.Fprint(output, "\r\n")
+	return readImportKey(cmd.Context(), reader)
+}
+
+// Raw mode delivers Enter as CR, and delivers tabs, escape sequences and
+// editing keys literally. Never register a prefix or silently edit a paste.
+// After invalid or oversized input, consume through Enter with echo still off.
+func readImportKey(ctx context.Context, reader io.Reader) (string, error) {
+	const maxBytes = 8192
+	var value [maxBytes]byte
+	var chunk [512]byte
+	defer clear(value[:])
+	defer clear(chunk[:])
+	size, invalid := 0, false
+	canceled := errors.New("enrollment canceled; no credential sent")
+	for ctx.Err() == nil {
+		n, err := reader.Read(chunk[:])
+		if err != nil || ctx.Err() != nil {
+			return "", canceled
+		}
+		for i, b := range chunk[:n] {
+			switch b {
+			case 0x03, 0x04: // Ctrl-C and Ctrl-D
+				return "", canceled
+			case '\r':
+				if !invalid && size == 0 && i == n-1 {
+					return "", canceled
+				}
+				key := string(value[:size])
+				if invalid || i != n-1 || !utf8.ValidString(key) || utf8.RuneCountInString(key) >= 4096 ||
+					strings.TrimFunc(key, serviceKeyWhitespace) == "" || strings.ContainsFunc(key, unicode.IsControl) {
+					return "", errors.New("enter one complete project key without control characters, under 4096 characters and at most 8192 bytes; no credential sent")
+				}
+				return key, nil
+			default:
+				if size == maxBytes || b < 0x20 || b == 0x7f {
+					invalid = true
+				} else if !invalid {
+					value[size] = b
+					size++
+				}
+			}
+		}
 	}
-	// x/term stops appending at 4096 runes. At the boundary we cannot tell
-	// complete input from a truncated key. Do not infer validity from a prefix.
-	if utf8.RuneCountInString(key) >= 4096 || len(key) > 8192 || !utf8.ValidString(key) ||
-		strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\x00\r\n") {
-		return "", errors.New("enter one complete project key under 4096 characters and at most 8192 bytes; no credential sent")
-	}
-	return key, nil
+	return "", canceled
 }
 
 func (app *application) enrollImportOpenAI(cmd *cobra.Command, client *occclient.Client, namespace, name, receipt string) (string, error) {
