@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@better-auth/api-key": "1.7.30",
-    "@fastify/ajv-compiler": "4.0.8",
+    "@fastify/ajv-compiler": "5.0.0",
     "@fastify/fast-json-stringify-compiler": "5.2.0",
     "@fastify/swagger": "9.10.0",
     "@fastify/type-provider-typebox": "6.3.1",
