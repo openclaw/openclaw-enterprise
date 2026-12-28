@@ -69,7 +69,8 @@ try:
             elif mode == "interrupt-confirmation":
                 os.write(master, b"\x03")
             else:
-                refusal = b"decline-" + secrets.token_hex(12).encode()
+                # Keep the length valid so the comparison, not the byte limit, must refuse.
+                refusal = confirmation[:-1] + (b"1" if confirmation.endswith(b"0") else b"0")
                 os.write(master, refusal + b"\r")
     try:
         stdout, _ = child.communicate(timeout=3 if mode == "sigterm" else 60)
@@ -110,22 +111,24 @@ finally:
 async function observeEnrollment(origin, namespaceId, name, enroll) {
   const collection = "/namespaces/" + namespaceId;
   const sources = collection + "/credential-sources";
-  const reads = new Set([
-    "/installation",
-    collection,
-    sources,
-    collection + "/connection-templates",
-  ]);
+  // The fixture selects every upstream URL before the server accepts requests.
+  // A client can select a route, never supply an upstream host or path.
+  const routes = ["/installation", collection, sources, collection + "/connection-templates"].map(
+    (path) => new URL(path, origin),
+  );
+  let submitted = false;
   let observed;
   const server = createServer(async (req, res) => {
-    const post = req.method === "POST" && req.url === sources && observed === undefined;
-    if (!post && !(req.method === "GET" && reads.has(req.url))) {
+    const endpoint = routes.find((route) => route.pathname === req.url);
+    const post = req.method === "POST" && req.url === sources && !submitted;
+    if (!endpoint || (!post && req.method !== "GET")) {
       res.writeHead(403).end();
       return;
     }
     try {
       let body;
       if (post) {
+        submitted = true;
         const chunks = [];
         let size = 0;
         for await (const chunk of req) {
@@ -143,10 +146,10 @@ async function observeEnrollment(origin, namespaceId, name, enroll) {
         observed = createHash("sha256").update(input.secret).digest("hex");
       }
       const target = request(
-        new URL(req.url, origin),
+        endpoint,
         {
-          method: req.method,
-          headers: { ...req.headers, host: new URL(origin).host },
+          method: post ? "POST" : "GET",
+          headers: { ...req.headers, host: endpoint.host },
         },
         (upstream) => {
           res.writeHead(upstream.statusCode, upstream.headers);
