@@ -19,6 +19,9 @@ returns the saved `AgentRevision`. Stop sets
 `desiredRuntimeState` to `stopped`. Lists require each Agent's exact `read`.
 See [API schemas, envelopes, and permissions](api.md).
 
+[Gateway import](../flows/agent-provisioning.md#2-occ-admits-one-job) requires
+a verified preview. Bundled Compute Drivers refuse it before provisioning.
+
 Set `platformDrivers` to select [Platform Drivers](drivers/platform.md) by ID. PATCH accepts this field alone.
 
 An Agent can select a [Gateway channel Network proxy](agents/network-proxy.md) for its next deployment.
