@@ -246,16 +246,17 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       return Object.freeze({ outcome: "permanent" as const, code: "PROVISIONING_FAILED" });
     }
     try {
+      // A previous dispatch may have landed before the Gateway import expired. Read and
+      // settle only that exact effect before deciding whether the job may advance.
+      if (record.revisionId === undefined) {
+        record = await reconcileProvisioningEffect(record, runEffect);
+      }
       if (record.plan.gatewayRestore !== undefined) {
         await transactions.transact((state) => state.provisioning.requireLiveGatewayJob(claim));
       }
       if (record.revisionId !== undefined) {
         return await observeProvisioningDeployment(claim, record, runEffect);
       }
-      // Inspect an external write that an earlier attempt left unsettled before this attempt's
-      // first fence, so a permanent refusal fails the work instead of retrying it as an unknown
-      // outcome (finding 815). reconcileProvisioningEffect says why that order is safe.
-      record = await reconcileProvisioningEffect(record, runEffect);
       record = await checkpointAgentProvisioning(claim, {
         completedPhase: record.completedPhase,
         status: "running",
@@ -293,8 +294,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
               runEffect,
             );
           } else {
-            const pendingTransport = await beginProvisioningEffect(claim, effect);
-            await runEffect(async () => {
+            await runEffect(async (signal) => {
+              const pendingTransport = await beginProvisioningEffect(claim, effect);
+              signal.throwIfAborted();
               const transportResult = await runtimeCredentialOperation(() =>
                 driver.provisionAgentRuntimeCredentials!({ namespace, agent }, {}),
               );
@@ -726,7 +728,12 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
   ): Promise<Readonly<AgentProvisioningRecord>> {
     return transactions.transact(async (state) => {
       await fenceAgentProvisioning(state, claim);
-      return state.provisioning.beginEffect(claim, effect);
+      const pending = await state.provisioning.beginEffect(claim, effect);
+      if (pending.plan.gatewayRestore !== undefined) {
+        // Expiry while recording the dispatch rolls back its marker; it was never sent.
+        await state.provisioning.requireLiveGatewayJob(claim);
+      }
+      return pending;
     });
   }
 
@@ -840,21 +847,22 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         "The pending Configuration provisioning effect outcome is unknown.",
       );
     }
-    // The fence stamps updated_at on the database clock, the clock that stamped startedAt.
-    const fenced = await transactions.transact((state) => fenceAgentProvisioning(state, claim));
-    if (!provisioningPendingEffectMatches(fenced, effect)) {
-      throw new DependencyUnavailableError(
-        "The pending Configuration provisioning effect outcome is unknown.",
-      );
-    }
-    const remainingMs =
-      startedAt.getTime() + PROVISIONING_CONFIGURATION_SETTLE_MS - fenced.updatedAt.getTime();
-    if (remainingMs > 0) {
-      throw new ProvisioningConfigurationSettlingError(
-        Math.min(Math.ceil(remainingMs), PROVISIONING_CONFIGURATION_SETTLE_MS),
-      );
-    }
-    return runEffect(async () => {
+    return runEffect(async (signal) => {
+      // Fence the resend after claim renewal. updated_at and startedAt use the database clock.
+      const fenced = await transactions.transact((state) => fenceAgentProvisioning(state, claim));
+      if (!provisioningPendingEffectMatches(fenced, effect)) {
+        throw new DependencyUnavailableError(
+          "The pending Configuration provisioning effect outcome is unknown.",
+        );
+      }
+      const remainingMs =
+        startedAt.getTime() + PROVISIONING_CONFIGURATION_SETTLE_MS - fenced.updatedAt.getTime();
+      if (remainingMs > 0) {
+        throw new ProvisioningConfigurationSettlingError(
+          Math.min(Math.ceil(remainingMs), PROVISIONING_CONFIGURATION_SETTLE_MS),
+        );
+      }
+      signal.throwIfAborted();
       try {
         await driverOperation(() => driver.createExact!(configuration));
       } catch (error) {
@@ -1096,7 +1104,11 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       );
     }
     const driver = runtimeCredentials.runtimeCredentialComputeDriver("provision");
-    if (drivers?.compute !== driver.id) {
+    if (
+      drivers?.compute !== driver.id ||
+      (record.plan.gatewayRestore !== undefined &&
+        asRecord(record.plan.gatewayRestore)?.computeImplementation !== driver.implementation)
+    ) {
       return record;
     }
     const { namespace, agent } = await transactions.read(async (state) => {
@@ -1191,8 +1203,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
             );
           }
         } else {
-          const started = await beginProvisioningEffect(claim, effect);
-          await runEffect(async () => {
+          await runEffect(async (signal) => {
+            const started = await beginProvisioningEffect(claim, effect);
+            signal.throwIfAborted();
             const created = await driverOperation(() => driver.createExact!(configuration));
             await settleProvisioningEffect(claim.idempotencyKey, started, effect);
             return created;

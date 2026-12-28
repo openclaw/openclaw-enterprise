@@ -22,7 +22,10 @@ import type {
   AgentProvisioningRepository,
   CreateAgentProvisioningRecord,
 } from "../ports/agent-provisioning.ts";
-import { beginProvisioningEffectProgress } from "../provisioning-effects.ts";
+import {
+  beginProvisioningEffectProgress,
+  withUnrecordedProvisioningConfiguration,
+} from "../provisioning-effects.ts";
 import {
   copyProvisioningRecord,
   phaseAtLeast,
@@ -289,6 +292,25 @@ export function postgresProvisioning(
     };
   }
 
+  // The only post-deadline checkpoint is compensation: replace the exact settled create
+  // with its own deletion mark. No phase, resource, status, or unrelated progress may change.
+  function marksUnrecordedConfiguration(
+    progress: Readonly<Record<string, unknown>>,
+    next: AgentProvisioningCheckpoint,
+  ): boolean {
+    const receipt = recordValue(progress.effectReceipt);
+    return (
+      receipt?.kind === "configuration" &&
+      typeof receipt.targetId === "string" &&
+      pendingEffectMatchesReceipt(progress) &&
+      isDeepStrictEqual(next, {
+        completedPhase: "admitted",
+        status: "running",
+        progress: withUnrecordedProvisioningConfiguration(progress, receipt.targetId),
+      })
+    );
+  }
+
   async function writeCheckpoint(
     claim: WorkClaim,
     checkpoint: AgentProvisioningCheckpoint,
@@ -345,7 +367,9 @@ export function postgresProvisioning(
                  AND provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
                  AND provisioning.progress = $9::jsonb
                  AND (NOT (provisioning.plan ? 'gatewayRestore')
-                      OR (provisioning.plan->'gatewayRestore'->>'deadlineAt')::timestamptz > clock_timestamp())
+                      OR (provisioning.plan->'gatewayRestore'->>'deadlineAt')::timestamptz > clock_timestamp()
+                      OR ($10::boolean AND provisioning.status = 'running'
+                          AND provisioning.completed_phase = 'admitted' AND provisioning.configuration_id IS NULL))
                RETURNING provisioning.*
              ), completed_work AS (
                UPDATE occ.controller_work AS work
@@ -375,10 +399,26 @@ export function postgresProvisioning(
           next.revisionId ?? null,
           next.progress === undefined ? null : JSON.stringify(next.progress),
           JSON.stringify(current.progress),
+          marksUnrecordedConfiguration(current.progress, next),
         ],
       ),
     );
     if (updated[0] === undefined) {
+      // If the deadline crossed during this write, the *owner* must still record failure
+      // and compensate. Never grant that authority on a missing lease or changed progress.
+      if (current.plan.gatewayRestore !== undefined) {
+        const expired = await client.query(
+          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}
+           SELECT 1 FROM owner JOIN occ.agent_provisioning_work AS provisioning
+             ON provisioning.work_id = owner.idempotency_key
+           WHERE provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
+             AND provisioning.progress = $3::jsonb AND ${RESTORE_REMAINING_MS} <= 0`,
+          [claim.idempotencyKey, claim.claimToken, JSON.stringify(current.progress)],
+        );
+        if (expired.rowCount === 1) {
+          throw new ResourceStateConflictError(GATEWAY_RESTORE_EXPIRED);
+        }
+      }
       throw new WorkClaimLostError();
     }
     const completedWork = updated[0].completed_work;

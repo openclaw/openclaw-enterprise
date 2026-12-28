@@ -15,6 +15,7 @@ import {
   claimProvisioningWork,
   handedOff,
   provisioningError,
+  readPendingEffect,
   required,
   storedProvisioningCounts,
   type Fixture,
@@ -252,17 +253,7 @@ export async function exerciseGatewayImportHandoff(
       });
       // Let the real database deadline pass while reconcile is stopped. The reservation
       // stays held; its first revision cannot be prepared, even after restart.
-      await waitFor(
-        "the job retention deadline",
-        async () => {
-          const result = await fixture.pool.query<{ expired: boolean }>(
-            "SELECT clock_timestamp() >= $1::timestamptz AS expired",
-            [preview.stagingRetainedUntil],
-          );
-          return result.rows[0]?.expired || undefined;
-        },
-        { timeoutMs: 25_000, intervalMs: 100 },
-      );
+      await waitForImportDeadline(fixture, preview.stagingRetainedUntil);
       await assert.rejects(binding, /job deadline has passed/u);
       const beforeReplay = selected;
       assert.equal(
@@ -299,9 +290,20 @@ export async function exerciseGatewayImportHandoff(
       compute.provisionAgentRuntimeCredentials = transport;
       await fixture.stopWorker();
     }
+    compute.selectInitialStateWorkspace = async () => ({ workspaceManifestDigest });
+    for (const effect of ["configuration", "transport"] as const) {
+      const preview = await seed({
+        stagingRetainedUntil: new Date(Date.now() + 10_000).toISOString(),
+      });
+      const { data, status, body } = fixture.readResponse(
+        AgentProvisioningResponse,
+        await send(applyTo(preview)),
+      );
+      assert.equal(status, 202, JSON.stringify(body));
+      await exerciseExpiredDispatch(fixture, compute, preview, data.provisioning.workId, effect);
+    }
     // Each outcome uses a new admission and a live first revision. The provider only models
     // receipt decisions: OCC's routing, authorization, queue and release are the subjects.
-    compute.selectInitialStateWorkspace = async () => ({ workspaceManifestDigest });
     for (const outcome of [
       "reject-activation",
       "terminal-during-verification",
@@ -335,6 +337,125 @@ export async function exerciseGatewayImportHandoff(
     } else {
       delete compute.selectInitialStateWorkspace;
     }
+  }
+}
+
+async function waitForImportDeadline(fixture: Fixture, deadline: string) {
+  await waitFor(
+    "the job retention deadline",
+    async () => {
+      const result = await fixture.pool.query<{ expired: boolean }>(
+        "SELECT clock_timestamp() >= $1::timestamptz AS expired",
+        [deadline],
+      );
+      return result.rows[0]?.expired || undefined;
+    },
+    { timeoutMs: 25_000, intervalMs: 100 },
+  );
+}
+
+// Lose only the provider's reply. Its write lands while the import is live, so the next
+// real claim must inspect and settle it after expiry without starting another effect.
+async function exerciseExpiredDispatch(
+  fixture: Fixture,
+  compute: ReturnType<typeof createRuntimeComputeDriver>,
+  preview: FrozenGatewayImportPreview,
+  workId: string,
+  kind: "configuration" | "transport",
+) {
+  const { namespaceId } = preview;
+  fixture.cancelQueuedWorkAtTeardown(workId, "Gateway effect recovery case ended");
+  const { configurationDriver } = fixture;
+  const create = required(configurationDriver.createExact);
+  const transport = compute.provisionAgentRuntimeCredentials;
+  const landed = callbackGate<string>(`the ${kind} write landed`);
+  const release = Promise.withResolvers<void>();
+  let writes = 0;
+  async function loseReply(targetId: string): Promise<never> {
+    writes++;
+    landed.resolve(targetId);
+    await release.promise;
+    throw new Error("Fixture lost the provider response.");
+  }
+  const job = () => fixture.state.read((view) => view.provisioning.findWithWork(workId));
+  try {
+    if (kind === "configuration") {
+      configurationDriver.createExact = async function (document) {
+        const stored = await create.call(this, document);
+        return document.namespaceId === namespaceId ? loseReply(document.id) : stored;
+      };
+    } else {
+      compute.provisionAgentRuntimeCredentials = async function (binding, input) {
+        const stored = await transport.call(this, binding, input);
+        return binding.namespace.id === namespaceId ? loseReply(binding.agent.id) : stored;
+      };
+    }
+    await fixture.startWorker();
+    const targetId = await landed.reached();
+    const started = required(await job());
+    const pending = readPendingEffect(started.record.progress.pendingEffect);
+    assert.partialDeepStrictEqual(pending, { kind, targetId });
+    assert.ok(pending.owner);
+    assert.equal(started.record.progress.effectReceipt, undefined);
+    if (kind === "transport") {
+      fixture.cancelProvisioningAtTeardown(namespaceId, targetId);
+    }
+    await waitForImportDeadline(fixture, preview.stagingRetainedUntil);
+    release.resolve();
+    const failed = await waitFor(`expired import to settle its ${kind} write`, async () => {
+      const current = required(await job());
+      return current.work?.state === "failed_permanent" ? current : undefined;
+    });
+    assert.equal(failed.work?.reasonCode, "PROVISIONING_REJECTED");
+    assert.equal(failed.work?.attemptCount, 2, "recovery must not exhaust unknown-outcome retries");
+    assert.equal(failed.record.status, "failed");
+    assert.equal(failed.record.revisionId, undefined);
+    assert.equal(writes, 1);
+    if (kind === "configuration") {
+      // Settlement gave compensation, not forward provisioning, ownership of the document.
+      assert.equal(failed.record.completedPhase, "admitted");
+      assert.equal(failed.record.agentId, undefined);
+      assert.equal(failed.record.configurationId, undefined);
+      assert.equal(failed.record.progress.pendingEffect, undefined);
+      assert.equal(failed.record.progress.effectReceipt, undefined);
+      assert.equal(failed.record.progress.unrecordedConfigurationId, undefined);
+      await assert.rejects(
+        configurationDriver.read({ id: targetId, namespaceId }),
+        /does not exist/u,
+      );
+    } else {
+      assert.equal(failed.record.completedPhase, "configuration");
+      assert.equal(failed.record.agentId, targetId);
+      assert.deepEqual(failed.record.progress.effectReceipt, {
+        kind,
+        owner: pending.owner,
+        targetId,
+      });
+      assert.ok(
+        compute.calls.some(
+          (call) =>
+            call.operation === "getAgentRuntimeCredentialStatus" && call.agentId === targetId,
+        ),
+      );
+      assert.deepEqual(
+        await fixture.state.read((view) =>
+          view.revisions.listRevisionMetadata(namespaceId, targetId),
+        ),
+        [],
+      );
+    }
+    assert.equal(
+      await fixture.state.read((view) =>
+        view.provisioning.hasPendingNamespaceProvisioning(namespaceId),
+      ),
+      false,
+      "a terminal job with a reconciled write no longer holds Namespace deletion",
+    );
+  } finally {
+    release.resolve();
+    await fixture.stopWorker();
+    configurationDriver.createExact = create;
+    compute.provisionAgentRuntimeCredentials = transport;
   }
 }
 
