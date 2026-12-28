@@ -1443,84 +1443,101 @@ void test("Back to a scrolled Agents list restores its position and row focus af
   assert.ok(await hasFocus(second));
   assert.equal(await page.evaluate(() => globalThis.scrollY), scrolled);
   const listRead = `**/namespaces/${namespace.id}/agents`;
-  const jumpBack = async () => {
+  const jump = async (delta: number) => {
     await Promise.all([
       page.waitForRequest(listRead),
-      page.evaluate(() => globalThis.history.go(-2)),
+      page.evaluate((by) => globalThis.history.go(by), delta),
     ]);
+  };
+  const jumpBack = async () => {
+    await jump(-2);
     await list.waitFor();
+    assert.ok(await hasFocus(target));
+    assert.equal(await page.evaluate(() => globalThis.scrollY), scrolled);
+    await list.getByText(READING).first().waitFor({ state: "detached" });
   };
   await jumpBack();
-  assert.ok(await hasFocus(target));
 
-  // Change a non-target name to force a rebuild without changing the row count
-  // or target. Each changed reply is still a valid Agent collection response.
-  let generation = 0;
+  // Hold and answer the same GET. A separate hold that continues the request
+  // would bypass the changed response. Keep the name stable across rechecks.
+  const first = required(agents[0]);
+  let reply = { name: first.name, ready: Promise.resolve() };
   await page.route(listRead, async (route) => {
-    if (route.request().method() !== "GET" || generation === 0) {
+    if (route.request().method() !== "GET") {
+      await route.fallback();
+      return;
+    }
+    const { name, ready } = reply;
+    await ready;
+    if (name === first.name) {
       await route.fallback();
       return;
     }
     await fulfillPatchedJson(route, AgentListResponse, (body) => ({
       ...body,
-      data: body.data.map((item) =>
-        item.id === required(agents[0]).id ? { ...item, name: `${item.name} ${generation}` } : item,
-      ),
+      data: body.data.map((item) => (item.id === first.id ? { ...item, name } : item)),
     }));
   });
-  for (const rebuild of [false, true]) {
-    for (const duringRefocus of [false, true]) {
-      for (const move of [false, true]) {
-        if (rebuild) {
-          generation += 1;
-        }
-        const rows = await holdRowReads(t, page, namespace);
-        const read = await holdRequests(t, page, listRead, { once: true, method: "GET" });
-        const forward = async () => {
-          await page.evaluate(() => globalThis.history.go(2));
-          await read.requested;
+  const assertPlace = async (move: boolean) => {
+    assert.equal(await page.evaluate(() => globalThis.scrollY), move ? 0 : scrolled);
+    if (move) {
+      assert.equal(await list.locator(":focus").count(), 0, "no off-screen row takes focus");
+    } else {
+      assert.ok(await hasFocus(second), "an undisturbed return restores its link");
+    }
+  };
+
+  // A jump during a foreground check already rebuilds an unchanged list.
+  // Separately, change a non-target row on each ordinary return to force a rebuild.
+  for (const path of ["reuse", "refocus", "changed"] as const) {
+    for (const move of [false, true]) {
+      const suffix = move ? "B" : "A";
+      const name = path === "changed" ? `${first.name} ${suffix}` : first.name;
+      const expected = [{ name }, ...agents.slice(1)];
+      const pending = Object.fromEntries(expected.map((agent) => [agent.name, READING]));
+      const rows = await holdRowReads(t, page, namespace);
+      const forward = async () => {
+        const gate = Promise.withResolvers<void>();
+        reply = { name, ready: gate.promise };
+        try {
+          await jump(2);
           if (move) {
             await page.keyboard.press("Home");
             await page.waitForFunction(() => globalThis.scrollY === 0);
           }
-          read.release();
-          await list.waitFor();
-        };
-        if (duringRefocus) {
-          // popstate during a foreground check also runs the late refocus path.
-          await refocusHeld(t, page, forward);
-        } else {
-          await forward();
+        } finally {
+          gate.resolve();
         }
-        // Traversal during a foreground check already rebuilds, even with unchanged reads.
-        assert.equal(await viewTag(page), rebuild || duringRefocus ? null : "kept");
-        const assertPlace = async () => {
-          assert.equal(await page.evaluate(() => globalThis.scrollY), move ? 0 : scrolled);
-          if (move) {
-            assert.equal(await list.locator(":focus").count(), 0, "no off-screen row takes focus");
-          } else {
-            assert.ok(await hasFocus(second), "an undisturbed return restores its link");
-          }
-        };
-        await assertPlace();
-        // Late row replies and another refocus must not reclaim an abandoned link.
-        await refocusHeld(t, page);
-        rows.release();
-        await page.getByText(READING).first().waitFor({ state: "detached" });
-        await assertPlace();
-        if (move) {
-          const url = page.url();
-          await page.keyboard.press("Enter");
-          assert.equal(page.url(), url);
-          // Set up the next independent return only after checking the untouched focus.
-          await page.evaluate((y) => globalThis.scrollTo(0, y), scrolled);
-          await second.focus();
-        }
-        await tagView(page);
-        await jumpBack();
-        assert.ok(await hasFocus(target));
-        assert.equal(await page.evaluate(() => globalThis.scrollY), scrolled);
+        await list.waitFor();
+      };
+      if (path === "refocus") {
+        await refocusHeld(t, page, forward);
+      } else {
+        await forward();
       }
+      await rows.revisions.requested;
+      assert.equal(await viewTag(page), path === "reuse" ? "kept" : null);
+      assert.deepEqual(await deploymentCells(page), pending);
+      await assertPlace(move);
+
+      // A later recheck restarts the row reads. Observe the pending rows and
+      // their successful replies before checking that focus and scroll stayed put.
+      await Promise.all([page.waitForRequest(revisionsRead(namespace)), refocusHeld(t, page)]);
+      assert.deepEqual(await deploymentCells(page), pending);
+      rows.release();
+      await list.getByText(READING).first().waitFor({ state: "detached" });
+      await assertCompletedDeployments(page, expected);
+      await assertPlace(move);
+      if (move) {
+        const url = page.url();
+        await page.keyboard.press("Enter");
+        assert.equal(page.url(), url);
+        // Set up the next independent return only after checking the untouched focus.
+        await page.evaluate((y) => globalThis.scrollTo(0, y), scrolled);
+        await second.focus();
+      }
+      await tagView(page);
+      await jumpBack();
     }
   }
 });
