@@ -1346,6 +1346,56 @@ test("A marketplace edit keeps the next checkbox under a single press", async (t
   await preview({ marketplaceEntry: "reviews", description: "weekly-set reviews" });
 });
 
+test("A single press previews the edited marketplace selection in Agent Plugins", async (t) => {
+  const { fixture, namespace, agent } = await catalogAgent(t);
+  const { page } = await newPage(t, fixture, { browser });
+  await page.setViewportSize({ width: 1440, height: 1300 });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByText("Import plugin", { exact: true }).click();
+  const form = page.locator("details.plugin-import");
+  const archive = await marketplaceArchive();
+  await form.getByLabel("Package archive").setInputFiles({
+    name: "plugins.tar",
+    mimeType: "application/x-tar",
+    buffer: archive,
+  });
+  const preview = form.getByRole("button", { name: "Preview package", exact: true });
+  await preview.click();
+  await form.getByRole("button", { name: "Details for reports" }).click();
+  const reports = page.getByRole("checkbox", { name: "reports", exact: true });
+  const description = form.getByRole("listitem").filter({ has: reports }).getByLabel("Description");
+  await description.fill("weekly-set reports");
+  await reports.check();
+  await form.getByRole("checkbox", { name: "reviews", exact: true }).uncheck();
+  await form.getByRole("searchbox", { name: "Search marketplace" }).fill("weekly-set");
+  await description.fill("Other reports");
+
+  // Keep the pointer still from press to release, even if blur changes the layout.
+  const url = `${fixture.origin}/namespaces/${namespace.id}/plugin-releases/preview`;
+  const previews: Request[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url() === url) {
+      previews.push(request);
+    }
+  });
+  await preview.evaluate((button) => button.scrollIntoView({ block: "end" }));
+  await preview.hover();
+  assert.ok(await hasFocus(description));
+  await page.mouse.down();
+  await expectMarketplaceFocus(page, preview);
+  assert.ok(await preview.evaluate((button) => button.matches(":hover")));
+  const reply = responseTo(page, "POST", url);
+  await page.mouse.up();
+  const response = await reply;
+  assert.equal(response.status(), 200, await response.text());
+  await form.getByRole("heading", { name: "Review plugin", exact: true }).waitFor();
+  assert.equal(previews.length, 1);
+  assert.deepEqual(response.request().postDataJSON(), {
+    archiveBase64: archive.toString("base64"),
+    selections: [{ marketplaceEntry: "reports", description: "Other reports" }],
+  });
+});
+
 test("Canceling a marketplace press does not redirect later focus", async (t) => {
   const { page, check, row, search, matching, preview } = await filteredMarketplace(
     t,

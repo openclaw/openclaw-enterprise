@@ -425,7 +425,7 @@ export function marketplacePicker(
     heading.focus({ preventScroll: true });
   }
   search.addEventListener("input", filter);
-  panel.addEventListener("pointerdown", ({ button, isPrimary, pointerId }) => {
+  function holdFocusedRow({ button, isPrimary, pointerId }: PointerEvent) {
     if (!isPrimary || button !== 0 || heldRow) {
       return;
     }
@@ -449,7 +449,7 @@ export function marketplacePicker(
     window.addEventListener("pointerup", release, capture);
     window.addEventListener("pointercancel", release, capture);
     window.addEventListener("blur", release, { signal: press.signal });
-  });
+  }
   all.addEventListener("change", () => {
     for (const item of matchingRows().available) {
       item.include(all.checked);
@@ -464,6 +464,7 @@ export function marketplacePicker(
       return selectedRows().length;
     },
     selected: () => selectedRows().map((item) => item.selection()),
+    holdFocusedRow,
     renderResults,
   };
 }
