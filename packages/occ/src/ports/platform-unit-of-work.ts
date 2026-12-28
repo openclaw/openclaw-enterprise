@@ -259,6 +259,7 @@ export function bindPlatformUnitOfWork(
       "create",
       "beginEffect",
       "checkpoint",
+      "requireLiveGatewayJob",
       "completeGatewayRestore",
       "recordFailure",
       "settleEffect",

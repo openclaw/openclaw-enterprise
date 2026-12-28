@@ -42,6 +42,8 @@ export interface AgentGatewayRestoreBinding {
   readonly initialState: ComputeInitialStateReference;
   readonly firstRevisionId?: string;
   readonly deadlineAt: string;
+  /** Time remaining on PostgreSQL's clock for a held restore. Released work no longer uses staging. */
+  readonly remainingMs?: number;
   readonly status: "held" | "released";
 }
 

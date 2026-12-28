@@ -295,13 +295,19 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     if (!dependencies.transactions.hasContext()) {
       await dependencies.transactions.read(async (state) => {
         const job = await state.provisioning.findByAgent(captured.namespaceId, captured.agentId);
-        if (job?.plan.gatewayRestore !== undefined && job.status !== "succeeded") {
+        if (job?.plan.gatewayRestore !== undefined) {
           await dependencies.authority.authorize(principalId, "deploy", {
             kind: "agent",
             namespaceId: captured.namespaceId,
             id: captured.agentId,
           });
-          throw new ResourceStateConflictError(GATEWAY_IMPORT_HELD);
+          const binding = await state.provisioning.findGatewayRestoreBinding(
+            captured.namespaceId,
+            captured.agentId,
+          );
+          if (binding?.status !== "released") {
+            throw new ResourceStateConflictError(GATEWAY_IMPORT_HELD);
+          }
         }
       });
     }

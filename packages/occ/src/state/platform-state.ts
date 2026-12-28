@@ -4633,6 +4633,7 @@ function repositories(
       create: provisioningUnavailable,
       beginEffect: provisioningUnavailable,
       checkpoint: provisioningUnavailable,
+      requireLiveGatewayJob: provisioningUnavailable,
       completeGatewayRestore: provisioningUnavailable,
       recordFailure: provisioningUnavailable,
       settleEffect: provisioningUnavailable,

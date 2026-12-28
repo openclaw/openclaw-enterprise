@@ -1,5 +1,6 @@
 import type { WorkClaim } from "../controller-work.ts";
 import {
+  GATEWAY_IMPORT_HELD,
   GATEWAY_RESTORE_EXPIRED,
   type FrozenGatewayImportPreview,
   type GatewayImportPreviewKey,
@@ -32,7 +33,6 @@ import {
   validateProvisioningReplay,
 } from "./agent-provisioning.ts";
 import {
-  boolean,
   timestamp,
   decodeQueryRows,
   jsonObject,
@@ -66,6 +66,44 @@ const PROVISIONING_CLAIM_OWNER_CTE = `owner AS MATERIALIZED (
     AND work.lease_expires_at > clock_timestamp()
   FOR UPDATE OF work
 )`;
+
+const RESTORE_REMAINING_MS = `(1000 * extract(epoch FROM (
+  (provisioning.plan->'gatewayRestore'->>'deadlineAt')::timestamptz - clock_timestamp()
+)))::double precision`;
+
+// Both rows matter: queue exhaustion after handoff can leave provisioning marked running.
+// This is a plain joined read for revision workers; do not take a second claim lock.
+function gatewayRestoreLifecycle(row: PostgresRow) {
+  const status = text(row, "status");
+  const queue = optionalText(row, "queue_state");
+  const firstRevisionId = optionalText(row, "revision_id");
+  const handedOff = text(row, "completed_phase") === "handoff";
+  if (
+    handedOff &&
+    firstRevisionId &&
+    status === "succeeded" &&
+    queue === "succeeded" &&
+    row.reason_code === "PROVISIONING_HANDOFF"
+  ) {
+    return { status: "released" } as const;
+  }
+  if (
+    (status !== "running" && status !== "queued") ||
+    (queue !== "claimed" && queue !== "queued") ||
+    handedOff !== (firstRevisionId !== undefined) ||
+    (handedOff && status !== "running")
+  ) {
+    throw new ResourceStateConflictError(GATEWAY_IMPORT_HELD);
+  }
+  const remainingMs = row.remaining_ms;
+  if (typeof remainingMs !== "number" || !Number.isFinite(remainingMs)) {
+    throw new PersistedStateInvalidError("The Gateway import job deadline is invalid.");
+  }
+  if (remainingMs <= 0) {
+    throw new ResourceStateConflictError(GATEWAY_RESTORE_EXPIRED);
+  }
+  return { status: "held", remainingMs } as const;
+}
 
 function provisioningRecordFromRow(row: PostgresRow): Readonly<AgentProvisioningRecord> {
   const status = text(row, "status");
@@ -392,14 +430,17 @@ export function postgresProvisioning(
     findGatewayRestoreBinding: async (namespaceId, agentId) => {
       const rows = decodeQueryRows(
         await client.query(
-          `SELECT status, revision_id, plan->'gatewayRestore'->>'restoreId' AS restore_id,
+          `SELECT provisioning.status, provisioning.completed_phase, provisioning.revision_id,
+                work.state AS queue_state, work.reason_code,
+                plan->'gatewayRestore'->>'restoreId' AS restore_id,
                 plan->'gatewayRestore'->>'archiveDigest' AS archive_digest,
                 plan->'gatewayRestore'->>'imageDigest' AS image_digest,
                 plan->'gatewayRestore'->>'workspaceManifestDigest' AS workspace_manifest_digest,
                 plan->'gatewayRestore'->>'deadlineAt' AS deadline_at,
-                (plan->'gatewayRestore'->>'deadlineAt')::timestamptz > clock_timestamp() AS job_live
-         FROM occ.agent_provisioning_work
-         WHERE namespace_id = $1 AND agent_id = $2 AND plan ? 'gatewayRestore'`,
+                ${RESTORE_REMAINING_MS} AS remaining_ms
+         FROM occ.agent_provisioning_work AS provisioning
+         LEFT JOIN occ.controller_work AS work ON work.idempotency_key = provisioning.work_id
+         WHERE provisioning.namespace_id = $1 AND provisioning.agent_id = $2 AND plan ? 'gatewayRestore'`,
           [namespaceId, agentId],
         ),
       );
@@ -408,12 +449,8 @@ export function postgresProvisioning(
         return undefined;
       }
       const firstRevisionId = optionalText(row, "revision_id");
-      const released = text(row, "status") === "succeeded";
-      if (!released && !boolean(row, "job_live")) {
-        // Expiry refuses preparation of the first revision. It never drops or releases its hold.
-        throw new ResourceStateConflictError(GATEWAY_RESTORE_EXPIRED);
-      }
       return {
+        ...gatewayRestoreLifecycle(row),
         deadlineAt: text(row, "deadline_at"),
         initialState: {
           namespaceId,
@@ -424,7 +461,6 @@ export function postgresProvisioning(
           workspaceManifestDigest: text(row, "workspace_manifest_digest"),
         },
         ...(firstRevisionId === undefined ? {} : { firstRevisionId }),
-        status: released ? "released" : "held",
       };
     },
     findWithWork: async (workId) => {
@@ -605,6 +641,23 @@ export function postgresProvisioning(
       return provisioningRecordFromRow(updated[0]);
     },
     checkpoint: (claim, checkpoint) => writeCheckpoint(claim, checkpoint),
+    requireLiveGatewayJob: async (claim) => {
+      const [row] = decodeQueryRows(
+        await client.query(
+          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}
+         SELECT provisioning.status, provisioning.completed_phase, provisioning.revision_id,
+                owner.state AS queue_state, owner.reason_code, ${RESTORE_REMAINING_MS} AS remaining_ms
+         FROM owner JOIN occ.agent_provisioning_work AS provisioning
+           ON provisioning.work_id = owner.idempotency_key
+         WHERE provisioning.plan ? 'gatewayRestore'`,
+          [claim.idempotencyKey, claim.claimToken],
+        ),
+      );
+      if (!row) {
+        throw new WorkClaimLostError();
+      }
+      gatewayRestoreLifecycle(row);
+    },
     completeGatewayRestore: (claim, revisionId) =>
       writeCheckpoint(
         claim,

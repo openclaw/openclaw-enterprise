@@ -114,6 +114,8 @@ export interface AgentProvisioningRepository extends AgentProvisioningReadReposi
     claim: WorkClaim,
     checkpoint: AgentProvisioningCheckpoint,
   ): Promise<Readonly<AgentProvisioningRecord>>;
+  /** Fence a Gateway worker on its exact live claim, committed lifecycle and database deadline. */
+  requireLiveGatewayJob(claim: WorkClaim): Promise<void>;
   /** Only after Compute verifies both receipts for the bound first revision. */
   completeGatewayRestore(
     claim: WorkClaim,

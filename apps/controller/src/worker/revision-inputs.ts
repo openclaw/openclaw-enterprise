@@ -202,7 +202,11 @@ export async function revisionInitialState(
   if (compute.verifyInitialStateReceipts === undefined) {
     return refuseRevisionInputs("GATEWAY_RESTORE_UNSUPPORTED");
   }
-  return { initialState: binding.initialState, verifyOnly: binding.status === "released" } as const;
+  return {
+    initialState: binding.initialState,
+    verifyOnly: binding.status === "released",
+    remainingMs: binding.remainingMs,
+  } as const;
 }
 
 export function createRevisionCredentialResolver(dependencies: RevisionCredentialDependencies) {

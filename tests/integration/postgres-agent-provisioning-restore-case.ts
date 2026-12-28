@@ -4,11 +4,14 @@ import { randomUUID } from "node:crypto";
 import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
+  AgentRevisionResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { callbackGate, waitFor, within } from "../helpers/wait-for.ts";
 import {
+  claimProvisioningWork,
+  handedOff,
   required,
   storedProvisioningCounts,
   type Fixture,
@@ -192,7 +195,10 @@ export async function exerciseGatewayImportHandoff(
         imageDigest,
         workspaceManifestDigest,
       };
-      assert.deepEqual(await binding(), {
+      const reserved = required(await binding());
+      assert.equal(reserved.firstRevisionId, undefined);
+      assert.ok(required(reserved.remainingMs) > 0);
+      assert.partialDeepStrictEqual(reserved, {
         status: "held",
         initialState,
         deadlineAt: preview.stagingRetainedUntil,
@@ -235,7 +241,7 @@ export async function exerciseGatewayImportHandoff(
       await fixture.restartApi();
       const afterRestart = fixture.readResponse(AgentProvisioningResponse, await send(apply));
       assert.equal(afterRestart.data.provisioning.workId, workId);
-      assert.deepEqual(await binding(), {
+      assert.partialDeepStrictEqual(await binding(), {
         status: "held",
         firstRevisionId: revisionId,
         deadlineAt: preview.stagingRetainedUntil,
@@ -290,6 +296,30 @@ export async function exerciseGatewayImportHandoff(
       compute.provisionAgentRuntimeCredentials = transport;
       await fixture.stopWorker();
     }
+    // Each outcome uses a new admission and a live first revision. The provider only models
+    // receipt decisions: OCC's routing, authorization, queue and release are the subjects.
+    compute.selectInitialStateWorkspace = async () => ({ workspaceManifestDigest });
+    for (const outcome of [
+      "reject-activation",
+      "terminal-during-verification",
+      "reject-release",
+      "accept",
+    ] as const) {
+      const live = await seed();
+      const { data, status, body } = fixture.readResponse(
+        AgentProvisioningResponse,
+        await send(applyTo(live)),
+      );
+      assert.equal(status, 202, JSON.stringify(body));
+      await exerciseBoundReceipts(
+        fixture,
+        compute,
+        live,
+        workspaceManifestDigest,
+        data.provisioning,
+        outcome,
+      );
+    }
   } finally {
     proceed.resolve();
     if (originalVerifier) {
@@ -302,5 +332,185 @@ export async function exerciseGatewayImportHandoff(
     } else {
       delete compute.selectInitialStateWorkspace;
     }
+  }
+}
+
+type ReceiptOutcome =
+  "reject-activation" | "terminal-during-verification" | "reject-release" | "accept";
+
+async function exerciseBoundReceipts(
+  fixture: Fixture,
+  compute: ReturnType<typeof createRuntimeComputeDriver>,
+  preview: FrozenGatewayImportPreview,
+  workspaceManifestDigest: string,
+  { workId, url }: { workId: string; url: string },
+  outcome: ReceiptOutcome,
+) {
+  const { namespaceId, restoreId, archiveDigest, imageDigest } = preview;
+  fixture.cancelQueuedWorkAtTeardown(workId, "Gateway receipt case ended");
+  const readStatus = async () =>
+    (await fixture.requestChecked(AgentProvisioningStatusResponse, "GET", url)).data;
+  const resume = Promise.withResolvers<void>();
+  const verified = callbackGate(`${outcome} reached its bound receipt check`);
+  const activate = required(compute.activateRevision);
+  const verify = required(compute.verifyInitialStateReceipts);
+  try {
+    await fixture.startWorker({ stopAtHandoff: workId });
+    const { agentId, revisionId } = await waitFor(
+      "Gateway import to bind its first revision",
+      async () => {
+        const status = await readStatus();
+        assert.notEqual(status.status, "failed", JSON.stringify(status));
+        return status.revisionId ? handedOff(status) : undefined;
+      },
+    );
+    await fixture.stopWorker();
+    fixture.cancelProvisioningAtTeardown(namespaceId, agentId);
+    const binding = () =>
+      fixture.state.read((view) =>
+        view.provisioning.findGatewayRestoreBinding(namespaceId, agentId),
+      );
+    const restore = {
+      namespaceId,
+      agentId,
+      restoreId,
+      archiveDigest,
+      imageDigest,
+      workspaceManifestDigest,
+    };
+    const held = required(await binding());
+    assert.partialDeepStrictEqual(held, {
+      status: "held",
+      firstRevisionId: revisionId,
+      initialState: restore,
+    });
+    assert.ok(required(held.remainingMs) > 0);
+    const resource = `/namespaces/${namespaceId}/agents/${agentId}`;
+    const deploy = () =>
+      fixture.request("POST", `${resource}/deploy`, { body: { development: true } });
+    const reconcile = () =>
+      fixture.state.read((view) =>
+        view.operations.findWork(`agent_revision:${revisionId}:reconcile`),
+      );
+    let activated = false;
+    let verifiedActivation = false;
+    let verifiedRelease = false;
+    compute.activateRevision = async function (revision, context) {
+      if (revision.id === revisionId) {
+        activated = true;
+      }
+      return activate.call(this, revision, context);
+    };
+    compute.verifyInitialStateReceipts = async function (revision, reference, signal) {
+      if (revision.id !== revisionId) {
+        return verify.call(this, revision, reference, signal);
+      }
+      assert.deepEqual(reference, restore);
+      // A completed reconcile and the provisioner's fresh receipt read are independent.
+      // Do not count an activation read as evidence that OCC reverified before release.
+      if ((await reconcile())?.state === "succeeded") {
+        verifiedRelease = true;
+        if (outcome === "reject-release") {
+          verified.resolve();
+          throw new Error("Fixture provider refused the release receipt.");
+        }
+      } else {
+        verifiedActivation = true;
+        if (outcome === "reject-activation") {
+          verified.resolve();
+          throw new Error("Fixture provider refused the activation receipt.");
+        }
+        if (outcome === "terminal-during-verification") {
+          verified.resolve();
+          await within(resume.promise, "terminal transition during receipt read");
+        }
+      }
+    };
+    // The two workers have independent claims. Keep provisioning claimed while reconciliation
+    // waits, then stage a terminal queue row without updating the handoff record.
+    const competingClaim =
+      outcome === "terminal-during-verification"
+        ? await claimProvisioningWork(fixture.pool, workId)
+        : undefined;
+    await fixture.startWorker();
+    if (outcome === "accept") {
+      await waitFor("bound receipts to release Gateway provisioning", async () => {
+        const status = await readStatus();
+        assert.notEqual(status.status, "failed", JSON.stringify(status));
+        return status.status === "succeeded" ? true : undefined;
+      });
+      assert.ok(verifiedActivation && activated && verifiedRelease);
+      assert.partialDeepStrictEqual(await binding(), {
+        status: "released",
+        firstRevisionId: revisionId,
+      });
+      const successor = fixture.readResponse(AgentRevisionResponse, await deploy());
+      assert.equal(successor.status, 202, JSON.stringify(successor.body));
+      assert.equal(successor.data.revision, 2);
+      assert.notEqual(successor.data.id, revisionId);
+    } else {
+      await verified.reached();
+      if (competingClaim) {
+        const failed = await within(
+          fixture.pool.query(
+            `UPDATE occ.controller_work
+           SET state = 'failed_permanent', claim_token = NULL, lease_expires_at = NULL,
+               reason_code = 'LEASE_EXPIRED', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+           WHERE idempotency_key = $1 AND state = 'claimed' AND claim_token = $2::uuid`,
+            [workId, competingClaim.claimToken],
+          ),
+          "terminal provisioning transition blocked by receipt verification",
+        );
+        assert.equal(failed.rowCount, 1);
+        const paired = required(
+          await fixture.state.read((view) => view.provisioning.findWithWork(workId)),
+        );
+        assert.equal(paired.record.status, "running");
+        assert.equal(paired.work?.state, "failed_permanent");
+        await assert.rejects(binding, /held for its confirmed Gateway import/u);
+        resume.resolve();
+      }
+      // Let the real attempt settle before stopping the worker: aborting the verification
+      // from the test would itself prevent activation and mask a missing lifecycle fence.
+      if (outcome === "reject-release") {
+        await waitFor(
+          "release refusal to settle the provisioning attempt",
+          async () =>
+            required(await fixture.state.read((view) => view.operations.findWork(workId))).state !==
+              "claimed" || undefined,
+        );
+        assert.ok(activated && verifiedRelease);
+      } else {
+        await waitFor(
+          "receipt check to settle the revision attempt",
+          async () => required(await reconcile()).state !== "claimed" || undefined,
+        );
+        assert.equal(activated, false);
+      }
+      await fixture.stopWorker();
+      assert.notEqual((await readStatus()).status, "succeeded");
+      assertApiError(await deploy(), 409, "RESOURCE_CONFLICT");
+      // A refused read can be retried. End this case's job so later cases do not run its
+      // remaining provisioning attempts with a different receipt verifier.
+      const queued = await claimProvisioningWork(fixture.pool, workId, { ifQueued: true });
+      if (queued) {
+        await fixture.state.transact((unit) =>
+          unit.provisioning.recordFailure(
+            queued,
+            { completedPhase: "handoff", revisionId },
+            {
+              disposition: "permanent",
+              code: "PROVISIONING_REJECTED",
+              message: "Gateway receipt case ended.",
+            },
+          ),
+        );
+      }
+    }
+  } finally {
+    resume.resolve();
+    await fixture.stopWorker();
+    compute.activateRevision = activate;
+    compute.verifyInitialStateReceipts = verify;
   }
 }

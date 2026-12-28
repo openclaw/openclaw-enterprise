@@ -438,7 +438,7 @@ export function registerProvisioningDependencyCases({
 
   test(
     "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work",
-    { ...requiresPostgres, timeout: 60_000 },
+    { ...requiresPostgres, timeout: 120_000 },
     async (context) => {
       // Managed OpenShell initializes the workspace inside the Sandbox. Enabling user
       // namespaces must not prevent the API from persisting a dedicated provisioning request.

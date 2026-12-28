@@ -15,7 +15,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import { GATEWAY_IMPORT_HELD, GATEWAY_RESTORE_EXPIRED } from "./gateway-import.ts";
+import { GATEWAY_IMPORT_HELD } from "./gateway-import.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import type { HarnessResolver } from "./agent-harness-topology.ts";
 import { normalizeAgentPluginApprovers, normalizeAgentPlugins } from "./agent-plugin-validation.ts";
@@ -215,16 +215,6 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
   const { transactions, configuration: configurations, runtimeCredentials } = dependencies;
   const handoffClaim = new AsyncLocalStorage<ClaimedWork>();
 
-  function requireLiveGatewayJob(record: Readonly<AgentProvisioningRecord>) {
-    if (record.plan.gatewayRestore === undefined) {
-      return;
-    }
-    const deadline = asRecord(record.plan.gatewayRestore)?.deadlineAt;
-    if (typeof deadline !== "string" || !(Date.parse(deadline) > dependencies.now().getTime())) {
-      throw new ResourceStateConflictError(GATEWAY_RESTORE_EXPIRED);
-    }
-  }
-
   async function processAgentProvisioning(
     claim: ClaimedWork,
     resolveHarness: HarnessResolver,
@@ -256,7 +246,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       return Object.freeze({ outcome: "permanent" as const, code: "PROVISIONING_FAILED" });
     }
     try {
-      requireLiveGatewayJob(record);
+      if (record.plan.gatewayRestore !== undefined) {
+        await transactions.transact((state) => state.provisioning.requireLiveGatewayJob(claim));
+      }
       if (record.revisionId !== undefined) {
         return await observeProvisioningDeployment(claim, record, runEffect);
       }
@@ -615,9 +607,10 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     ) {
       throw new ResourceStateConflictError("Compute cannot verify this Gateway import.");
     }
-    await runEffect((signal) =>
-      compute.verifyInitialStateReceipts!(revision, initialState, signal),
-    );
+    await runEffect(async (signal) => {
+      await compute.verifyInitialStateReceipts!(revision, initialState, signal);
+      signal.throwIfAborted();
+    });
     return transactions.transact(async (state) => {
       await dependencies.holdAuthority(state);
       await lockNamespace(state, record.namespaceId);
@@ -630,6 +623,8 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         throw new ResourceStateConflictError("The restored revision is no longer active.");
       }
       await dependencies.authorizeRecord(state, record.actorId, record);
+      // Verification ran outside the transaction; expiry, cancellation or claim loss wins.
+      await state.provisioning.requireLiveGatewayJob(claim);
       // Generic checkpoints cannot release the import, even with a successful deployment.
       const completed = await state.provisioning.completeGatewayRestore(claim, revisionId);
       await auditProvisioningCheckpoint(state, completed);
@@ -716,7 +711,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       }
     }
     await dependencies.authorizeRecord(state, record.actorId, record);
-    requireLiveGatewayJob(record);
+    if (record.plan.gatewayRestore !== undefined) {
+      await state.provisioning.requireLiveGatewayJob(claim);
+    }
     return state.provisioning.checkpoint(claim, {
       completedPhase: record.completedPhase,
       status: "running",
@@ -1350,10 +1347,13 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       claim.actorId === record.actorId &&
       claim.namespaceId === namespaceId &&
       claim.kind === "provisioning";
-    if (record.plan.gatewayRestore !== undefined && record.status !== "succeeded") {
+    if (record.plan.gatewayRestore !== undefined) {
+      const binding = await state.provisioning.findGatewayRestoreBinding(namespaceId, agentId);
       if (
-        !internalHandoff ||
-        (await state.revisions.listRevisionMetadata(namespaceId, agentId)).length !== 0
+        !binding ||
+        (binding.status === "held" &&
+          (!internalHandoff ||
+            (await state.revisions.listRevisionMetadata(namespaceId, agentId)).length !== 0))
       ) {
         throw new ResourceStateConflictError(GATEWAY_IMPORT_HELD);
       }
