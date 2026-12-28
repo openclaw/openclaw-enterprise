@@ -103,18 +103,26 @@ requirements. A local check leaves the runtime comparison open.
   Transfer cleanup to the job. At its deadline stop restore and clean staging;
   never extend preview or admit twice.
 - Add an optional recovery capability to the [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts).
-  Check support before an import can dispatch a Configuration write. Reuse the
+  Check support before consuming the preview. Reuse the
   existing effect identity and store the selected Driver identity. The exact
   create must distinguish confirmed storage with an opaque receipt, definite
   non-dispatch and an unknown outcome. A timeout, lost claim or missing document
   proves neither non-dispatch nor completion. Preserve the original evidence on
   replays. Never clear an earlier uncertain send on a later refusal.
-- Inspect the exact operation after a lost reply. Bind its receipt to the job,
-  Namespace, document and backend instance. Under a live claim, record cleanup
-  before deletion. The Driver verifies the document and atomically checks the
-  stored identity and version on delete. Keep Kubernetes UID and resource version
-  checks inside that Driver. Do not pass backend fields or callbacks to OCC.
-- After expiry, allow only inspection and cleanup of the original write, including
+- On create, persist evidence that binds the operation to the job, Namespace,
+  document and backend object. The Kubernetes Driver reserves the ConfigMap
+  name with an operation marker. It publishes the document and the server-assigned
+  UID together, conditional on the reservation’s UID and resource version.
+  After a lost reply, verify the marker, document and recorded UID against the
+  live object before issuing a receipt. Hold an incomplete reservation or an
+  identical replacement, even if it carries copied markers. Keep backend fields
+  and callbacks out of OCC.
+- Under a live claim, OCC must verify that the pending write has no recorded
+  Configuration or Agent. Check the metadata again when marking cleanup before
+  deletion. The Driver verifies the receipt and document and atomically checks
+  identity and version on delete. Expire a job after OCC records its Agent but
+  before handoff. Verify that the retained Agent’s Configuration stays readable.
+- After expiry, allow only inspection and cleanup of an unrecorded write, including
   retry after a failed delete or exhausted attempts. Never repeat creation,
   reopen staging or hand off a deployment. Reauthorize the initiator and check
   the original Driver. Hold unresolved work and refuse changed documents. Give
@@ -143,7 +151,13 @@ requirements. A local check leaves the runtime comparison open.
 - Bind one confirmed preview to one provisioning request in the same transaction.
   The [worker](../../packages/occ/src/agent-provisioning-worker.ts) creates the
   Configuration and Agent, then passes the restore reference with first revision
-  preparation. No other deployment can start this Agent until restore completes.
+  preparation. At [deploy admission](../../packages/occ/src/agent-deployment-requests.ts),
+  OCC must reject competing requests until activation and provisioning succeed.
+  Only the import worker can submit the first revision under its live claim.
+  Saving its ID does not release the hold. Keep the hold on failed imports.
+  Stall enrollment and try another deployment with valid deploy permission.
+  Require a conflict and no new revision. Repeat after failure. On a successful
+  import, verify that ordinary deployment works after activation.
 - Extend [Sandbox provisioning](../../packages/contracts/src/drivers/sandbox/index.ts)
   separately from the four-file Secret. Require a positive capability check
   before upload. In [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts),

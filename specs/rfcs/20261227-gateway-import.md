@@ -204,8 +204,11 @@ Reserve the Sandbox instance and initialize its workspace without enrollment
 or Harness execution. Bind durable receipts to Agent, archive digest, workspace
 manifest and storage identities. Verify both before starting the enrollment-only
 Gateway. Enroll the reserved instance and recheck its workspace receipt before
-Harness activation. Only then admit authorized users. Hold partial writes or identity changes for recovery;
-never overwrite later work. Recover lost replies from provisioning status.
+Harness activation. Only then admit authorized users. OCC blocks competing
+deployments until activation and provisioning succeed. Saving the first revision
+does not release the hold. Failed imports stay blocked. Hold partial writes or
+identity changes for recovery. Never overwrite later work. Recover lost replies
+from provisioning status.
 Report retained resources, including enrolled Sources. Preserve shared Sources.
 Stop and isolate failed targets before restarting the source.
 
@@ -264,15 +267,17 @@ Configuration receipt with the exact provisioning effect, not in the public stat
 ### Driver contracts
 
 Recommend optional [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts)
-recovery for import. Require support before dispatch. The Driver distinguishes
-an unsent create from an unknown outcome and returns a receipt for a confirmed
-write. After a lost reply, inspect the original operation. Absence alone cannot
-exclude a late write. Only the Driver interprets receipts and conditionally
-deletes the exact unchanged document. Never delete by name or remove a replacement.
+recovery for import. Require support before consuming the preview. Distinguish
+an unsent create from an unknown outcome. On create, bind the operation to the
+backend object’s persistent identity. Issue or recover a receipt only from that
+binding. Matching values cannot identify the original. Absence cannot exclude
+a late write.
 
-OCC authorizes recovery under a live claim. After expiry, retry may inspect or
-finish cleanup only. Keep uncertain or unsupported cases held. Status and retry
-explain expiry, how to obtain a new preview and what to do with a retained Agent.
+After expiry, allow only inspection and cleanup under a live claim. OCC must
+verify that it never recorded the Configuration. Only then may the Driver
+conditionally delete the unchanged original. Preserve recorded Configurations
+and replacements. Hold uncertain cases. Status and retry explain why the job
+expired, how to obtain a new preview and what to do with a retained Agent.
 Ordinary provisioning is unchanged.
 
 Compute owns private staging and the offline restore helper. Check the selected
@@ -327,9 +332,9 @@ Compute and a matching runtime. All criteria remain open.
 - **AC-3:** Apply from a fresh CLI. Lose the reply; replay after cleanup.
   Expect one handle and Agent. Refuse changed choices and expired unused
   previews. Interrupt restore; verify no start on partial state. Stall enrollment;
-  verify no channel traffic through activation. Expire an unsent create, lose a
-  write reply and interrupt cleanup. Verify exact recovery, no late deployment,
-  and preservation of changed or replaced documents.
+  verify no channel traffic or competing deployment through activation. Expire
+  an unsent create, lose a write reply and interrupt cleanup. Verify recovery
+  without late deployment. Preserve recorded, changed and replaced documents.
 - **AC-5:** Verify file bytes for a nested document and approved startup file
   in the real Harness. Keep unapproved instructions and hooks absent. Reject
   changed approval digests; preserve later edits on retry. Refuse unsupported
