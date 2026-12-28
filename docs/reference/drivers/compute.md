@@ -81,20 +81,12 @@ gateway routing. A paired [Sandbox Driver](sandbox.md) can provision Harnesses.
 
 For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-owned `resolve(signal)` and `authorize(signal)` callbacks. Compute owns delivery, launch authorization and cleanup.
 
-`ComputeRevisionContext.initialState` identifies a Gateway restore by its restore ID,
-Namespace, Agent, archive digest, Gateway image digest and workspace manifest digest.
-It contains no archive, workspace files or grant. The bundled Drivers refuse this
-input. Kubernetes Compute has no staging provider that guarantees encryption, a
-hard storage limit and key destruction for each import. Ordinary preparation omits it.
-
-`selectInitialStateWorkspace` validates the complete choice list against an owner-scoped
-preview in protected storage. It returns a digest, not files or permission to start.
-`verifyInitialStateReceipts` reads the Gateway and reserved Sandbox receipts for the
-same revision and current storage identities. It cannot write a missing receipt. The
-worker uses it before activation; Compute must also verify both receipts before it creates
-the first Gateway workload. A successful deployment alone does not release the Agent's
-restore hold. On repair after release, `initialState.verifyOnly` forbids reading staging or
-initializing replacement stores. Later revisions do not receive the import reference.
+`ComputeRevisionContext.initialState` carries the first bound revision’s restore reference, not bytes or grants.
+[Workspace selection](../../flows/agent-provisioning.md#2-occ-admits-one-job) returns a digest;
+[bundled Drivers refuse imports](../../flows/compute-driver-lifecycle-hooks.md#4-validate-launch-contributions-before-starting-a-workload).
+Compute verifies current Gateway and reserved Sandbox receipts before launch;
+[workers recheck before activation and release](../../flows/agent-provisioning.md#4-deployment-becomes-the-lifecycle-owner).
+After release, `verifyOnly` forbids staging reads or storage initialization.
 
 ### Properties
 
