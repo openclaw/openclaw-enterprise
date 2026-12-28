@@ -35,18 +35,18 @@ type gatewayArchiveHeader struct {
 	} `json:"options"`
 }
 
-// Interpret workspace coverage only when resolving includes, not in --check.
-type importManifest struct {
+type gatewayCoveredPaths struct {
+	gatewayConfigPaths
+	Workspaces []string `json:"workspaceDirs"`
+	OAuth      string   `json:"oauthDir"`
+	Agents     []struct {
+		ID     string `json:"agentId"`
+		Source string `json:"sourcePath"`
+	} `json:"agentRoots"`
+}
+
+type gatewayArchiveOwnership struct {
 	gatewayArchiveRoot
-	Paths struct {
-		gatewayConfigPaths
-		Workspaces []string `json:"workspaceDirs"`
-		OAuth      string   `json:"oauthDir"`
-		Agents     []struct {
-			ID     string `json:"agentId"`
-			Source string `json:"sourcePath"`
-		} `json:"agentRoots"`
-	} `json:"paths"`
 	Options struct {
 		IncludeWorkspace bool `json:"includeWorkspace"`
 	} `json:"options"`
@@ -59,6 +59,13 @@ type importManifest struct {
 	} `json:"skipped"`
 }
 
+// Settings preview interprets coverage only for declared includes. Do not
+// make check or settings depend on fields used only by workspace review.
+type importManifest struct {
+	gatewayArchiveOwnership
+	Paths gatewayCoveredPaths `json:"paths"`
+}
+
 func (m gatewayArchiveRoot) payload(source string) string {
 	return m.Root + "/payload/posix" + source
 }
@@ -69,71 +76,100 @@ const maxGatewayArchiveEntries = 16_384
 
 // The verifier reopens a pathname. Stage once so a replacement at the original
 // path cannot change the settings between verification and projection.
-func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) (version string, config map[string]any, err error) {
+func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) (string, map[string]any, error) {
+	var config map[string]any
+	version, err := withImportSnapshot(ctx, archive, nil, func(staged string, header gatewayArchiveHeader, data []byte) error {
+		if !readConfig {
+			return nil
+		}
+		var err error
+		config, err = readGatewayConfig(ctx, staged, header, data, true)
+		return err
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	return version, config, nil
+}
+
+func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiveIndex, inspect func(string, gatewayArchiveHeader, []byte) error) (version string, err error) {
 	// A relative TMPDIR is relative to OCC, not to the verifier's private cwd.
 	tempRoot, err := filepath.Abs(os.TempDir())
 	if err != nil {
-		return "", nil, errors.New("cannot resolve the local temporary directory for backup staging")
+		return "", errors.New("cannot resolve the local temporary directory for backup staging")
 	}
 	dir, err := os.MkdirTemp(tempRoot, "occ-import-*")
 	if err != nil {
-		return "", nil, errors.New("cannot create private backup staging")
+		return "", errors.New("cannot create private backup staging")
 	}
 	defer func() {
 		if os.RemoveAll(dir) != nil {
-			version, config = "", nil
+			version = ""
 			err = errors.New("private backup cleanup failed; inspect the local temporary directory before retrying")
 		}
 	}()
 	staged := filepath.Join(dir, "backup.tar.gz")
 	if err := stageGatewayArchive(ctx, archive, staged); err != nil {
-		return "", nil, err
+		return "", err
 	}
 	// Scan the expanded stream before the verifier can spool SQLite files.
 	// Interpret only the manifest from the copy that passes verification.
 	var manifest gatewayArchiveHeader
-	manifestName, manifestData, err := readGatewayEntry(ctx, staged, func(name string) bool {
+	if index != nil {
+		if err := os.Chmod(staged, 0400); err != nil {
+			return "", errors.New("cannot protect the staged workspace backup")
+		}
+	}
+	manifestName, manifestData, err := readIndexedGatewayEntry(ctx, staged, index, func(name string) bool {
 		return strings.Count(name, "/") == 1 && path.Base(name) == "manifest.json"
 	})
 	if err != nil {
-		return "", nil, fmt.Errorf("OpenClaw could not verify the backup: local archive check failed: %w", err)
+		return "", fmt.Errorf("OpenClaw could not verify the backup: local archive check failed: %w", err)
 	}
 	version, err = verifyGatewayBackupIn(ctx, staged, dir)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if json.Unmarshal(manifestData, &manifest) != nil || manifest.Options.OnlyConfig == nil || *manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
-		return "", nil, errors.New("create a full OpenClaw backup with openclaw backup create --verify, without --only-config")
+		return "", errors.New("create a full OpenClaw backup with openclaw backup create --verify, without --only-config")
 	}
-	if !readConfig {
-		return version, nil, nil
-	}
+	return version, inspect(staged, manifest, manifestData)
+}
+
+func readGatewayConfig(ctx context.Context, staged string, manifest gatewayArchiveHeader, manifestData []byte, resolveIncludes bool) (map[string]any, error) {
 	source := manifest.Paths.Source
 	if source == "" {
 		source = manifest.Paths.Config
 	}
 	if !path.IsAbs(source) || path.Clean(source) != source || strings.Contains(source, "\\") {
-		return "", nil, errors.New("settings preview requires a backup with an absolute POSIX configuration path")
+		return nil, errors.New("settings preview requires a backup with an absolute POSIX configuration path")
 	}
 	target := manifest.payload(source)
 	_, data, err := readGatewayEntry(ctx, staged, func(name string) bool { return name == target })
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
+	var config map[string]any
 	if json.Unmarshal(data, &config) != nil || config == nil {
-		return "", nil, errors.New("settings preview requires a strict JSON configuration object")
+		if !resolveIncludes {
+			return nil, errWorkspaceConfig
+		}
+		return nil, errors.New("settings preview requires a strict JSON configuration object")
 	}
 	if hasConfigInclude(config) {
+		if !resolveIncludes {
+			return nil, errWorkspaceConfig
+		}
 		var m importManifest
 		if json.Unmarshal(manifestData, &m) != nil {
-			return "", nil, errConfigProvenance
+			return nil, errConfigProvenance
 		}
 		config, err = readArchivedIncludes(ctx, staged, m, source, data)
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
 	}
-	return version, config, nil
+	return config, nil
 }
 
 func hasConfigInclude(value any) bool {
@@ -187,9 +223,18 @@ func stageGatewayArchive(ctx context.Context, archive, staged string) error {
 }
 
 func readGatewayEntry(ctx context.Context, staged string, matches func(string) bool) (string, []byte, error) {
+	return readIndexedGatewayEntry(ctx, staged, nil, matches)
+}
+
+func readIndexedGatewayEntry(ctx context.Context, staged string, index *reviewArchiveIndex, matches func(string) bool) (string, []byte, error) {
 	var found string
 	var data []byte
-	err := scanGatewayMembers(ctx, staged, func(h *tar.Header, r io.Reader) error {
+	err := scanGatewayArchive(ctx, staged, index != nil, func(h *tar.Header, r io.Reader) error {
+		if index != nil {
+			if err := index.add(h); err != nil {
+				return err
+			}
+		}
 		if !matches(h.Name) {
 			return nil
 		}
@@ -211,6 +256,10 @@ func readGatewayEntry(ctx context.Context, staged string, matches func(string) b
 }
 
 func scanGatewayMembers(ctx context.Context, staged string, visit func(*tar.Header, io.Reader) error) error {
+	return scanGatewayArchive(ctx, staged, false, visit)
+}
+
+func scanGatewayArchive(ctx context.Context, staged string, strictEnd bool, visit func(*tar.Header, io.Reader) error) error {
 	file, err := os.Open(staged)
 	if err != nil {
 		return errors.New("cannot read the private backup copy")
@@ -227,6 +276,9 @@ func scanGatewayMembers(ctx context.Context, staged string, visit func(*tar.Head
 	scan := &io.LimitedReader{R: stream, N: maxScanBytes + 1}
 	reader := tar.NewReader(scan)
 	entries := 0
+	// tar.Reader also returns EOF for a missing or partial end marker. Only
+	// workspace review requires precisely two zero blocks after the last padded member.
+	var endOfMember int64
 	for {
 		header, err := reader.Next()
 		if ctx.Err() != nil {
@@ -236,6 +288,9 @@ func scanGatewayMembers(ctx context.Context, staged string, visit func(*tar.Head
 			return errors.New("backup exceeds the 4 GiB archive scan limit")
 		}
 		if err == io.EOF {
+			if strictEnd && maxScanBytes+1-scan.N != endOfMember+1024 {
+				return errWorkspaceTerminator
+			}
 			break
 		}
 		if err != nil {
@@ -245,12 +300,22 @@ func scanGatewayMembers(ctx context.Context, staged string, visit func(*tar.Head
 		if entries > maxGatewayArchiveEntries {
 			return fmt.Errorf("backup exceeds the archive limit of %d entries; select a smaller full backup", maxGatewayArchiveEntries)
 		}
+		if strictEnd {
+			const block = 512
+			endOfMember = maxScanBytes + 1 - scan.N + ((header.Size+block-1)/block)*block
+		}
 		if err := visit(header, reader); err != nil {
 			return err
 		}
 	}
 	// A tar end marker can precede more compressed data. Charge that data too
 	// and let the gzip reader check its trailer before returning any contents.
+	if strictEnd {
+		var extra [1]byte
+		if n, err := io.ReadFull(scan, extra[:]); n != 0 || err != io.EOF {
+			return errWorkspaceTerminator
+		}
+	}
 	if _, err := io.Copy(io.Discard, scan); err != nil || scan.N == 0 {
 		return errors.New("invalid gzip stream or more than 4 GiB of expanded backup data")
 	}

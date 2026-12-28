@@ -42,6 +42,7 @@ import {
   verifyArchivedIncludes,
   verifyWorkspaceCoveredIncludes,
 } from "../helpers/gateway-import-includes.mjs";
+import { verifyGatewayWorkspace } from "../helpers/gateway-import-workspace.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
 import { waitForKubectlForwardPort } from "../helpers/kubectl-forward-port.ts";
@@ -955,6 +956,26 @@ test(
     });
     assert.deepEqual(await readdir(scratch), []);
     assert.deepEqual(await inventory(), resourcesBefore);
+  },
+);
+
+test(
+  "Gateway workspace review lists metadata offline without selecting files",
+  {
+    skip: selected
+      ? false
+      : "Set OCC_TEST_DEV_UP_OPENSHELL_REAL=1 to run the real development profile.",
+    timeout: 1_200_000,
+  },
+  async () => {
+    const { root, environment, state, inventory } = await kubernetesProfile();
+    const directory = await mkdtemp(join(root, "workspace-review-"));
+    try {
+      const verifierPath = await gatewayVerifierPath(directory, environment, state);
+      await verifyGatewayWorkspace({ occ, root: directory, verifierPath, inventory });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   },
 );
 

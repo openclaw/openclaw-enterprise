@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/b04cec08-9629-46cc-b663-664d7786362e
+last_updated_session: authoring-run/23add993-8538-4a3c-bd8e-9c98de8c6985
 ---
 
 # Gateway backup check flow
@@ -10,19 +10,26 @@ last_updated_session: authoring-run/b04cec08-9629-46cc-b663-664d7786362e
 
 An operator checks a local Gateway archive against the selected Installation's
 provisioning prerequisites. The local check makes two OCC reads. Settings
-preview also submits an unsaved draft to OCC. Neither uploads the archive,
+preview also submits an unsaved draft to OCC. Workspace review instead inventories
+files locally without an OCC connection. No mode uploads the archive,
 imports an Agent or approves a restore.
 
 ## Entry Points
 
 - `internal/occcli/cli.go:agentCommand` registers the command.
 - `internal/occcli/agent_import.go:agentImportCommand` requires an archive,
-  a selected mode, the OCC connection, an authorized key and a Namespace ID.
+  a selected mode and, except for offline workspace review, an OCC connection,
+  an authorized key and a Namespace ID.
 
 ## Flow
 
 ```mermaid
 graph TD
+  ModeChoice{"Offline workspace review?"} -->|Yes| W["Stage and index private backup"]
+  W --> RV["Verify and check default workspace ownership"]
+  RV -->|Supported| Ls["Report file metadata after cleanup"]
+  RV -->|Refused| No["Clean up without printing the inventory"]
+  ModeChoice -->|No| A
   A["Read selected Namespace"] --> B{"Ready?"}
   B -->|No| C["Stop before reading the archive"]
   B -->|Yes| Mode{"Settings preview?"}
@@ -45,6 +52,8 @@ graph TD
 ## Execution Trace
 
 ### 1. Check the destination
+
+Workspace review skips the destination and proceeds to [local review](#4-review-captured-workspace-files).
 
 `internal/occclient/client.go:GetNamespace` reads the requested Namespace.
 The CLI checks its ID and status. For preview, `internal/occclient/client.go:GetNamespaceAgentCapabilities`
@@ -123,6 +132,37 @@ OCC checks Agent create access, the name, Configuration and topology. With a
 Source ID, OCC also checks operate access and Source readiness. Only an empty
 HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` does not establish model compatibility. No deployment follows.
 
+### 4. Review captured workspace files
+
+`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` checks the
+archive index before verification. After verification, it reads the manifest
+and declared configuration from the same copy. The archive must end at the two-block tar terminator. The declared configuration must be a JSON object without `$include`; settings preview retains its separate include rules. The default workspace must
+belong to the state asset for one main Agent. Entry and size limits include
+omitted files and directories. A directory with a document suffix is not a
+file candidate. The CLI checks the workspace and Agent paths before review.
+
+`classifyWorkspaceFile` separates inactive bootstrap files from ordinary
+[document candidates](../guides/cli.md#review-workspace-files-locally).
+The CLI checks text and destination collisions, then reports relative paths,
+sizes and digests. Other files contribute only to the omission count.
+Cleanup precedes output. Review does not select or restore any file.
+
+- Review accepts up to 16,384 archive entries and 4 MiB of path names. Each
+  printable ASCII path can have up to 1,024 bytes, 32 components and 255 bytes
+  per component. Links and ambiguous or conflicting paths stop review.
+- The workspace limit is 1,024 entries and 16 MiB total, including omissions.
+  Each file must fit in 1 MiB. Candidates require UTF-8 without NUL. The root
+  files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` have a 16 KiB limit
+  each. They remain inactive.
+- Under `docs/` and `memory/`, review considers regular Markdown and text files,
+  including numeric data. Names
+  must start with a letter or digit. Use letters, digits, spaces, underscores
+  or hyphens before the `.md` or `.txt` suffix. Review excludes nested
+  instructions, executable files, markup with angle brackets, fenced code and
+  terminal controls. It does not infer sensitivity from file names.
+  For `docs/notes/week 1.md` it proposes `imported/notes/week 1.md`. A second
+  file at `memory/notes/week 1.md` would cause a conflict.
+
 ## Debugging and Verification
 
 - Inspect `occ installation get -o json` if the target lacks Dedicated support.
@@ -144,6 +184,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 06:27: Trace the offline workspace metadata review (authoring-run/23add993-8538-4a3c-bd8e-9c98de8c6985 - 052f7dc5ccbe95f18606122094fa2f373a6044a7)
 
 - 2026-12-28 06:01: Use canonical workspace evidence without resolving aliases (authoring-run/b04cec08-9629-46cc-b663-664d7786362e - 27a1fc338ac9e5823029e9d2675c08f98516515b)
 

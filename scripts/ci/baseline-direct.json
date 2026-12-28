@@ -20,6 +20,9 @@
   "internal/occcli/agent_import_test.go": {
     "scenario": "agent/recover"
   },
+  "internal/occcli/agent_import_workspace_test.go": {
+    "scenario": "agent/recover"
+  },
   "internal/occcli/agent_logs_follow_tail_test.go": {
     "scenario": "agent/diagnose"
   },

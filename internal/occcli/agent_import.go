@@ -20,20 +20,25 @@ import (
 
 func (app *application) agentImportCommand() *cobra.Command {
 	var archive string
-	var check bool
+	var check, reviewWorkspace bool
 	var preview gatewaySettingsPreview
 	cmd := &cobra.Command{
-		Use:   "import --archive FILE (--check | --preview-settings --name NAME --model openai/MODEL [--source-id ID])",
-		Short: "Check a Gateway backup and the target's Dedicated OpenClaw support without uploading it",
-		Long:  "Use --check to verify locally, or --preview-settings to send the selected model, preferences, name and optional Source ID to OCC for unsaved Agent validation. Neither mode uploads the archive, compares image versions, restores state or creates an Agent.",
+		Use:   "import --archive FILE (--review-workspace | --check | --preview-settings --name NAME --model openai/MODEL [--source-id ID])",
+		Short: "Review local workspace files, check a Gateway backup or preview Agent settings",
+		Long:  "Use --review-workspace for an offline file inventory, --check to verify target prerequisites, or --preview-settings to send the selected model, preferences, name and optional Source ID to OCC for unsaved Agent validation. No mode uploads the archive, compares image versions, restores state or creates an Agent.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// TODO: Add the confirmed upload path when Compute supports initial Gateway state.
-			if !check && !preview.enabled {
-				return errors.New("choose --check or --preview-settings; this command cannot import or upload a backup")
+			if !check && !preview.enabled && !reviewWorkspace {
+				return errors.New("choose --check, --preview-settings or --review-workspace; this command cannot import or upload a backup")
 			}
 			if !preview.enabled && cmd.Flags().Changed("source-id") {
 				return errors.New("--source-id requires --preview-settings")
+			}
+			if reviewWorkspace {
+				ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
+				defer cancel()
+				return app.reviewGatewayWorkspace(ctx, archive)
 			}
 			namespace, client, err := app.namespaceClient()
 			if err != nil {
@@ -108,7 +113,9 @@ func (app *application) agentImportCommand() *cobra.Command {
 	cmd.Flags().StringVar(&archive, "archive", "", "Local OpenClaw backup archive")
 	cmd.Flags().BoolVar(&check, "check", false, "Verify locally and check target prerequisites only")
 	_ = cmd.MarkFlagRequired("archive")
+	cmd.Flags().BoolVar(&reviewWorkspace, "review-workspace", false, "List workspace file metadata locally, without connecting to OCC or selecting files")
 	preview.flags(cmd)
+	cmd.MarkFlagsMutuallyExclusive("preview-settings", "check", "review-workspace")
 	return cmd
 }
 
