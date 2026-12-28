@@ -95,9 +95,9 @@ status replaces empty-list messages. Submitted requests report acceptance, refus
 or unknown outcomes without Agent names, IDs or replay. Session expiry requires
 sign-in. Clearing search cannot restore rows.
 
-**Back to Agents** can restore your place. Browser Back and Forward restore
-each retained visit's search, scroll position and focused link. A missing row
-returns focus to the heading.
+**Back to Agents** can restore your place. Back and Forward restore searches by
+visit. Scroll and focus return unless you move during checks. Evicted visits
+start unfiltered; missing rows focus the heading.
 
 Retained views stay visible but inactive during checks. **Still checking…**
 appears after one second. Slow first visits show **Loading…**. **Refresh**

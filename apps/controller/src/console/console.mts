@@ -2461,14 +2461,17 @@ async function loadPage({
     (current.url.searchParams.get("tab") ?? "configuration") === "configuration";
   const trackReturnFocus = returningToDraft || (returningToList && retainedEntry);
   const listScroll =
-    returningToList && retainedEntry && !retainedFocus
+    returningToList && retainedEntry
       ? { y: window.scrollY, ...watchForReaderMovement(["touchstart", "visibilitychange"]) }
       : null;
-  let restoreUnlinkedScroll = false;
+  let restoreListScroll = false;
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
   const mayReturnFocus = () =>
     !trackReturnFocus ||
-    (!returnFocusMoved && document.hasFocus() && (!returningToDraft || !document.hidden));
+    (!returnFocusMoved &&
+      (!listScroll || restoreListScroll) &&
+      document.hasFocus() &&
+      (!returningToDraft || !document.hidden));
   const onFocus = (event: FocusEvent) => {
     // Chrome can refocus the same control before or after visibilitychange.
     // A move to any other control still cancels the return, even if focus comes back here.
@@ -3058,10 +3061,10 @@ async function loadPage({
       document.activeElement?.matches(".page-header--agent :is(a.page-back, button.page-meta-copy)")
         ? focusInShownView()
         : null;
-    // A sidebar departure has no row to reveal. Check for movement before swapping
-    // shells, which can blur the held heading and clamp the page's scroll position.
+    // Check before swapping shells: a reader who moved on must not be scrolled
+    // back or focused on a row below the viewport, even when that row still exists.
     if (retained && retainedEntry && listScroll) {
-      restoreUnlinkedScroll =
+      restoreListScroll =
         !listScroll.signal.aborted &&
         (window.scrollY === listScroll.y || atListScroll(retainedEntry.scrollY));
     }
@@ -3704,13 +3707,15 @@ async function loadPage({
     }
     viewState.reads.set(itemsPath, JSON.stringify(items));
     if (current.feature === "agents" && selectedNamespace !== null) {
+      const searchQuery = retained && restoreEntry ? retainedEntry?.agentSearch : undefined;
       renderAgentList({
         ...agentContext,
         namespaceId: selectedNamespace,
         items,
         permissions: firstPermissions,
         resumed: resumingView,
-        searchQuery: retained && restoreEntry ? retainedEntry?.agentSearch : undefined,
+        // An evicted history visit has no query, not the latest visit's shared draft.
+        searchQuery: searchQuery ?? (returningToList ? "" : undefined),
         refocusLink:
           resumingView && owner === previousOwner && previousMountedRouteKey === listRoute
             ? (restoreFocus?.pendingLink ?? null)
@@ -3979,7 +3984,9 @@ async function loadPage({
           restoreAgentSearch(shell.view, admittedSearch);
         }
       }
-      restoreRefocus?.();
+      if (!listScroll || restoreListScroll) {
+        restoreRefocus?.();
+      }
       if (showDeletionStatusNotice && mountedRouteKey === listRoute) {
         // The retained scroll and row focus can leave the new status above the viewport.
         const heading = app.querySelector<HTMLHeadingElement>(".content h1")!;
@@ -4024,7 +4031,7 @@ async function loadPage({
         // that disappeared instead needs the visible heading fallback above.
         if (
           retainedEntry &&
-          (restoreScroll || (restoreUnlinkedScroll && mountedRouteKey === listRoute))
+          (restoreScroll || (restoreListScroll && mountedRouteKey === listRoute))
         ) {
           window.scrollTo({ top: retainedEntry.scrollY, left: 0 });
         }

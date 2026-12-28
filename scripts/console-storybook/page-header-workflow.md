@@ -86,6 +86,19 @@ deployment or clipboard permissions in a real browser profile.
    Scroll to a different position. Go Back twice, then Forward twice. Each
    visit should restore its own position, even with focus on the heading.
 
+   Alternate the two exact-name searches across 18 list/detail visits, using the
+   sidebar between visits. From the last detail, use the Back menu to reach the
+   first list. Its evicted query should be empty. Forward to the latest list
+   should restore its search; a new sidebar visit should reuse it.
+
+   With extra rows in a short viewport, open the last Agent, choose **Agents**,
+   then open the previous Agent. Go Back, then jump two entries back. Hold the
+   next list reply and jump forward two entries. Press Home and check that the
+   page reaches the top before releasing the reply. It must stay there without
+   focusing a row below the viewport, including after row reads and refocus.
+   Repeat without Home: the saved scroll and link must return. Change a non-target
+   Agent name between visits to check both rebuilt and reused lists.
+
 2. Sign in to a development Controller with enough Agents to scroll. Filter the Agents list, use the arrow keys to reach a row below the fold, and press Enter. Enable a browser network throttling profile with 1,500 ms latency for the return.
 3. From the top of the Agent page, press browser Back. Leave the keyboard and pointer alone until the list returns. The inert detail must stay in place. When **Still checking…** appears, it must be visible without shifting the heading or reading position. The list must restore the filter and show the focused Agent row. Repeat after scrolling the detail to Configuration, at desktop and phone widths.
 4. Repeat the slow return and press Tab until **Namespace** has focus while the list read is pending. Let the unchanged list load. Namespace must remain focused and visible, and the next Tab must continue from it. Repeat with browser Back and **← Agents** at desktop and phone widths.
