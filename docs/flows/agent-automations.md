@@ -70,11 +70,14 @@ A human session must pass Origin and CSRF checks for mutations. A supplied
 the selected IAM Driver for its current non-Agent ServicePrincipal. OCC checks
 the key's Namespace scope and rejects a missing or mismatched identity.
 
-For a service key, the relay requires the verified key ID and calls
-`getAdministerableAgent` to check `administer` on the target Agent. For both
-callers, `getOperableActiveAgentRevision` checks `operate` on that Agent and
-selects the running revision. Only then does OCC ask Compute for the private
-Gateway route and load the shared Gateway key.
+The relay requires a verified key ID for a service key and passes the admitted
+caller kind to `packages/occ/src/controller.ts:getAgentAutomationRevision`.
+In `packages/occ/src/agent-queries.ts:authorizeAgentAccess`, OCC checks
+`administer` for a service caller and `operate` for both callers before reading
+the Agent or its revision. A service caller missing either grant receives an
+authorization denial even when the Agent does not exist. After authorization,
+OCC selects the running revision, asks Compute for the private Gateway route,
+and loads the shared Gateway key.
 
 ### 3. The Gateway client calls native cron
 

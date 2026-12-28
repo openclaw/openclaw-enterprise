@@ -119,6 +119,11 @@ returns `401`. To rotate without interrupting clients, issue a replacement to a
 new private file, switch the clients, verify access, then revoke the old key by
 its recorded ID. OCC does not rotate keys automatically.
 
+Revoking a service key blocks later API requests. It does not pause or delete
+[Agent automation jobs](../agent-automations.md) already saved in the Gateway.
+To stop future scheduled runs, use another authorized caller to pause or delete
+those jobs.
+
 ## Sign in as a human administrator
 
 Use a human session for recovery, human-issued keys, and account-only APIs. For
