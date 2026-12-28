@@ -81,6 +81,12 @@ gateway routing. A paired [Sandbox Driver](sandbox.md) can provision Harnesses.
 
 For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-owned `resolve(signal)` and `authorize(signal)` callbacks. Compute owns delivery, launch authorization and cleanup.
 
+`ComputeRevisionContext.initialState` identifies a Gateway restore by its restore ID,
+Namespace, Agent, archive digest, Gateway image digest and workspace manifest digest.
+It contains no archive, workspace files or grant. The bundled Drivers refuse this
+input. Kubernetes Compute has no staging provider that guarantees encryption, a
+hard storage limit and key destruction for each import. Ordinary preparation omits it.
+
 ### Properties
 
 | Property                                                                                  | Requirement | Value and meaning                                                                                                                                                               |

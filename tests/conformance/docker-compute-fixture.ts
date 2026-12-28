@@ -57,7 +57,7 @@ export function prepareDockerRevision(
   revision: DockerRevision,
   context?: Pick<
     NonNullable<Parameters<DockerComputeDriver["prepareRevision"]>[1]>,
-    "workspaceSetup"
+    "workspaceSetup" | "initialState"
   >,
 ) {
   return driver.prepareRevision(

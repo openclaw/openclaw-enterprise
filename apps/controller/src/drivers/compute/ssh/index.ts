@@ -785,6 +785,9 @@ export class SshComputeDriver implements ComputeDriver {
     context?: ComputeRevisionContext,
   ): void {
     this.validateRevision(revision);
+    if (context?.initialState !== undefined) {
+      throw new ConfigurationFailure("SSH Compute does not support Gateway initial-state restore.");
+    }
     if (revision.gatewayManagedMode) {
       throw new ConfigurationHarnessError(
         "Agent setting gatewayManagedMode is not supported on SSH Compute.",

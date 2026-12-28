@@ -7770,11 +7770,21 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
   }
 
+  // No shipped staging backend proves per-import encryption, quota, and key disposal.
+  private refuseUnsupportedInitialState(context?: ComputeRevisionContext): void {
+    if (context?.initialState !== undefined) {
+      throw new ConfigurationFailure(
+        "Kubernetes Compute does not have protected storage for Gateway initial-state restore.",
+      );
+    }
+  }
+
   private async prepareRevisionWorkloads(
     revision: AgentRevision,
     context?: ComputeRevisionContext,
     credentialActivationRequested = false,
   ): Promise<ComputeReadiness> {
+    this.refuseUnsupportedInitialState(context);
     this.validateHarnessStorage(revision);
     const execution = this.validateExecutionOrWithdrawPublicGithubRead(revision, context);
     this.lifecycleStarted = true;
@@ -9206,6 +9216,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     revision: AgentRevision,
     context?: ComputeRevisionContext,
   ): Promise<void> {
+    this.refuseUnsupportedInitialState(context);
     this.validateHarnessStorage(revision);
     const execution = this.validateExecutionOrWithdrawPublicGithubRead(revision, context);
     if (

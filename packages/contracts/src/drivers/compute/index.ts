@@ -62,7 +62,19 @@ interface StartupCredential {
   resolve(signal: AbortSignal): Promise<{ readonly value: string; readonly version: string }>;
 }
 
+/** Frozen restore binding. The reference is not a path, URL, or authorization. */
+export interface ComputeInitialStateReference {
+  readonly namespaceId: string;
+  readonly agentId: string;
+  readonly restoreId: string;
+  readonly archiveDigest: string;
+  readonly imageDigest: string;
+  readonly workspaceManifestDigest: string;
+}
+
 export interface ComputeRevisionContext {
+  /** Refuse an unsupported import instead of starting an empty Gateway. */
+  readonly initialState?: ComputeInitialStateReference;
   readonly authorizePlatform?: () => Promise<void>;
   readonly platform?: readonly import("../platform/index.ts").GatewayContribution[];
   /** One authorized static model value for the Dedicated Harness reader only. */

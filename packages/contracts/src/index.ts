@@ -1865,6 +1865,7 @@ export type {
   CredentialAttachmentStatus,
   AgentChatCompletionsEndpoint,
   AgentChatCompletionsResolution,
+  ComputeInitialStateReference,
   ComputeRevisionContext,
   WorkloadLaunchContext,
   ComputeLifecycleHooks,
