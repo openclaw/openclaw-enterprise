@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-28"
-last_updated_session: "authoring-run/bb3c9345-6aa2-4bbe-be89-1deee502484e"
+last_updated_session: "authoring-run/bd749733-0fdf-4f4b-9ced-ceaed28d6615"
 ---
 
 # Agent provisioning flow
@@ -57,19 +57,16 @@ graph TD
 
 `apps/controller/src/console/agents/create.mts:renderCreateAgent`
 
-On a supported Dedicated Installation, Console can provision an Agent with
-a model Source selected in a Preset, picked from Credentials or created during
-setup. The request names that Source in `harnessAuth`. Scoped repositories and
-additional Agent Source bindings require a draft. If Agent setup fails after
-enrollment, the Source remains available in Credentials.
+On supported Dedicated Installations, `harnessAuth` names the model Source from a Preset,
+Credentials, or setup. An enrolled Source stays in Credentials if setup fails. Scoped repositories and
+additional Agent Source bindings require a draft.
 
-Slack accepts a ready static Source. Creating one in the Source dialog requires Namespace
-Source `create` and holds navigation. Check Credentials after an uncertain
-result or conflict before retrying. Apply sets `Configuration.secretBindings`.
-Saving requires exact Source `operate`.
+Slack requires a ready static Source. Creating one requires Namespace Source `create`
+and holds navigation. After uncertainty or conflict, check Credentials before retrying.
+Apply sets `Configuration.secretBindings`; saving requires exact Source `operate`.
 
-Create Agent sends Configuration, credential references, Agent options and
-repository access profiles. Retry reuses the same request ID and inputs.
+Create sends Configuration, credential references, Agent options and repository access
+profiles. Retry reuses the request ID and inputs.
 
 Draft creation saves the Configuration and Agent. At deployment, admission checks Source access. OCC-managed transactional Native IAM can create missing exact Agent grants; otherwise, selected IAM must authorize the Agent. Credential-access retry retains the Agent but cannot grant Slack Source access.
 
@@ -121,30 +118,27 @@ under the Source locks from the same claim check.
 
 The bundled worker uses Installation repository policy for saved selections and first deployment. A programmatic controller without this binding uses its registered repository Driver. After checking the claim and Namespace readiness, the worker checks saved selections. A refusal prevents Agent and revision creation. If the Configuration Driver already wrote the Configuration, normal recovery rules apply.
 
-Compute prepares runtime credentials without loopback HTTP. Kubernetes
-`apps/controller/src/drivers/compute/kubernetes/index.ts:provisionAgentRuntimeCredentials` confirms complete owned Secrets after
-create-only provisioning. Failure retains them and blocks configured success or
-first revision admission.
-`kubernetesGatewayConfigurationDocument` defaults to machine-only trusted-proxy
-administration and preserves human identities/scopes. Provisioning and
-deploy admission reject an invalid `allowUsers` or malformed `deviceAutoApprove` (Configuration
-save also refuses both), unknown or padded operator scopes, blank or padded identity keys,
-grants for identities outside `allowUsers`, malformed `requiredHeaders`, and human
-admission with admin device scopes, including whitespace; human allowlists render
-`x-openclaw-scopes` as required. With private status, `validateConfiguration`
-also refuses a Codex Configuration without `gateway.auth.password`, which the
-workspace node check signs in with. These refusals precede workload replacement.
-Human ingress and its network policy remain operator-managed; no OCE human
-account is required. See [Gateway authentication](../reference/drivers/kubernetes-compute/gateway-authentication.md).
-Provisioning supplies no Gateway token or trust override; losing its claim cancels
+Compute prepares credentials without loopback HTTP. Kubernetes
+`apps/controller/src/drivers/compute/kubernetes/index.ts:provisionAgentRuntimeCredentials`
+verifies complete, owned Secrets after create-only provisioning. Failure retains the Secrets
+and blocks configured success or first revision admission. Losing the claim cancels
 Kubernetes Configuration requests.
+
+`kubernetesGatewayConfigurationDocument` defaults to machine-only trusted-proxy administration
+and preserves configured human identities and scopes. Provisioning supplies no Gateway token
+or trust override. [Gateway authentication](../reference/drivers/kubernetes-compute/gateway-authentication.md)
+defines the admission rules for allowlists, identity grants, device scopes and required headers.
+When `allowUsers` admits a human, Compute requires `x-openclaw-scopes`. Operators manage human
+ingress and network policy; no OCE account is required. With private status, `validateConfiguration`
+requires `gateway.auth.password` for Codex workspace node sign-in. Admission rejects invalid
+settings before workload replacement.
 
 ### 4. Deployment becomes the lifecycle owner
 
 `packages/occ/src/agent-provisioning-worker.ts:observeProvisioningDeployment`
 
 Handoff records the first revision in its Read Committed admission transaction.
-Provisioning waits without using attempts. On success, PostgreSQL
+Reconciliation owns startup and activation. Provisioning waits without using attempts. On success, PostgreSQL
 marks provisioning `succeeded`.
 If the claim has an audit attempt ID, State stages `openclaw.controller_work.completed`
 for [delivery after commit](audit-ledger.md).
@@ -161,40 +155,32 @@ The job reports the wait, success, or a safe deployment error. During rollout,
 Stop gives `REVISION_STOPPED`. Stop or Delete before handoff gives
 `PROVISIONING_CANCELLED` with its action. Agent and revision IDs survive restart.
 
-Create Agent (`apps/controller/src/console/agents/create.mts:waitForProvisioning`) polls the job.
-When a pending job names its Agent and first revision, Create gives the deployment read one
-second to finish. If it succeeds, Create stops polling and opens that revision's Deployment tab
-for progress, Stop, and recovery. A 403 or 404 keeps Create on the job with generic status and
-ends deployment checks for this attempt. If the read is unavailable or times out, Create shows
-any wait reported by the job and checks the deployment again on the next poll. A 401 sends the
-caller to sign in again. If Create sees job success before opening Deployment, it opens Configuration.
+`apps/controller/src/console/agents/create.mts:waitForProvisioning` polls the job. Once a
+pending job identifies its Agent and revision, Create allows one second to read Deployment:
 
-The **Latest visible deployment** summary shows the version's recorded wait, even with Deployment
-details folded. A temporary read failure labels a retained wait as last recorded. A refused read
-clears it.
+- Success: stop polling and open that revision's Deployment tab for progress, Stop and recovery.
+- 403 or 404: show generic job status; stop deployment checks for this attempt.
+- Unavailable or timed out: show the job's reported wait and retry the read next poll.
+- 401: prompt for sign-in.
 
-Admission, status, and retry report the stored client `requestId`.
-If absent or different, Create keeps the original request and any confirmed job.
-`meta.requestId` identifies each HTTP request. Leaving stops polling, not provisioning.
-If Create sees that a newer deployment took over, it explains what happened without a retry
-or a link. The job identifies only the deployment that ended. For a failure, follow the linked
-version's recovery guidance. After a Stop, deploy when ready.
-Reconciliation owns startup and activation; later versions use Deploy.
+Job success before handoff to the tab opens Configuration. Leaving stops polling, not provisioning.
+A newer deployment leaves Create open without retry or link: the job identifies only the
+superseded deployment. **Latest visible deployment** shows the recorded wait even when folded;
+a temporary read failure marks it last recorded, and a refused read clears it.
 
-Console parses each reply in
-`apps/controller/src/console/agents/provisioning-job.mts:provisioningJob` before
-`apps/controller/src/console/agents/create.mts:submitProvisioningAttempt` selects
-recovery. A malformed present `agentId` or `revisionId` makes even a terminal
-`failed` reply unknown. The form keeps the accepted job URL and original request,
-disables Create, and offers Retry without a recovery link. Retry posts to the same
-job's `/retry`. `packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` refuses a changed
-Agent lifecycle or an existing deployment handoff with `409`. After refusal during
-unknown-outcome recovery, the form enables a resend of the original request ID.
+Admission, status and retry return the stored client `requestId`, distinct from the HTTP
+`meta.requestId`. A missing or changed client ID preserves the original request and confirmed job.
+`apps/controller/src/console/agents/provisioning-job.mts:provisioningJob` parses the reply before
+`apps/controller/src/console/agents/create.mts:submitProvisioningAttempt` selects recovery.
+A malformed present `agentId` or `revisionId` makes even `failed` unknown. Create retains the job URL
+and request, disables Create, and offers `/retry` without a recovery link.
+`packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` returns `409` for a
+changed Agent lifecycle or existing deployment handoff. Refusal after an unknown outcome
+allows resending the original request ID.
 
-With valid IDs, a failure whose message is absent or not a nonempty string stays
-confirmed. `ProvisioningFailure` uses “Provisioning did not complete.” while keeping
-the failure code and any applicable recovery link. For a confirmed failure with a linked
-version, follow its [recovery guidance](../reference/console/create-and-deploy.md).
+With valid IDs, a missing, empty or non-string message does not invalidate a failure:
+`ProvisioningFailure` shows “Provisioning did not complete.” and retains the code and applicable
+[version recovery link](../reference/console/create-and-deploy.md#create-an-agent). After Stop, deploy when ready.
 
 Dedicated OpenClaw admission requires native worker support and a Sandbox Driver
 with all required containment facets. The pinned runtime declares native support;
@@ -258,6 +244,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-28 07:56: Condense credential admission and deployment handoff guidance. (authoring-run/bd749733-0fdf-4f4b-9ced-ceaed28d6615 - a5e3205ac117c07252511aa1e901bc5de56ad8ea)
 - 2026-12-28 06:58: Trace the Gateway import hold and receipt checks (authoring-run/bb3c9345-6aa2-4bbe-be89-1deee502484e - 7207df2f88ef0364f4993170782072587ea5bb0a)
 
 - 2026-12-14 16:56: Trace member admission and account checks (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)

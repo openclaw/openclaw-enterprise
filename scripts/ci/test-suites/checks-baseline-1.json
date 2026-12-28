@@ -471,6 +471,7 @@
           "Docker namespace delete treats a network that vanished before DELETE as removed": "installation/remove-namespace",
           "embedded recovery requires the observed container incarnation and its original state mounts": "agent/recover",
           "Docker dispatches embedded recovery only while Engine can verify the old state volume": "agent/recover",
+          "Docker refuses a Gateway restore before using the Engine": "agent/deploy",
           "Docker Compute gateway containers use password auth by default and preserve trusted proxy auth": "credentials/start-gateway",
           "Docker Compute rejects unsupported native gateway settings at admission and before Docker engine access": "drivers/configuration/apply",
           "Docker prepares configuration before starting a managed Gateway": "drivers/configuration/apply",
