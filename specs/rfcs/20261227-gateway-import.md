@@ -268,16 +268,15 @@ Configuration receipt with the exact provisioning effect, not in the public stat
 
 Recommend optional [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts)
 recovery for import. Require support before consuming the preview. Distinguish
-an unsent create from an unknown outcome. On create, bind the operation to the
-backend object’s persistent identity. Issue or recover a receipt only from that
-binding. Matching values cannot identify the original. Absence cannot exclude
-a late write.
+unsent, confirmed and uncertain writes. Bind receipts to the operation and
+persistent backend identity. Matching values cannot identify the original.
+Absence cannot exclude a late write. If the original sender confirms a reservation
+but never sent the document, return a cleanup-only receipt, not proof of storage.
 
 After expiry, allow only inspection and cleanup under a live claim. OCC must
-verify that it never recorded the Configuration. Only then may the Driver
-conditionally delete the unchanged original. Preserve recorded Configurations
-and replacements. Hold uncertain cases. Status and retry explain why the job
-expired, how to obtain a new preview and what to do with a retained Agent.
+exclude recorded Configurations. The Driver may conditionally delete only the
+unchanged original. Preserve replacements. Hold uncertain cases. Status and
+retry explain expiry, how to obtain a new preview and what to do with a retained Agent.
 Ordinary provisioning is unchanged.
 
 Compute owns private staging and the offline restore helper. Check the selected

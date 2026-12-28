@@ -105,8 +105,9 @@ requirements. A local check leaves the runtime comparison open.
 - Add an optional recovery capability to the [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts).
   Check support before consuming the preview. Reuse the
   existing effect identity and store the selected Driver identity. The exact
-  create must distinguish confirmed storage with an opaque receipt, definite
-  non-dispatch and an unknown outcome. A timeout, lost claim or missing document
+  create must distinguish confirmed storage, a confirmed reservation without
+  a document send, definite non-dispatch and an unknown outcome. Return opaque
+  receipts for confirmed outcomes. A timeout, lost claim or missing document
   proves neither non-dispatch nor completion. Preserve the original evidence on
   replays. Never clear an earlier uncertain send on a later refusal.
 - On create, persist evidence that binds the operation to the job, Namespace,
@@ -114,9 +115,14 @@ requirements. A local check leaves the runtime comparison open.
   name with an operation marker. It publishes the document and the server-assigned
   UID together, conditional on the reservation’s UID and resource version.
   After a lost reply, verify the marker, document and recorded UID against the
-  live object before issuing a receipt. Hold an incomplete reservation or an
-  identical replacement, even if it carries copied markers. Keep backend fields
-  and callbacks out of OCC.
+  live object before issuing a storage receipt. Hold an identical replacement,
+  even if it carries copied markers. Keep backend fields and callbacks out of OCC.
+- Only the original sender under a live claim may record a confirmed reservation
+  when it knows it never sent the document. Persist its receipt for cleanup only.
+  It cannot authorize publication, another create or handoff. On authorized retry,
+  verify the original empty reservation and conditionally delete it. Confirmed
+  absence with that receipt can settle cleanup. Hold a lost reservation reply,
+  an uncertain document write or a changed object.
 - Under a live claim, OCC must verify that the pending write has no recorded
   Configuration or Agent. Check the metadata again when marking cleanup before
   deletion. The Driver verifies the receipt and document and atomically checks
@@ -127,6 +133,8 @@ requirements. A local check leaves the runtime comparison open.
   reopen staging or hand off a deployment. Reauthorize the initiator and check
   the original Driver. Hold unresolved work and refuse changed documents. Give
   matching recovery guidance on status and retry, including retained Agents.
+  After Source deletion, the authorized initiator can still read cleanup status
+  and recover the same handle by exact replay. Check actor and Namespace grants.
   Check unsent, late, changed, replaced and already deleted targets, interruption
   and lease loss. Verify ordinary provisioning with and without this capability.
 
