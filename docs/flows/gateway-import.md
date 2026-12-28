@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/096345e4-25c5-4b36-ac8d-5e1f295ebfd6
+last_updated_session: authoring-run/bf0cb402-1fb5-4b80-bb71-d6ea3d0e1e1f
 ---
 
 # Gateway backup check flow
@@ -157,12 +157,13 @@ Cleanup precedes output. Review does not select or restore any file.
   Each file must fit in 1 MiB. Candidates require UTF-8 without NUL. The root
   files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` have a 16 KiB limit
   each. They remain inactive.
-- Under `docs/` and `memory/`, review considers regular Markdown and text files,
-  including numeric data and comparisons such as `latency < 20 ms`. Names
-  must start with a letter or digit. Use letters, digits, spaces, underscores
-  or hyphens before the `.md` or `.txt` suffix. Review excludes nested
-  instructions, executable files, markup with angle brackets, fenced code and
-  terminal controls. It does not infer sensitivity from file names.
+- Under `docs/` and `memory/`, regular Markdown and text files can contain
+  numeric data and comparisons such as `latency < 20 ms` or `0<x && y>10`.
+  Names must start with a letter or digit. Use letters, digits, spaces,
+  underscores or hyphens before the `.md` or `.txt` suffix.
+  Review excludes nested instructions, executables, tags with or without
+  attributes, declarations, comments, processing instructions, angle-bracket
+  autolinks, fenced code and terminal controls. It does not infer sensitivity from names.
   For `docs/notes/week 1.md` it proposes `imported/notes/week 1.md`. A second
   file at `memory/notes/week 1.md` would cause a conflict.
 
@@ -187,6 +188,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 10:32: Preserve paired comparisons and omit regular tags and autolinks (authoring-run/bf0cb402-1fb5-4b80-bb71-d6ea3d0e1e1f - 3bcfbbe28ac51600001a780166029ccab7df3618)
 
 - 2026-12-28 09:22: Distinguish comparison text from markup in workspace review (authoring-run/096345e4-25c5-4b36-ac8d-5e1f295ebfd6 - 35eeae778a2da22a71752206e9e7bc9077c61602)
 

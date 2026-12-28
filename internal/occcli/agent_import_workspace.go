@@ -306,9 +306,21 @@ func classifyWorkspaceFile(name string) (workspaceCandidate, bool) {
 	return workspaceCandidate{name, "imported/" + rel, "document-not-selected", maxWorkspaceFileBytes}, true
 }
 
-// Look for markup rather than isolated comparison signs. Opening tags can
-// have attributes, and Markdown email autolinks need not start with a letter.
-var reviewDocumentMarkup = regexp.MustCompile(`<[!?/]|<[\pL_:][^\s<>]*(?:\s[^>]*)?>|<[^\s<>]+@[^\s<>]+>`)
+// Recognize regular tags, not arbitrary text between comparison operators.
+// Attributes need a name, even when the value is absent. Quoted values can
+// span lines or contain angle brackets. Go's regexp matcher runs in linear time.
+const (
+	reviewMarkupName = `[\pL_:][\pL\pM\pN_.:-]*`
+	reviewAttrValue  = `(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+)`
+	reviewAttribute  = `\s+` + reviewMarkupName + `(?:\s*=\s*` + reviewAttrValue + `)?`
+	reviewOpenTag    = `<` + reviewMarkupName + `(?:` + reviewAttribute + `)*\s*/?>`
+	reviewCloseTag   = `</` + reviewMarkupName + `\s*>`
+	reviewURILink    = `<[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>]*>`
+	reviewEmailLink  = `<[^\s<>]+@[^\s<>]+>`
+)
+
+// Declarations, comments and processing instructions have explicit openers.
+var reviewDocumentMarkup = regexp.MustCompile(`<[!?]|` + reviewOpenTag + `|` + reviewCloseTag + `|` + reviewURILink + `|` + reviewEmailLink)
 
 // Keep ordinary Markdown headings, lists and tables. Exclude markup, code
 // blocks, terminal control sequences and key envelopes. Text remains untrusted.

@@ -252,6 +252,65 @@ async function verifyWorkspaceComparisons(workspace, baseline, captureAndReview)
     }),
     "unexpected comparison workspace inventory",
   );
+  return report;
+}
+
+async function verifyPairedWorkspaceComparisons(workspace, baseline, captureAndReview) {
+  const marker = randomUUID();
+  // Each file exercises a separate comparison. The earlier capture and all
+  // of its rows and omissions remain the baseline for this stock backup.
+  const documents = {
+    "memory/paired-and.txt": "Apply both limits: 0<x && y>10.",
+    "memory/paired-lines.md": "Warn when depth<minimum\n|| height>maximum.",
+    "memory/paired-or.txt": "Outside the window: now<start||now>end.",
+  };
+  const controls = {
+    "docs/boolean.txt": "<details open>",
+    "docs/closing.txt": "</summary>",
+    "docs/multiline.md": `<phase-note\n  xml:lang = 'en' title="Phase > 1" data-state=ready />`,
+    "docs/uri.md": "See <https://example.test/guide>.",
+    "docs/declaration.txt": "<!DOCTYPE note>",
+    "docs/processing.txt": '<?review edition="2"?>',
+    "docs/script.txt": "<script type=application/json>",
+    "docs/terminal.txt": "Reset formatting: \u001b[0m",
+  };
+  const body = (text) => `${text}\n${marker}\n`;
+  try {
+    for (const [path, text] of Object.entries({ ...documents, ...controls })) {
+      await writeFile(join(workspace, path), body(text), { flag: "wx" });
+    }
+  } catch {
+    throw new Error("could not prepare the paired comparison workspace fixture");
+  }
+
+  const { stdout, stderr } = await captureAndReview();
+  assert.ok(stderr === "" && !stdout.includes(marker), "workspace review disclosed file contents");
+  let report;
+  try {
+    report = JSON.parse(stdout);
+  } catch {
+    throw new Error("paired comparison review returned invalid JSON");
+  }
+  const omittedFiles = baseline.omittedFiles + Object.keys(controls).length;
+  const rows = Object.entries(documents).map(([path, text]) => ({
+    path,
+    bytes: Buffer.byteLength(body(text)),
+    sha256: createHash("sha256").update(body(text)).digest("hex"),
+    proposedDestination: `imported/${basename(path)}`,
+    disposition: "document-not-selected",
+  }));
+  // Diagnose the exact parent result, not any missing row or failed control.
+  if (isDeepStrictEqual(report, { ...baseline, omittedFiles: omittedFiles + rows.length })) {
+    throw new Error("workspace review omitted all three paired comparison documents");
+  }
+  assert.ok(
+    isDeepStrictEqual(report, {
+      files: [...baseline.files, ...rows],
+      omittedFiles,
+      imported: false,
+    }),
+    "unexpected paired comparison workspace inventory",
+  );
 }
 
 // Keep this probe callable with either CLI binary against the same stock producer.
@@ -357,8 +416,13 @@ export async function verifyImplicitMainWorkspace({ occ, root, verifierPath }) {
       isDeepStrictEqual(explicit.agentRoots.map((r) => r.agentId).sort(), ["main", "second"]),
       "stock did not capture both explicit owners",
     );
-    await verifyWorkspaceComparisons(workspace, expected, async () => {
+    const comparisons = await verifyWorkspaceComparisons(workspace, expected, async () => {
       const archive = join(dir, "comparisons.tar.gz");
+      await capture({ entries: {} }, archive);
+      return review(archive);
+    });
+    await verifyPairedWorkspaceComparisons(workspace, comparisons, async () => {
+      const archive = join(dir, "paired-comparisons.tar.gz");
       await capture({ entries: {} }, archive);
       return review(archive);
     });
