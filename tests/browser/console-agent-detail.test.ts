@@ -523,6 +523,56 @@ async function automationBrowser(t: TestContext, timezoneId?: string) {
   return { fixture, namespace, agent, revision, page, path, endpoint, listUrl, open, editor };
 }
 
+test("Automation saves preserve a native CRLF prompt on no-op and rename", async (t) => {
+  const { fixture, page, listUrl, endpoint, open } = await automationBrowser(t);
+  const job = {
+    id: "handoff-job",
+    name: "Shift handoff",
+    enabled: false,
+    schedule: { kind: "every", everyMs: 900_000 },
+    sessionTarget: "isolated",
+    delivery: { mode: "none" },
+    payload: { kind: "agentTurn", message: "Summarize the shift notes.\r\nList open follow-ups." },
+    configRevision: "before-rename",
+  };
+  const jobUrl = endpoint + "/" + job.id;
+  // Supply the native reads only. The Console sends any writes to the real controller.
+  const ok = (data: unknown) => ({ json: { data, meta: { requestId: `req_${randomUUID()}` } } });
+  await page.route(listUrl, (route) =>
+    route.fulfill(
+      ok({ jobs: [job], total: 1, offset: 0, limit: 20, hasMore: false, nextOffset: null }),
+    ),
+  );
+  await page.route(jobUrl, (route) =>
+    route.request().method() === "GET" ? route.fulfill(ok(job)) : route.fallback(),
+  );
+  await open();
+  const requests = apiRequests(page, fixture.origin);
+  const edit = page.getByRole("button", { name: "Edit Shift handoff", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Edit automation", exact: true });
+  const save = dialog.getByRole("button", { name: "Save changes", exact: true });
+
+  // A textarea displays LF even when the job contains CRLF. That difference is not an edit.
+  await edit.click();
+  await save.click();
+  await settlePageRequests(page);
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+  await dialog.waitFor({ state: "hidden" });
+
+  await edit.click();
+  await dialog.getByLabel("Name", { exact: true }).fill("Team handoff");
+  const [saved] = await Promise.all([responseTo(page, "PATCH", jobUrl), save.click()]);
+  await settlePageRequests(page);
+  assert.deepEqual(nonAuthWriteRequests(requests), [
+    {
+      method: "PATCH",
+      path: new URL(jobUrl).pathname,
+      body: { name: "Team handoff", expectedConfigRevision: job.configRevision },
+    },
+  ]);
+  assert.equal(saved.status(), 503, "the fixture does not run a Gateway");
+});
+
 test("Automation editor rejects a local daylight-saving gap without shifting the time", async (t) => {
   const { page, listUrl, endpoint, open, editor } = await automationBrowser(t, "America/New_York");
   await page.route(listUrl, (route) =>
@@ -584,7 +634,7 @@ test("Automation edit preserves an unchanged name and releases navigation before
     name: "  Shift handoff  ",
     enabled: true,
     schedule: { kind: "cron", expr: "0 9 * * 1-5" },
-    payload: { kind: "agentTurn", message: "Summarize the shift notes." },
+    payload: { kind: "agentTurn", message: "Summarize the shift notes.\r\nList open follow-ups." },
     configRevision: "before-edit",
   };
   const nativeJob = {

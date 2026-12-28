@@ -1,7 +1,7 @@
 ---
 created: "2026-11-23"
-updated: "2026-12-14"
-last_updated_session: "authoring-run/845a5b29-3170-4f79-bdf8-435ad743c16d"
+updated: "2026-12-19"
+last_updated_session: "authoring-run/c71c3669-2825-4f62-96fe-8cc77121e051"
 ---
 
 # Agent automation request flow
@@ -23,6 +23,9 @@ The Gateway retains the job and its run history.
 ```mermaid
 graph TD
   console["Console opens Automations"] --> api["OCC reads or changes the job"]
+  edit["Operator saves an edit"] --> diff{"Any fields changed?"}
+  diff -->|No| close["Console closes the dialog"]
+  diff -->|Yes| api
   caller["API client sends request"] --> api
   api --> check{"Caller can operate the running Agent?"}
   check -->|Yes| cron["Gateway reads or saves the native job"]
@@ -47,7 +50,13 @@ fields for the selected type can block the save or appear in the request.
 The editor rejects a one-time local time skipped by a clock change and
 converts repeating intervals exactly to whole milliseconds.
 
-Before editing a job, the tab reads its current configuration revision.
+Before editing a job, the tab reads the job and its configuration revision.
+The editor records the text that the browser shows in the prompt field. If
+the text still matches on save, the editor uses the original prompt, including
+its line endings. `automationChanges` omits unchanged fields. If no fields
+changed, the dialog closes without a request. Otherwise, the tab sends the
+changed fields and `expectedConfigRevision` in one PATCH request.
+
 Enable, pause, and delete also send the revision so a concurrent change
 prevents a stale write. When the Agent stops or its serving revision changes,
 the tab discards old list responses and closes unsent dialogs. The active
@@ -117,6 +126,7 @@ The native Control UI reads the same job from the Gateway for administrators.
 
 ## Changelog
 
+- 2026-12-19 10:58: Explain how the Console preserves an unchanged prompt and skips an empty edit. (authoring-run/c71c3669-2825-4f62-96fe-8cc77121e051 - 6a40edb4afa42cd6d0b8b680dc4167764bc91461)
 - 2026-12-14 12:04: Document how OCC confirms the result of a job edit. (authoring-run/845a5b29-3170-4f79-bdf8-435ad743c16d - a1482108ff5b60bd3190ad8db567eafc012dd0e4)
 - 2026-12-14 12:01: Clarify startup retries, uncertain writes and background audit delivery. (authoring-run/5b72de32-cefe-4ca9-ac55-277d07fd8df3 - 905fe19052d3268e9cae36933910e213d2132c98)
 - 2026-12-14 11:33: Trace the private Gateway client and how OCC handles an unanswered write. (authoring-run/73e873f3-3588-4473-b46e-cfa083461f37 - 6fedb2914018eb286804de1d4ba5c7ce8543568e)

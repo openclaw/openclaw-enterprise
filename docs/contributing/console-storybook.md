@@ -90,7 +90,9 @@ OpenClaw's disconnected gateway screen at the commit above.
 
 Stories reach error states through real controls after loading fixture data.
 
-In **Pages → Agent detail → Automations**, create a paused prompt automation.
+In **Pages → Agent detail → Automations**, save **Weekday handoff** without
+changes. The dialog closes without an update message. Rename the job and
+check both lines of its prompt. Then create a paused prompt automation.
 Check the row, open **Run history**, then edit and delete the job. The adjacent
 stories cover an empty list, loading, an unavailable Gateway, and denied access.
 These previews simulate the API and Gateway.

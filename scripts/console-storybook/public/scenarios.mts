@@ -311,6 +311,8 @@ const authoredScenarios = {
     automations: "populated",
     description: "Manage scheduled prompts for the running Agent.",
     steps: [
+      "Edit Weekday handoff. Save without changes. The dialog closes without an update message.",
+      "Rename the job. Reopen it and check that both prompt lines remain. Then edit the prompt and save.",
       "Choose New automation. Enter a name and prompt, and turn Enabled off before creating it.",
       "Check that the editor says where to find run results. For a cron job, leave Time zone blank to use the Gateway’s time zone.",
       "Check that the new job is Paused. Open Run history, then close it and edit the job.",

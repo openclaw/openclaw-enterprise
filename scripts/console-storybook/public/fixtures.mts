@@ -290,7 +290,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       name: "Weekday handoff",
       enabled: true,
       schedule: { kind: "cron", expr: "0 9 * * 1-5", tz: "America/New_York" },
-      payload: { kind: "agentTurn", message: "Summarize the open work for the next shift." },
+      payload: { kind: "agentTurn", message: "Summarize the open work.\r\nList the next steps." },
       configRevision: "preview-1",
     });
   }
