@@ -33,6 +33,7 @@
         "worker inventory reflects PostgreSQL activation and redeployment without replica multiplication",
         "worker inventory counts a skipped Agent stop until both requests settle",
         "real table contention fails overlapping scrapes and recovers",
+        "worker scrapes expose a baseline before the first retry or failure",
         "API metrics expose bounded chat interruption counters and omit them from worker registries"
       ]
     },
