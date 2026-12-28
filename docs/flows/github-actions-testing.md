@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-22 14:40"
-last_updated_session: "authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc"
+updated: "2026-12-28 02:08"
+last_updated_session: "authoring-run/19d49ad1-cbca-444e-9356-a48510794f10"
 ---
 
 # GitHub Actions testing flow
@@ -216,6 +216,12 @@ image pulls and again when creating the
 
 ### 3. Execute and account for actual cases
 
+`scripts/ci/run-tests.ts:runLane` serializes file preparation and cleanup.
+When a queued file gets its turn, `runFile` checks the lane deadline first.
+If time permits but an earlier preparation or cleanup timed out, it reports
+`setup-abandoned` without calling `prepareFile` or starting tests.
+Already prepared files keep their cleanup turn.
+
 `scripts/ci/run-tests.ts:runFile` calls `runner-process.ts:runNode`.
 `runner-reporter-output.ts:scenarioOwners` matches [results](../testing/ci.md#read-installed-test-results)
 by title, registration coordinates and parent ID. Missing owners fail.
@@ -322,6 +328,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 02:08: Trace queued preparation after timeouts. (authoring-run/19d49ad1-cbca-444e-9356-a48510794f10 - 826c58775ee6ce27229cd377b94cef0a8155577f)
 
 - 2026-12-22 14:40: Trace First Agent checks. (authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc - d1f2ed39acde1db786af8e13a209141e76730089)
 
@@ -467,17 +475,5 @@ awaits an approved resource ledger.
 - 2026-11-11 03:28: Explain qualified CI reuse. (authoring-run/1b85588b-87c6-47d0-8c6e-8b78b0030aea - dfd55e679c9c9869ddc786b85f6f9b27a53fb833)
 
 - 2026-11-11 02:49: Trace installed failure receipts. (authoring-run/ca550d16-3b1c-4ed9-9ec7-d10efbb6baf9 - 2f93d2d9a4e452c79813467b4fbe0f9218410835)
-
-- 2026-11-11 02:22: Persist defaults separately. (authoring-run/468c8b0e-17e2-4d4e-988e-f00f3434ccfa - 52faf13e94dab59c20c80b161169c1d32429da36)
-
-- 2026-11-11 02:08: Trace per-file environment precedence and preparation boundaries. (authoring-run/3950ed4c-e0a8-42f9-8fc0-6b5fa60d7d3a - 08c7419aea802667090483843a386071c13e9050)
-
-- 2026-11-11 01:21: Include the OTEL lane in sanitized image-cache observations. (authoring-run/d63d3aa5-5c9c-493a-b4ea-51a1d64e9454 - 60289cbf3d6995ed46960ddb32402e52bf5efad7)
-
-- 2026-11-11 00:08: Select focused advisory jobs and verify their PR merge identity. (authoring-run/bf3df73c-1de0-42d0-b8e4-1326f775739f - 90cee90b34bf20c96538423778a652e55ff02eb4)
-
-- 2026-11-10 19:00: Classify RFC PNG illustrations as documentation. (authoring-run/320d719f-dd4a-44fd-968c-59c377d1a5bc - b3f542cdf738ffcbc4c351e7c9123228ae76a415)
-
-- 2026-11-10 18:32: Preserve safe Installed Skipper operation details for asynchronous failures. (authoring-run/0336b456-2d89-4535-9e04-eeb36c2970d9 - b4528e53458339a1df59473f068142675b1982a5)
 
 [GitHub Actions testing documentation history](github-actions-testing/history.md) preserves the older dated entries.
