@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
+import { verifyStockWorkspaceConformance } from "./gateway-import-workspace-conformance.mjs";
 
 const execute = promisify(execFile);
 
@@ -429,6 +430,17 @@ export async function verifyImplicitMainWorkspace({ occ, root, verifierPath }) {
     await rm(state, { recursive: true });
     await checkReview();
     await assert.rejects(review(fleet), { message: layoutRefusal });
+    await verifyStockWorkspaceConformance({
+      root: dir,
+      verifierPath,
+      review: (home, file) =>
+        withImportScratch(home, (TMPDIR) =>
+          execute(occ, ["agent", "import", "--review-workspace", "--archive", file, "-o", "json"], {
+            cwd: home,
+            env: { PATH: verifierPath, HOME: home, TMPDIR },
+          }),
+        ),
+    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

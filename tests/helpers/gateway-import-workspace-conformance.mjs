@@ -1,0 +1,220 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { isDeepStrictEqual, promisify } from "node:util";
+
+const execute = promisify(execFile);
+const terminal96 = "a".repeat(96);
+const terminal97 = "b".repeat(97);
+const directory97 = "d".repeat(97);
+
+// Independent decisions for this synthetic corpus, not output from either reviewer.
+// Source paths and case-preserved destinations are private test inputs, not receipts.
+export const workspaceConformanceExpected = {
+  activate: ["AGENTS.md"],
+  copy: [
+    ["docs/Notes/paired.md", "imported/Notes/paired.md"],
+    [`docs/${terminal96}.MD`, `imported/${terminal96}.MD`],
+    [`memory/${directory97}/guide.txt`, `imported/${directory97}/guide.txt`],
+  ],
+  omit: [
+    "CLAUDE.md",
+    "GEMINI.md",
+    "IDENTITY.md",
+    "SOUL.md",
+    "USER.md",
+    "docs/.hidden/report.txt",
+    "docs/ClAuDe.md",
+    "docs/Nested/cLaUdE/guide.txt",
+    `docs/${terminal97}.txt`,
+    "docs/c0.txt",
+    "docs/c1.txt",
+    "docs/delete.txt",
+    "docs/format.txt",
+    "docs/markup.md",
+    "docs/runnable.txt",
+    "docs/special.txt",
+    "memory/GeMiNi.txt",
+    "memory/gEmInI/notes.md",
+  ],
+};
+
+function corpus(marker) {
+  const files = new Map();
+  const add = (path, text = "Notes", mode = 0o600) => {
+    files.set(path, { body: text + "\n" + marker + "\n", mode });
+  };
+  add("AGENTS.md", "Startup\tlist:\r\n- One");
+  add("docs/Notes/paired.md", "Bounds:\t0<x && y>10.\r\nOutside: now<start||now>end.");
+  add(`docs/${terminal96}.MD`);
+  add(`docs/${terminal97}.txt`);
+  add(`memory/${directory97}/guide.txt`);
+  // There are only four recognized activation names: keep one positive and
+  // exercise the C0/DEL pair together here and individually in documents.
+  add("SOUL.md", "Start\u000bhere\u007f");
+  add("IDENTITY.md", "Name\u0085here");
+  add("USER.md", "Greeting\u2060here");
+  add("docs/c0.txt", "Word\u000bword");
+  add("docs/delete.txt", "Word\u007fword");
+  add("docs/c1.txt", "Word\u0085word");
+  add("docs/format.txt", "Word\u2060word");
+  add("docs/markup.md", 'Summary: <note title="Phase > 1">');
+  add("docs/runnable.txt", "Notes", 0o700);
+  // Only the sticky bit distinguishes this regular file; no executable payload.
+  add("docs/special.txt", "Notes", 0o1600);
+  add("docs/.hidden/report.txt");
+  add("CLAUDE.md");
+  add("GEMINI.md");
+  add("docs/ClAuDe.md");
+  add("memory/GeMiNi.txt");
+  add("docs/Nested/cLaUdE/guide.txt");
+  add("memory/gEmInI/notes.md");
+  return files;
+}
+
+function expectedReport(files) {
+  const metadata = (path) => {
+    const { body } = files.get(path);
+    return {
+      path,
+      bytes: Buffer.byteLength(body),
+      sha256: createHash("sha256").update(body).digest("hex"),
+    };
+  };
+  const { activate, copy, omit } = workspaceConformanceExpected;
+  assert.ok(
+    isDeepStrictEqual(
+      [...files.keys()].sort(),
+      [...activate, ...copy.map(([path]) => path), ...omit].sort(),
+    ),
+    "conformance corpus differs from its expected inventory",
+  );
+  return {
+    files: [
+      ...activate.map((path) => ({ ...metadata(path), disposition: "bootstrap-omitted" })),
+      ...copy.map(([path, proposedDestination]) => ({
+        ...metadata(path),
+        proposedDestination,
+        disposition: "document-not-selected",
+      })),
+    ],
+    omittedFiles: omit.length,
+    imported: false,
+  };
+}
+
+async function capture(source, home, basename) {
+  const file = join(home, basename);
+  const { stdout } = await execute(
+    "openclaw",
+    ["backup", "create", "--verify", "--output", file, "--json"],
+    source,
+  );
+  const created = JSON.parse(stdout);
+  assert.ok(
+    created.verified === true && created.onlyConfig === false && created.includeWorkspace === true,
+  );
+  // Inspect only the manifest from the stock writer. Do not manufacture a
+  // database or tar entry to get past the shared and Agent ownership checks.
+  const entry = created.archiveRoot + "/manifest.json";
+  const manifest = JSON.parse((await execute("tar", ["-xzOf", file, "--", entry], source)).stdout);
+  const state = join(home, ".openclaw");
+  const agent = join(state, "agents/main/agent");
+  assert.ok(
+    manifest.paths.stateDir === state &&
+      isDeepStrictEqual(manifest.paths.workspaceDirs, [join(state, "workspace")]) &&
+      isDeepStrictEqual(manifest.paths.agentRoots, [{ agentId: "main", sourcePath: agent }]) &&
+      isDeepStrictEqual(manifest.postgresSnapshots, []) &&
+      manifest.sqliteSnapshots.length === 2 &&
+      manifest.sqliteSnapshots.some(
+        (s) => s.role === "global" && s.sourcePath === join(state, "state/openclaw.sqlite"),
+      ) &&
+      manifest.sqliteSnapshots.some(
+        (s) =>
+          s.role === "agent" &&
+          s.agentId === "main" &&
+          s.sourcePath === join(agent, "openclaw-agent.sqlite"),
+      ),
+  );
+  return file;
+}
+
+export async function verifyStockWorkspaceConformance({ root, verifierPath, review }) {
+  const home = await realpath(root)
+    .then((directory) => mkdtemp(join(directory, "conformance-home-")))
+    .catch(() => {
+      throw new Error("Stock workspace conformance failed: private home");
+    });
+  const source = { cwd: home, env: { HOME: home, OPENCLAW_HOME: home, PATH: verifierPath } };
+  const state = join(home, ".openclaw");
+  const workspace = join(state, "workspace");
+  let stage = "setup";
+  try {
+    await execute(
+      "openclaw",
+      ["setup", "--baseline", "--skip-bootstrap", "--workspace", workspace],
+      source,
+    );
+    // Keep the real stock-initialized SQLite stores. The fixture has only the
+    // default main owner and an entirely synthetic workspace of known extent.
+    await writeFile(
+      join(state, "openclaw.json"),
+      JSON.stringify({ agents: { entries: { main: {} } } }),
+    );
+    await execute("openclaw", ["config", "validate"], source);
+    await rm(workspace, { recursive: true });
+    const files = corpus(randomUUID());
+    const expected = expectedReport(files);
+    for (const [name, { body, mode }] of files) {
+      const file = join(workspace, name);
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+      await writeFile(file, body, { flag: "wx", mode: 0o600 });
+      if (mode !== 0o600) {
+        await chmod(file, mode);
+      }
+    }
+    stage = "capture";
+    const accepted = await capture(source, home, "conformance.tar.gz");
+    stage = "review";
+    const { stdout, stderr } = await review(home, accepted);
+    assert.ok(stderr === "" && isDeepStrictEqual(JSON.parse(stdout), expected));
+
+    const expectConflict = async (name) => {
+      stage = name + " capture";
+      const archive = await capture(source, home, "conformance-" + name + ".tar.gz");
+      stage = name + " review";
+      await assert.rejects(
+        review(home, archive),
+        (error) =>
+          error.code === 1 &&
+          error.stdout === "" &&
+          error.stderr ===
+            "Error: workspace review refuses unsupported, duplicate or conflicting archive paths and entry types\n",
+      );
+    };
+    // A real archived destination conflicts even when it is not a candidate.
+    const occupied = join(workspace, "imported/Notes/paired.md");
+    await mkdir(dirname(occupied), { recursive: true });
+    await writeFile(occupied, "Occupied\n", { flag: "wx", mode: 0o600 });
+    await expectConflict("occupied");
+    await rm(join(workspace, "imported"), { recursive: true });
+
+    // Both source paths are unambiguous on every filesystem. It is only their
+    // proposed destination directories (Notes versus notes) that alias.
+    await mkdir(join(workspace, "memory/notes"));
+    await writeFile(join(workspace, "memory/notes/second.txt"), "Other notes\n", {
+      flag: "wx",
+      mode: 0o600,
+    });
+    await expectConflict("alias");
+  } catch {
+    // Never forward an exec error, assertion diff, archive manifest or private path.
+    throw new Error("Stock workspace conformance failed: " + stage);
+  } finally {
+    await rm(home, { recursive: true, force: true }).catch(() => {
+      throw new Error("Stock workspace conformance failed: cleanup");
+    });
+  }
+}

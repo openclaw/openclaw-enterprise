@@ -289,17 +289,20 @@ func classifyWorkspaceFile(name string) (workspaceCandidate, bool) {
 		return workspaceCandidate{name, "", "bootstrap-omitted", maxBootstrapBytes}, true
 	}
 	dir, rel, ok := strings.Cut(name, "/")
-	if !ok || (dir != "docs" && dir != "memory") || !slices.Contains([]string{".md", ".txt"}, strings.ToLower(path.Ext(rel))) {
+	ext := path.Ext(rel)
+	stemPath := strings.TrimSuffix(rel, ext)
+	if !ok || (dir != "docs" && dir != "memory") ||
+		!slices.Contains([]string{".md", ".txt"}, strings.ToLower(ext)) || len(path.Base(stemPath)) > 96 {
 		return workspaceCandidate{}, false
 	}
 	// Do not offer nested startup files, Skills, hooks or hidden directories
 	// as inert documents. Names do not establish sensitivity.
-	for part := range strings.SplitSeq(strings.TrimSuffix(rel, path.Ext(rel)), "/") {
+	for part := range strings.SplitSeq(stemPath, "/") {
 		if !documentPart.MatchString(part) || strings.TrimSpace(part) != part {
 			return workspaceCandidate{}, false
 		}
 		switch strings.ToLower(part) {
-		case "agents", "soul", "identity", "user", "bootstrap", "boot", "heartbeat", "tools", "memory", "skill", "skills", "hooks", "plugins", "extensions", "node_modules":
+		case "agents", "claude", "gemini", "soul", "identity", "user", "bootstrap", "boot", "heartbeat", "tools", "memory", "skill", "skills", "hooks", "plugins", "extensions", "node_modules":
 			return workspaceCandidate{}, false
 		}
 	}
@@ -322,18 +325,22 @@ const (
 // Declarations, comments and processing instructions have explicit openers.
 var reviewDocumentMarkup = regexp.MustCompile(`<[!?]|` + reviewOpenTag + `|` + reviewCloseTag + `|` + reviewURILink + `|` + reviewEmailLink)
 
-// Keep ordinary Markdown headings, lists and tables. Exclude markup, code
-// blocks, terminal control sequences and key envelopes. Text remains untrusted.
-func plainReviewDocument(data []byte) bool {
-	if reviewDocumentMarkup.Match(data) || bytes.Contains(data, []byte("-----BEGIN")) || bytes.Contains(data, []byte("```")) || bytes.Contains(data, []byte("~~~")) {
-		return false
-	}
+// Both instructions and documents may contain ordinary line breaks and tabs,
+// but not other control characters or invisible formatting directives.
+func hasWorkspaceControls(data []byte) bool {
 	for _, c := range string(data) {
 		if (unicode.IsControl(c) && c != '\r' && c != '\n' && c != '\t') || unicode.Is(unicode.Cf, c) {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// Keep ordinary Markdown headings, lists and tables. Exclude markup, code
+// blocks and key envelopes from ordinary documents. Text remains untrusted.
+func hasExcludedDocumentSyntax(data []byte) bool {
+	return reviewDocumentMarkup.Match(data) || bytes.Contains(data, []byte("-----BEGIN")) ||
+		bytes.Contains(data, []byte("```")) || bytes.Contains(data, []byte("~~~"))
 }
 
 // The archive and proposed destinations must agree on the exact spelling
@@ -400,11 +407,11 @@ func (app *application) reviewGatewayWorkspace(ctx context.Context, archive stri
 			if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 				return errors.New("workspace candidates must be UTF-8 text without NUL")
 			}
+			if hasWorkspaceControls(data) || (c.destination != "" && hasExcludedDocumentSyntax(data)) {
+				omitted++
+				return nil
+			}
 			if c.destination != "" {
-				if !plainReviewDocument(data) {
-					omitted++
-					return nil
-				}
 				if err := index.reserve(root + "/" + c.destination); err != nil {
 					return err
 				}
