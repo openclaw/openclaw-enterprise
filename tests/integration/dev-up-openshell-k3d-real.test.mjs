@@ -43,6 +43,7 @@ import {
   verifyUncommissionedGatewayVersion,
 } from "../helpers/gateway-import-version.ts";
 import {
+  verifyAgentCoveredIncludes,
   verifyArchivedIncludes,
   verifyWorkspaceCoveredIncludes,
 } from "../helpers/gateway-import-includes.mjs";
@@ -1035,6 +1036,7 @@ test(
     };
     await verifyArchivedIncludes(includeOptions);
     await verifyWorkspaceCoveredIncludes(includeOptions);
+    await verifyAgentCoveredIncludes(includeOptions);
     // A well-formed but absent Source must reach OCC. A local-only projection
     // cannot establish the caller's right to use it in this Namespace.
     await assert.rejects(preview(direct, archive, "--source-id", `cs_${randomUUID()}`), (error) => {

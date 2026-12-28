@@ -232,3 +232,55 @@ func TestGatewayArchivedConfigWorkspaceCovers(t *testing.T) {
 		})
 	}
 }
+
+func TestGatewayArchivedConfigAgentCovers(t *testing.T) {
+	const state = "/cfg/state"
+	const main = state + "/agents/main/agent"
+	const manifest = `{"archiveRoot":"capture","paths":{"configPath":"/cfg/root","stateDir":"/cfg/state","agentRoots":[{"agentId":"main","sourcePath":"AGENT"}]},"assets":[{"kind":"config","sourcePath":"/cfg/root","archivePath":"capture/payload/posix/cfg/root"},{"kind":"state","sourcePath":"/cfg/state","archivePath":"capture/payload/posix/cfg/state"}ASSET],"skipped":[{"kind":"config","sourcePath":"AGENT/part","reason":"covered","coveredBy":"OWNER"}SCOPE]}`
+	const scope = `,{"kind":"agent","sourcePath":"AGENT","reason":"covered","coveredBy":"~/state"}`
+	nested := strings.NewReplacer("ASSET", "", "SCOPE", strings.ReplaceAll(scope, "AGENT", main), "AGENT", main, "OWNER", "~/state").Replace(manifest)
+	const external = "/cfg/custom-main"
+	separate := strings.NewReplacer("ASSET", `,{"kind":"agent","sourcePath":"/cfg/custom-main","archivePath":"capture/payload/posix/cfg/custom-main"}`, "SCOPE", "", "AGENT", external, "OWNER", "$OPENCLAW_HOME/custom-main").Replace(manifest)
+	// An agent may itself be covered by an included workspace. Its
+	// metadata must name that same outer payload, not the state directory.
+	inWorkspace := strings.NewReplacer(
+		`"stateDir":"/cfg/state"`, `"stateDir":"/cfg/state","workspaceDirs":["/cfg/work"]`,
+		`"assets":[`, `"options":{"includeWorkspace":true},"assets":[{"kind":"workspace","sourcePath":"/cfg/work","archivePath":"capture/payload/posix/cfg/work"},`,
+		main, "/cfg/work/main-agent", "~/state", "~/work").Replace(nested)
+	for _, tc := range []struct {
+		name, input string
+		accept      bool
+	}{
+		{"state-agent", nested, true}, {"agent", separate, true},
+		{"workspace-agent", inWorkspace, true},
+		{"conflicting-owner", strings.Replace(inWorkspace, `"coveredBy":"~/work"}]`, `"coveredBy":"~/state"}]`, 1), false},
+		{"external-not-main", strings.Replace(separate, `"agentId":"main"`, `"agentId":"work"`, 1), false},
+		{"multiple-roots", strings.Replace(nested, `"agentRoots":[`, `"agentRoots":[{"agentId":"work","sourcePath":"/cfg/work"},`, 1), false},
+		{"undeclared-root", strings.Replace(nested, `"agentId":"main","sourcePath":"`+main, `"agentId":"main","sourcePath":"/elsewhere`, 1), false},
+		{"wrong-agent-cover", strings.Replace(nested, `"coveredBy":"~/state"}]`, `"coveredBy":"~/other"}]`, 1), false},
+		{"fragment-not-covered-by-owner", strings.Replace(nested, `"coveredBy":"~/state"}`, `"coveredBy":"~/agent"}`, 1), false},
+		{"private-agent", strings.Replace(nested, `"reason":"covered","coveredBy":"~/state"}]`, `"reason":"private","coveredBy":"~/state"}]`, 1), false},
+		{"managed-skill", strings.Replace(nested, `"kind":"agent"`, `"kind":"managed skill"`, 1), false},
+		{"credential-owner", strings.Replace(separate, `"kind":"agent"`, `"kind":"credentials"`, 1), false},
+		{"workspace-collision", strings.Replace(separate, `"agentRoots":`, `"workspaceDirs":["/cfg/custom-main"],"agentRoots":`, 1), false},
+		{"credential-path", strings.Replace(nested, `"agentRoots":`, `"oauthDir":"`+main+`","agentRoots":`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m importManifest
+			if err := json.Unmarshal([]byte(tc.input), &m); err != nil {
+				t.Fatal(err)
+			}
+			members, err := m.configMembers("/cfg/root")
+			if !tc.accept {
+				if !errors.Is(err, errConfigProvenance) {
+					t.Fatal("unsupported Agent claim accepted")
+				}
+				return
+			}
+			dir := m.Paths.Agents[0].Source
+			if err != nil || len(members) != 2 || members[m.payload(dir+"/part")] != dir+"/part" || members[m.payload(dir+"/other")] != "" {
+				t.Fatal("only declared configuration is eligible")
+			}
+		})
+	}
+}

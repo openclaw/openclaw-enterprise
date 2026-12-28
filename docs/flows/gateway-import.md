@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/d2edec95-f0c5-4e77-a9bd-8ff294eda71f
+last_updated_session: authoring-run/27d33b83-d97f-4814-ab36-22aec1b297c1
 ---
 
 # Gateway backup check and credential preparation flow
@@ -131,10 +131,9 @@ version: `--check` leaves it unchecked and never provisions.
 
 ### 3. Validate an unsaved Agent
 
-Preview resolves explicit config assets and declared fragments covered by state
-or a configured workspace. A workspace covered by state may contain declared
-fragments, not arbitrary payloads. `readArchivedIncludes` uses the shared scanner.
-Missing, ambiguous, non-JSON or cyclic inputs fail without disclosing values.
+`readArchivedIncludes` resolves explicit configs in state, workspace or sole main Agent payloads. Enclosing scopes must match
+the manifest and owner; directories never declare files.
+Missing, ambiguous, non-JSON or cyclic inputs fail privately.
 Limits: 64 files, 10 include levels, 128 JSON levels, 256 visits; 4 MiB each for
 captured bytes, expansion counting repeats, and output. Workspace review refuses includes.
 
@@ -291,6 +290,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 03:50: Verify main Agent covers for explicit config fragments (authoring-run/27d33b83-d97f-4814-ab36-22aec1b297c1 - c621b4a72ac93bf4979b5c9d8f5b9f63a96cface)
 
 - 2026-12-28 02:56: Require delivery of generated recovery IDs before version requests (authoring-run/d2edec95-f0c5-4e77-a9bd-8ff294eda71f - 1d524616df8452632c9cf3fa8e9933af7825d4ce)
 
