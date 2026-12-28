@@ -306,10 +306,14 @@ func classifyWorkspaceFile(name string) (workspaceCandidate, bool) {
 	return workspaceCandidate{name, "imported/" + rel, "document-not-selected", maxWorkspaceFileBytes}, true
 }
 
+// Look for markup rather than isolated comparison signs. Opening tags can
+// have attributes, and Markdown email autolinks need not start with a letter.
+var reviewDocumentMarkup = regexp.MustCompile(`<[!?/]|<[\pL_:][^\s<>]*(?:\s[^>]*)?>|<[^\s<>]+@[^\s<>]+>`)
+
 // Keep ordinary Markdown headings, lists and tables. Exclude markup, code
 // blocks, terminal control sequences and key envelopes. Text remains untrusted.
 func plainReviewDocument(data []byte) bool {
-	if bytes.ContainsAny(data, "<>") || bytes.Contains(data, []byte("-----BEGIN")) || bytes.Contains(data, []byte("```")) || bytes.Contains(data, []byte("~~~")) {
+	if reviewDocumentMarkup.Match(data) || bytes.Contains(data, []byte("-----BEGIN")) || bytes.Contains(data, []byte("```")) || bytes.Contains(data, []byte("~~~")) {
 		return false
 	}
 	for _, c := range string(data) {

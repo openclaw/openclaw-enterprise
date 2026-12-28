@@ -187,6 +187,73 @@ export async function verifyGatewayWorkspace({ occ, root, verifierPath, inventor
   assert.deepEqual(await inventory(), before);
 }
 
+// Compare a second stock capture with the known implicit-main inventory. Each
+// comparison is ordinary text; only its metadata may enter the report.
+async function verifyWorkspaceComparisons(workspace, baseline, captureAndReview) {
+  const marker = randomUUID();
+  const limits = `Latency must stay < 20 ms. Throughput > 5 per second. ${marker}\n`;
+  const bounds = `Bounds: 1<=n<12, 30>n>=2. Compare actual<target. ${marker}\n`;
+  const instruction = `Startup note: ${marker}\n`;
+  const excluded = [
+    ["docs/tag.txt", `A <note class="summary"> follows. ${marker}`],
+    ["docs/comment.md", `<!-- ${marker} -->`],
+    ["docs/contact.txt", `Contact <7@example.test>. ${marker}`],
+    ["docs/fence.md", `~~~text\n${marker}\n~~~`],
+    ["docs/.hidden.txt", marker],
+    ["docs/executable.txt", marker, { mode: 0o700 }],
+  ];
+  await mkdir(join(workspace, "memory"), { recursive: true });
+  await writeFile(join(workspace, "docs/limits.txt"), limits);
+  await writeFile(join(workspace, "memory/bounds.md"), bounds);
+  await writeFile(join(workspace, "AGENTS.md"), instruction);
+  for (const [name, content, options] of excluded) {
+    await writeFile(join(workspace, name), content, options);
+  }
+  const { stdout, stderr } = await captureAndReview();
+  assert.ok(stderr === "" && !stdout.includes(marker), "workspace review disclosed file contents");
+  let report;
+  try {
+    report = JSON.parse(stdout);
+  } catch {
+    throw new Error("workspace comparison review returned invalid JSON");
+  }
+  const metadata = (path, body, disposition) => ({
+    path,
+    bytes: Buffer.byteLength(body),
+    sha256: createHash("sha256").update(body).digest("hex"),
+    disposition,
+  });
+  const bootstrap = metadata("AGENTS.md", instruction, "bootstrap-omitted");
+  const omittedFiles = baseline.omittedFiles + excluded.length;
+  const unchanged = [bootstrap, ...baseline.files];
+  // Give the known parent regression its own diagnosis without printing the
+  // inventory, private paths, file contents or digests on failure.
+  if (
+    isDeepStrictEqual(report, { files: unchanged, omittedFiles: omittedFiles + 2, imported: false })
+  ) {
+    throw new Error("workspace review omitted both plain comparison documents");
+  }
+  assert.ok(
+    isDeepStrictEqual(report, {
+      files: [
+        bootstrap,
+        {
+          ...metadata("docs/limits.txt", limits, "document-not-selected"),
+          proposedDestination: "imported/limits.txt",
+        },
+        ...baseline.files,
+        {
+          ...metadata("memory/bounds.md", bounds, "document-not-selected"),
+          proposedDestination: "imported/bounds.md",
+        },
+      ],
+      omittedFiles,
+      imported: false,
+    }),
+    "unexpected comparison workspace inventory",
+  );
+}
+
 // Keep this probe callable with either CLI binary against the same stock producer.
 export async function verifyImplicitMainWorkspace({ occ, root, verifierPath }) {
   const dir = await mkdtemp(join(await realpath(root), "implicit-workspace-"));
@@ -290,6 +357,11 @@ export async function verifyImplicitMainWorkspace({ occ, root, verifierPath }) {
       isDeepStrictEqual(explicit.agentRoots.map((r) => r.agentId).sort(), ["main", "second"]),
       "stock did not capture both explicit owners",
     );
+    await verifyWorkspaceComparisons(workspace, expected, async () => {
+      const archive = join(dir, "comparisons.tar.gz");
+      await capture({ entries: {} }, archive);
+      return review(archive);
+    });
     await rm(state, { recursive: true });
     await checkReview();
     await assert.rejects(review(fleet), { message: layoutRefusal });

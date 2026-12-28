@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/04d4c518-333e-4c98-bbc1-731e918f128a
+last_updated_session: authoring-run/096345e4-25c5-4b36-ac8d-5e1f295ebfd6
 ---
 
 # Gateway backup check flow
@@ -158,7 +158,7 @@ Cleanup precedes output. Review does not select or restore any file.
   files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` have a 16 KiB limit
   each. They remain inactive.
 - Under `docs/` and `memory/`, review considers regular Markdown and text files,
-  including numeric data. Names
+  including numeric data and comparisons such as `latency < 20 ms`. Names
   must start with a letter or digit. Use letters, digits, spaces, underscores
   or hyphens before the `.md` or `.txt` suffix. Review excludes nested
   instructions, executable files, markup with angle brackets, fenced code and
@@ -187,6 +187,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 09:22: Distinguish comparison text from markup in workspace review (authoring-run/096345e4-25c5-4b36-ac8d-5e1f295ebfd6 - 35eeae778a2da22a71752206e9e7bc9077c61602)
 
 - 2026-12-28 08:27: Distinguish empty and null authored workspace rosters (authoring-run/04d4c518-333e-4c98-bbc1-731e918f128a - eb10d116aad291fa6e527206e29c244e496c5e72)
 
