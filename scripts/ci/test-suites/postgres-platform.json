@@ -12,6 +12,7 @@
     "tests/integration/postgres-password-sign-in-limit.test.ts",
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
+    "tests/integration/postgres-agent-provisioning-import.test.ts",
     "tests/integration/postgres-agent-provisioning-ownership.test.ts",
     "tests/integration/postgres-agent-provisioning-member.test.ts",
     "tests/integration/postgres-agent-provisioning-handoff.test.ts",
@@ -672,6 +673,13 @@
       }
     },
     {
+      "path": "tests/integration/postgres-agent-provisioning-import.test.ts",
+      "expectedTests": [
+        "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work"
+      ],
+      "ownership": { "scenario": "agent/first-start" }
+    },
+    {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
       "expectedTests": [
         "provisioning API queues one job and replays only the exact same request",
@@ -709,7 +717,6 @@
           "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan": "agent/first-start",
           "a Plugin Driver switch before the worker runs rejects the provisioning work without retrying": "agent/first-start",
           "a new dedicated OpenClaw request without a provisioning Sandbox Driver is refused with a 409 naming it": "agent/first-start",
-          "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work": "agent/first-start",
           "losing the selected Sandbox before the worker runs leaves provisioning retryable without effects": "agent/first-start",
           "a permanent refusal after an unfinished Configuration write settles the write and rejects the work": "agent/first-start",
           "a refusal whose Configuration delete fails names the orphaned Configuration, and its retry deletes it": "agent/first-start",
