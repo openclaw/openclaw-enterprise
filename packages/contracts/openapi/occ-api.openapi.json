@@ -28886,107 +28886,45 @@
                 }
               },
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "backendId": {
-                    "anyOf": [
-                      {
-                        "maxLength": 200,
-                        "minLength": 1,
-                        "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
-                        "type": "string"
-                      },
-                      { "type": "null" }
-                    ]
-                  },
-                  "configuration": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "kind": { "const": "agent", "type": "string" },
-                      "secretBindings": {
-                        "additionalProperties": {
-                          "additionalProperties": false,
-                          "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
-                          "properties": {
-                            "delivery": {
-                              "additionalProperties": false,
-                              "description": "Gateway delivery mode. Only `{ \"type\": \"env\" }` is supported.",
-                              "properties": { "type": { "const": "env", "type": "string" } },
-                              "required": ["type"],
-                              "type": "object"
-                            },
-                            "source": {
-                              "additionalProperties": false,
-                              "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                              "properties": {
-                                "id": {
-                                  "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                },
-                                "kind": { "const": "credential_source", "type": "string" },
-                                "namespaceId": {
-                                  "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                }
-                              },
-                              "required": ["kind", "namespaceId", "id"],
-                              "type": "object"
-                            }
-                          },
-                          "required": ["source"],
-                          "type": "object"
+                "else": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "backendId": {
+                      "anyOf": [
+                        {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                          "type": "string"
                         },
-                        "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
-                        "maxProperties": 64,
-                        "type": "object"
-                      },
-                      "values": {
-                        "additionalProperties": { "$ref": "#/components/schemas/def-0" },
-                        "description": "A native OpenClaw configuration document.",
-                        "properties": {},
-                        "type": "object"
-                      }
+                        { "type": "null" }
+                      ]
                     },
-                    "required": ["kind", "values"],
-                    "type": "object"
-                  },
-                  "development": {
-                    "default": false,
-                    "description": "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
-                    "type": "boolean"
-                  },
-                  "executionMode": {
-                    "anyOf": [
-                      { "const": "embedded", "type": "string" },
-                      { "const": "dedicated", "type": "string" }
-                    ]
-                  },
-                  "gatewayManagedMode": {
-                    "description": "Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment.",
-                    "type": "boolean"
-                  },
-                  "harnessAuth": {
-                    "anyOf": [
-                      {
-                        "anyOf": [
-                          {
+                    "configuration": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": { "const": "agent", "type": "string" },
+                        "secretBindings": {
+                          "additionalProperties": {
                             "additionalProperties": false,
-                            "properties": { "method": { "const": "runtime", "type": "string" } },
-                            "required": ["method"],
-                            "type": "object"
-                          },
-                          {
-                            "additionalProperties": false,
+                            "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                             "properties": {
-                              "method": { "const": "codex_pat", "type": "string" },
+                              "delivery": {
+                                "additionalProperties": false,
+                                "description": "Gateway delivery mode. Only `{ \"type\": \"env\" }` is supported.",
+                                "properties": { "type": { "const": "env", "type": "string" } },
+                                "required": ["type"],
+                                "type": "object"
+                              },
                               "source": {
                                 "additionalProperties": false,
+                                "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
                                 "properties": {
                                   "id": {
-                                    "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
                                   },
-                                  "kind": { "const": "service_account", "type": "string" },
+                                  "kind": { "const": "credential_source", "type": "string" },
                                   "namespaceId": {
                                     "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -28996,152 +28934,259 @@
                                 "type": "object"
                               }
                             },
-                            "required": ["method", "source"],
+                            "required": ["source"],
                             "type": "object"
                           },
-                          {
+                          "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
+                          "maxProperties": 64,
+                          "type": "object"
+                        },
+                        "values": {
+                          "additionalProperties": { "$ref": "#/components/schemas/def-0" },
+                          "description": "A native OpenClaw configuration document.",
+                          "properties": {},
+                          "type": "object"
+                        }
+                      },
+                      "required": ["kind", "values"],
+                      "type": "object"
+                    },
+                    "development": {
+                      "default": false,
+                      "description": "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
+                      "type": "boolean"
+                    },
+                    "executionMode": {
+                      "anyOf": [
+                        { "const": "embedded", "type": "string" },
+                        { "const": "dedicated", "type": "string" }
+                      ]
+                    },
+                    "gatewayManagedMode": {
+                      "description": "Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment.",
+                      "type": "boolean"
+                    },
+                    "harnessAuth": {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": { "method": { "const": "runtime", "type": "string" } },
+                              "required": ["method"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "method": { "const": "codex_pat", "type": "string" },
+                                "source": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "id": {
+                                      "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "type": "string"
+                                    },
+                                    "kind": { "const": "service_account", "type": "string" },
+                                    "namespaceId": {
+                                      "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": ["kind", "namespaceId", "id"],
+                                  "type": "object"
+                                }
+                              },
+                              "required": ["method", "source"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "method": { "const": "credential_source", "type": "string" },
+                                "sourceId": {
+                                  "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["method", "sourceId"],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        { "type": "null" }
+                      ],
+                      "description": "Use `credential_source` with the ID of a ready Source that the caller can operate and the deployment supports. For an issued ServiceAccount, select its Source. Passing the same-Namespace ServiceAccount directly as `codex_pat` returns 409. A missing value, null, `runtime` or a cross-Namespace account returns 400."
+                    },
+                    "initialWorkspaceFiles": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "AGENTS.md": {
+                          "maxLength": 16384,
+                          "pattern": "^[^\\u0000]*$",
+                          "type": "string"
+                        },
+                        "IDENTITY.md": {
+                          "maxLength": 16384,
+                          "pattern": "^[^\\u0000]*$",
+                          "type": "string"
+                        },
+                        "SOUL.md": {
+                          "maxLength": 16384,
+                          "pattern": "^[^\\u0000]*$",
+                          "type": "string"
+                        },
+                        "USER.md": {
+                          "maxLength": 16384,
+                          "pattern": "^[^\\u0000]*$",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "modelProviderId": {
+                      "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                      "type": "string"
+                    },
+                    "nativeAdmin": {
+                      "description": "Opt in to native admin UI access on this Agent's exact OCE HTTPS origin before its first deployment. Requires native admin access enabled on the Installation. Defaults to false.",
+                      "type": "boolean"
+                    },
+                    "networkProxy": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "credentialSourceId": {
+                          "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "url": {
+                          "description": "HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials.",
+                          "maxLength": 2048,
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": ["url"],
+                      "type": "object"
+                    },
+                    "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
+                    "plugins": { "$ref": "#/components/schemas/def-6" },
+                    "repositoryAccess": {
+                      "additionalProperties": false,
+                      "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                      "properties": {
+                        "defaultProfile": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                          "type": "string"
+                        },
+                        "githubAppClientId": {
+                          "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "githubInstallationId": {
+                          "pattern": "^[1-9][0-9]{0,15}$",
+                          "type": "string"
+                        },
+                        "repositories": {
+                          "items": {
                             "additionalProperties": false,
                             "properties": {
-                              "method": { "const": "credential_source", "type": "string" },
-                              "sourceId": {
-                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "access": {
+                                "anyOf": [
+                                  { "const": "read", "type": "string" },
+                                  { "const": "write", "type": "string" }
+                                ]
+                              },
+                              "profile": {
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                                "type": "string"
+                              },
+                              "repository": {
+                                "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                                "type": "string"
+                              },
+                              "repositoryRef": {
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                                "type": "string"
+                              },
+                              "review": {
+                                "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                "pattern": "^[a-f0-9]{64}$",
                                 "type": "string"
                               }
                             },
-                            "required": ["method", "sourceId"],
+                            "required": ["repositoryRef"],
                             "type": "object"
-                          }
-                        ]
+                          },
+                          "maxItems": 16,
+                          "type": "array"
+                        }
                       },
-                      { "type": "null" }
-                    ],
-                    "description": "Use `credential_source` with the ID of a ready Source that the caller can operate and the deployment supports. For an issued ServiceAccount, select its Source. Passing the same-Namespace ServiceAccount directly as `codex_pat` returns 409. A missing value, null, `runtime` or a cross-Namespace account returns 400."
-                  },
-                  "initialWorkspaceFiles": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "AGENTS.md": {
-                        "maxLength": 16384,
-                        "pattern": "^[^\\u0000]*$",
-                        "type": "string"
-                      },
-                      "IDENTITY.md": {
-                        "maxLength": 16384,
-                        "pattern": "^[^\\u0000]*$",
-                        "type": "string"
-                      },
-                      "SOUL.md": {
-                        "maxLength": 16384,
-                        "pattern": "^[^\\u0000]*$",
-                        "type": "string"
-                      },
-                      "USER.md": {
-                        "maxLength": 16384,
-                        "pattern": "^[^\\u0000]*$",
-                        "type": "string"
-                      }
+                      "required": ["defaultProfile", "repositories"],
+                      "type": "object"
                     },
-                    "type": "object"
-                  },
-                  "modelProviderId": {
-                    "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                    "type": "string"
-                  },
-                  "name": {
-                    "maxLength": 200,
-                    "minLength": 1,
-                    "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
-                    "type": "string"
-                  },
-                  "nativeAdmin": {
-                    "description": "Opt in to native admin UI access on this Agent's exact OCE HTTPS origin before its first deployment. Requires native admin access enabled on the Installation. Defaults to false.",
-                    "type": "boolean"
-                  },
-                  "networkProxy": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "credentialSourceId": {
-                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "type": "string"
-                      },
-                      "url": {
-                        "description": "HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials.",
-                        "maxLength": 2048,
-                        "minLength": 1,
-                        "type": "string"
-                      }
+                    "requestId": {
+                      "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
                     },
-                    "required": ["url"],
-                    "type": "object"
+                    "workspaceDefaultsId": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                   },
-                  "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
-                  "plugins": { "$ref": "#/components/schemas/def-6" },
-                  "repositoryAccess": {
-                    "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
-                    "properties": {
-                      "defaultProfile": {
+                  "required": ["requestId", "name", "configuration"],
+                  "type": "object"
+                },
+                "if": { "properties": { "kind": {} }, "required": ["kind"], "type": "object" },
+                "then": {
+                  "additionalProperties": false,
+                  "description": "Apply a reviewed Gateway import. Submit the preview's inventory digest and selected option IDs. OCC resolves the Agent name, Configuration and credential bindings.",
+                  "properties": {
+                    "development": { "type": "boolean" },
+                    "inventoryDigest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                    "kind": { "const": "gatewayImport", "type": "string" },
+                    "optionIds": {
+                      "items": {
                         "maxLength": 128,
                         "minLength": 1,
-                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                        "pattern": "^[A-Za-z0-9._:-]+$",
                         "type": "string"
                       },
-                      "githubAppClientId": {
-                        "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "type": "string"
-                      },
-                      "githubInstallationId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
-                      "repositories": {
-                        "items": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "access": {
-                              "anyOf": [
-                                { "const": "read", "type": "string" },
-                                { "const": "write", "type": "string" }
-                              ]
-                            },
-                            "profile": {
-                              "maxLength": 128,
-                              "minLength": 1,
-                              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-                              "type": "string"
-                            },
-                            "repository": {
-                              "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
-                              "not": { "pattern": "\\.git$|\\s", "type": "string" },
-                              "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
-                              "type": "string"
-                            },
-                            "repositoryRef": {
-                              "maxLength": 128,
-                              "minLength": 1,
-                              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-                              "type": "string"
-                            },
-                            "review": {
-                              "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
-                              "pattern": "^[a-f0-9]{64}$",
-                              "type": "string"
-                            }
-                          },
-                          "required": ["repositoryRef"],
-                          "type": "object"
-                        },
-                        "maxItems": 16,
-                        "type": "array"
-                      }
+                      "type": "array",
+                      "uniqueItems": true
                     },
-                    "required": ["defaultProfile", "repositories"],
-                    "type": "object"
+                    "previewId": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z0-9._:-]+$",
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
+                    }
                   },
-                  "requestId": {
-                    "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                    "type": "string"
-                  },
-                  "workspaceDefaultsId": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                  "required": [
+                    "kind",
+                    "requestId",
+                    "previewId",
+                    "inventoryDigest",
+                    "optionIds",
+                    "development"
+                  ],
+                  "type": "object"
                 },
-                "required": ["requestId", "name", "configuration"],
                 "type": "object"
               }
             }

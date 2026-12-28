@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: "2026-12-14"
-last_updated_session: "authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed"
+updated: "2026-12-28"
+last_updated_session: "authoring-run/bb3c9345-6aa2-4bbe-be89-1deee502484e"
 ---
 
 # Agent provisioning flow
@@ -30,6 +30,9 @@ graph TD
   Config -->|Repository selections refused| RepoRefused["<b>Refuse provisioning</b><br/>No new Agent or revision"]
   Agent --> Transport["<b>Compute Driver</b><br/>Trusted-proxy credentials"]
   Transport --> Deploy["<b>Ordinary deploy</b><br/>Record first version"]
+  Agent -->|Gateway import| Hold["Reserve Agent for original provisioning claim"]
+  Hold -->|Matching first revision| Deploy
+  Hold -->|Other deployment| Refuse["Keep Agent held"]
   Deploy --> Observe["<b>Same provisioning handle</b><br/>Observe saved version"]
   Observe -->|Pending; version readable| UI["<b>Agent deployment view</b><br/>Open the deploying version"]
   Observe -->|Pending; version refused or unavailable| Observe
@@ -99,6 +102,11 @@ OCC validates Namespace repository selections before queueing. Undeliverable bin
 
 OCC stores the request and deduplication fingerprint in `agent_provisioning_work`, then queues `controller_work` with `work_kind = 'provisioning'`. The same actor, Namespace, and request ID return existing work; changed input conflicts. Configuration and Agent creation follow.
 
+For Gateway import, the request identifies a preview rather than supplying configuration or
+storage information. An exact replay uses the original work record, not temporary storage.
+A new Apply requires a matching owner-scoped preview and selection from protected storage;
+the shipped Drivers cannot supply one. It does not fall back to ordinary provisioning.
+
 The `202` response contains `data.provisioning`, with the work ID and status URL. Public progress exposes result IDs and safe errors without input values or backend credentials.
 
 ### 3. The worker creates resources and credentials
@@ -140,6 +148,14 @@ Provisioning waits without using attempts. On success, PostgreSQL
 marks provisioning `succeeded`.
 If the claim has an audit attempt ID, State stages `openclaw.controller_work.completed`
 for [delivery after commit](audit-ledger.md).
+
+For an import, `guardAgentProvisioning` reserves the Agent for its provisioning claim.
+An ordinary deployment, another first-deployment request, a cancellation, or a failed restore
+cannot release it. The worker looks up the restore by Agent before preparation and activation
+(`apps/controller/src/worker/revision-inputs.ts:revisionInitialState`). Only the matching first
+revision carries the restore reference. To release the hold, provisioning checks the two
+[storage receipts](../reference/drivers/compute.md#interface) with Compute and confirms
+the same revision is still active before it commits success.
 
 The job reports the wait, success, or a safe deployment error. During rollout,
 Stop gives `REVISION_STOPPED`. Stop or Delete before handoff gives
@@ -241,6 +257,8 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 06:58: Trace the Gateway import hold and receipt checks (authoring-run/bb3c9345-6aa2-4bbe-be89-1deee502484e - 7207df2f88ef0364f4993170782072587ea5bb0a)
 
 - 2026-12-14 16:56: Trace member admission and account checks (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 - 2026-12-11 11:24: Trace the Worker model grant. (authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8 - 075de117df3b85c8091acf4089e3f297dfc7e7d7)

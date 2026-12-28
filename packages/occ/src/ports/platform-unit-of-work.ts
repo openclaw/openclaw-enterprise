@@ -254,9 +254,12 @@ export function bindPlatformUnitOfWork(
     ]),
     provisioning: bindRepository(repositories.provisioning, lifetime, [
       ...platformReadMethods.provisioning,
+      "insertGatewayImportPreview",
+      "consumeGatewayImportPreview",
       "create",
       "beginEffect",
       "checkpoint",
+      "completeGatewayRestore",
       "recordFailure",
       "settleEffect",
       "cancel",

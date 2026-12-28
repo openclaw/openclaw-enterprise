@@ -87,6 +87,14 @@ It contains no archive, workspace files or grant. The bundled Drivers refuse thi
 input. Kubernetes Compute has no staging provider that guarantees encryption, a
 hard storage limit and key destruction for each import. Ordinary preparation omits it.
 
+`selectInitialStateWorkspace` validates the complete choice list against an owner-scoped
+preview in protected storage. It returns a digest, not files or permission to start.
+`verifyInitialStateReceipts` reads the Gateway and reserved Sandbox receipts for the
+same revision and current storage identities. It cannot write a missing receipt. The
+worker uses it before activation; Compute must also verify both receipts before it creates
+the first Gateway workload. A successful deployment alone does not release the Agent's
+restore hold.
+
 ### Properties
 
 | Property                                                                                  | Requirement | Value and meaning                                                                                                                                                               |

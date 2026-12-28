@@ -1305,6 +1305,14 @@
       "tag": "0165_repository_metadata_reads",
       "breakpoints": true,
       "sha256": "838617ff29704d8bc20dd096a9c657bc15b67dfd18c67e071c30de0148424176"
+    },
+    {
+      "idx": 166,
+      "version": "7",
+      "when": 1787000000166,
+      "tag": "0166_gateway_import_previews",
+      "breakpoints": true,
+      "sha256": "c79f7dcc37e1e8106f3731d0e3a982d9a515b5f13b77e0c8d93512e0014a0f5c"
     }
   ],
   "initialSchemaStates": {
@@ -2320,7 +2328,8 @@
     "preAgentInteract": "d030ef7414db7b5cb6262af0d38329848c0e9b7e9359a3d5b29c77c4e9be0626",
     "preAgentSystemPrompt": "ea487c76f01190bb5fdf7ad640643ade679a52e92fe5e29b8715674b917ee3aa",
     "preRepositoryMetadataReads": "0918fc6f3869dff37aa1bf0b3616887110cb77d9d473af7be6426d68ef0d3f28",
-    "completed": "4a35399b6925a03d331bafa961b395976dd3d764ddde169cd800a8b6164a04d4"
+    "preGatewayImportPreviews": "4a35399b6925a03d331bafa961b395976dd3d764ddde169cd800a8b6164a04d4",
+    "completed": null
   },
   "ledgerCatalogs": {
     "initialized": "62946da6b1fc2b06df09e97dda4cf1831f170a2f3d5ff35a9f107af206c425dc",

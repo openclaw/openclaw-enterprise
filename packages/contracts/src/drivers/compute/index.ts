@@ -312,6 +312,38 @@ export interface ComputeDriver extends Driver {
     /** Only the release of a revision already in durable custody can use its historical contract. */
     source?: SelectedDriverRegistration | "stored",
   ): void;
+  /**
+   * Validate the complete choice list against the immutable inventory in private staging.
+   * Refuse missing, duplicate, extra, expired or changed choices and bindings. Do not consume
+   * the preview or write to live storage: concurrent calls must be safe. Return the digest
+   * of the selected destination manifest, never file contents or a grant.
+   */
+  selectInitialStateWorkspace?(
+    preview: Readonly<
+      Pick<
+        ComputeInitialStateReference,
+        "namespaceId" | "restoreId" | "archiveDigest" | "imageDigest"
+      > & {
+        installationId: string;
+        actorId: string;
+        previewId: string;
+        inventoryDigest: string;
+      }
+    >,
+    optionIds: readonly string[],
+  ): Promise<{ readonly workspaceManifestDigest: string }>;
+  /**
+   * Read back both completed storage receipts for this exact first revision, including
+   * the current Gateway claim and reserved Sandbox identities. Never create, repair or
+   * replace either receipt in this check. A missing method does not support restore.
+   * prepareRevision must establish these same facts before creating a Gateway workload;
+   * verification at activation cannot authorize an earlier start.
+   */
+  verifyInitialStateReceipts?(
+    revision: Readonly<AgentRevision>,
+    reference: Readonly<ComputeInitialStateReference>,
+    signal: AbortSignal,
+  ): Promise<void>;
   readonly supportsWorkspaceSetup?: true;
   /** Delivers pinned plugin packages to the Gateway or dedicated Harness at deployment. */
   readonly supportsPluginFiles?: true;

@@ -177,6 +177,7 @@ import {
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { DeploymentStatusResult } from "./controller-work.ts";
+import type { ProvisionGatewayImportInput } from "./gateway-import.ts";
 import { type ProvisionAgentInput, type ProvisionAgentResult } from "./agent-provisioning.ts";
 
 import {
@@ -766,7 +767,7 @@ export class OpenClawController {
 
   async provisionAgent(
     principalId: string,
-    input: ProvisionAgentInput,
+    input: ProvisionAgentInput | ProvisionGatewayImportInput,
     auditEvent?: (result: Readonly<ProvisionAgentResult>) => AuditEvent,
     configurationPreparation?: {
       readonly key: string;

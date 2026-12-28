@@ -472,6 +472,11 @@ export type {
   AgentRevisionListing,
   AgentRevisionListPage,
 } from "./agent-queries.ts";
+export type {
+  AgentGatewayRestoreBinding,
+  FrozenGatewayImportPreview,
+  ProvisionGatewayImportInput,
+} from "./gateway-import.ts";
 export type { AgentProvisioningProgress, ProvisionAgentInput } from "./agent-provisioning.ts";
 export type {
   AgentProvisioningWorkerOptions,

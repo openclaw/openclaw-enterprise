@@ -211,6 +211,7 @@ import { DeploymentTimings } from "./worker/deployment-timing.ts";
 import { HarnessExposureSweep } from "./worker/harness-exposure-sweep.ts";
 import {
   createRevisionCredentialResolver,
+  revisionInitialState,
   resolveRevisionCredentialSource,
   resolveRevisionHarnessAuth,
   revisionHarnessSourceId,
@@ -2658,6 +2659,26 @@ export class ControllerWorker {
       throw new Error(`The selected production Compute Driver requires ${operation}.`);
     }
     if (operation === "activateRevision") {
+      // A recovered publication can arrive without its preparation context. Absence is
+      // not permission to activate a first revision whose restore is still in custody.
+      const restore = await this.state.read((view) =>
+        revisionInitialState(view, this.compute, revision),
+      );
+      if ("result" in restore || !isDeepStrictEqual(restore.initialState, context?.initialState)) {
+        throw new DependencyUnavailableError(
+          "The Gateway restore binding changed before activation.",
+        );
+      }
+      if (restore.initialState !== undefined) {
+        const verify = this.compute.verifyInitialStateReceipts;
+        if (verify === undefined) {
+          throw new DependencyUnavailableError(
+            "The selected Compute Driver cannot verify the Gateway restore.",
+          );
+        }
+        await verify.call(this.compute, revision, restore.initialState, signal);
+        signal.throwIfAborted();
+      }
       if (revision.platform?.length && !context?.authorizePlatform) {
         throw new DependencyUnavailableError("Platform execution unavailable.");
       }
@@ -3791,7 +3812,11 @@ export class ControllerWorker {
       ) {
         return { withdrawal: "pending" };
       }
-      const secrets = await this.resolveRevisionSecretContext(revision, "withdraw");
+      const secrets = await this.resolveRevisionSecretContext(
+        revision,
+        "withdraw",
+        this.abort.signal,
+      );
       if ("result" in secrets) {
         // Only the independently required Harness source produces this result. Optional
         // withdrawn sources remain detached and cannot require retirement of a healthy Agent.
@@ -6430,7 +6455,7 @@ export class ControllerWorker {
       }
       const secretContext = refusal
         ? { result: { outcome: "permanent", code: refusal } as const }
-        : await this.resolveRevisionSecretContext(revision, "reconcile");
+        : await this.resolveRevisionSecretContext(revision, "reconcile", this.abort.signal);
       if ("result" in secretContext) {
         if (active) {
           await this.finalizeActiveRevision(claim, revision, secretContext.result.code);

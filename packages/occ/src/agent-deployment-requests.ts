@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ComputeDriver, FirstDeploymentReceipt } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
+import { GATEWAY_IMPORT_HELD } from "./gateway-import.ts";
 import type { HarnessResolver } from "./agent-harness-topology.ts";
 import { canonicalProvisioningJson } from "./agent-provisioning.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
@@ -196,6 +197,13 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
         capturedIntent,
         digest,
       );
+      const binding = await state.provisioning.findGatewayRestoreBinding(
+        target.namespaceId,
+        target.agentId,
+      );
+      if (binding?.status === "held") {
+        throw new ResourceStateConflictError(GATEWAY_IMPORT_HELD);
+      }
       if (receipt !== undefined) {
         return { receipt };
       }
@@ -282,6 +290,21 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
       development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     });
+    // The provisioning handoff already owns its transaction and checks its private claim in
+    // locked admission. Independent requests must not prepare channels or repositories first.
+    if (!dependencies.transactions.hasContext()) {
+      await dependencies.transactions.read(async (state) => {
+        const job = await state.provisioning.findByAgent(captured.namespaceId, captured.agentId);
+        if (job?.plan.gatewayRestore !== undefined && job.status !== "succeeded") {
+          await dependencies.authority.authorize(principalId, "deploy", {
+            kind: "agent",
+            namespaceId: captured.namespaceId,
+            id: captured.agentId,
+          });
+          throw new ResourceStateConflictError(GATEWAY_IMPORT_HELD);
+        }
+      });
+    }
     return dependencies.admitDeployment(principalId, captured, resolveHarness, auditEvent);
   }
 

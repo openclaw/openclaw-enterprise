@@ -3,6 +3,13 @@ import {
   type CredentialDeliveryPolicy,
 } from "./agent-credential-delivery.ts";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import {
+  gatewayImportRequest,
+  requireGatewayPreviewCompute,
+  type FrozenGatewayImportPreview,
+  type ProvisionGatewayImportInput,
+} from "./gateway-import.ts";
 
 import {
   CONTROLLER_WORK_AUDIT_ACTIONS,
@@ -113,7 +120,7 @@ interface ProvisioningRequestDependencies {
   readonly resourceValues: Pick<ControllerResourceValues, "now" | "timestamp" | "nextIdentifier">;
   readonly requestAuditId: () => string | undefined;
   readonly backendId: (value: BackendRef | undefined) => BackendRef;
-  readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
+  readonly transactions: Pick<ControllerTransactions, "read" | "transact" | "hasContext">;
   readonly authority: Pick<
     ControllerAuthority,
     "authorize" | "canRead" | "authorizeAgentPrincipal"
@@ -165,16 +172,172 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     resourceValues,
   } = dependencies;
 
+  type ProvisionAudit = (result: Readonly<ProvisionAgentResult>) => AuditEvent;
+  type ConfigurationPreparation = {
+    readonly key: string;
+    readonly prepare: (
+      agent: Pick<Agent, "id" | "namespaceId">,
+      values: Readonly<OpenClawConfigurationDocument>,
+    ) => Readonly<OpenClawConfigurationDocument>;
+  };
+
+  async function replayProvisioning(
+    state: PlatformUnitOfWork,
+    principalId: string,
+    replay: Readonly<AgentProvisioningRecord>,
+    requestFingerprint: string,
+    auditEvent?: ProvisionAudit,
+  ) {
+    await authorizeProvisioningRecord(state, principalId, replay);
+    if (replay.requestFingerprint !== requestFingerprint) {
+      throw new ResourceStateConflictError(
+        "The Agent provisioning request ID has a different plan.",
+      );
+    }
+    const work = await state.operations.findWork(replay.workId);
+    const result = await provisioningResultForWork(state, principalId, replay, work);
+    if (auditEvent) {
+      await state.audit.append(auditEvent(result));
+    }
+    return result;
+  }
+
   async function provisionAgent(
     principalId: string,
+    input: ProvisionAgentInput | ProvisionGatewayImportInput,
+    auditEvent?: ProvisionAudit,
+    configurationPreparation?: ConfigurationPreparation,
+  ): Promise<Readonly<ProvisionAgentResult>> {
+    if (!("kind" in input)) {
+      return provisionPlan(principalId, input, auditEvent, configurationPreparation);
+    }
+    await authorizeProvisioningRequest(principalId, input.namespaceId);
+    if (configurationPreparation !== undefined) {
+      throw new ResourceStateConflictError("Cannot override a confirmed Gateway import.");
+    }
+    const { namespaceId, body, fingerprint } = gatewayImportRequest(input);
+    const { requestId, previewId, development } = body;
+    const key = {
+      installationId: dependencies.installationId,
+      actorId: principalId,
+      namespaceId,
+      previewId,
+    };
+    async function replayAfterLock(state: PlatformUnitOfWork) {
+      const ns = await lockNamespace(state, namespaceId);
+      if (ns.status !== "ready") {
+        throw new NamespaceNotReadyError();
+      }
+      const existing = await state.provisioning.findByRequest(namespaceId, principalId, requestId);
+      return existing === undefined
+        ? undefined
+        : replayProvisioning(state, principalId, existing, fingerprint, auditEvent);
+    }
+    // A committed replay needs only the immutable work, not staging or an unspent preview.
+    const lookup = await transactions.transact(
+      async (state) => {
+        const result = await replayAfterLock(state);
+        if (result !== undefined) {
+          return { result };
+        }
+        const preview = await state.provisioning.findGatewayImportPreview(key);
+        if (!preview || preview.inventoryDigest !== body.inventoryDigest) {
+          throw new ResourceStateConflictError(
+            "No current confirmed Gateway import matches this request.",
+          );
+        }
+        await harnessOperations.authorizeModelSource(
+          state,
+          principalId,
+          namespaceId,
+          preview.sourceId,
+        );
+        return { preview };
+      },
+      transactions.hasContext() ? undefined : { readCommitted: true },
+    );
+    if (lookup.result !== undefined) {
+      return lookup.result;
+    }
+    const preview = lookup.preview;
+    if (transactions.hasContext()) {
+      throw new ResourceStateConflictError(
+        "Gateway import selection requires an independent request.",
+      );
+    }
+    const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
+    requireGatewayPreviewCompute(preview, compute);
+    let workspaceManifestDigest: string;
+    try {
+      const result = await compute.selectInitialStateWorkspace(
+        {
+          ...key,
+          restoreId: preview.restoreId,
+          imageDigest: preview.imageDigest,
+          archiveDigest: preview.archiveDigest,
+          inventoryDigest: preview.inventoryDigest,
+        },
+        body.optionIds,
+      );
+      if (
+        typeof result?.workspaceManifestDigest !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(result.workspaceManifestDigest)
+      ) {
+        throw new Error();
+      }
+      workspaceManifestDigest = result.workspaceManifestDigest;
+    } catch {
+      // Another Apply can commit and clean staging while selection is in flight.
+      const replay = await transactions.transact(replayAfterLock, { readCommitted: true });
+      if (replay !== undefined) {
+        return replay;
+      }
+      // Never disclose provider errors that might contain inventory or staging details.
+      throw new ResourceStateConflictError("Compute refused this Gateway import selection.");
+    }
+    const configuration = normalizeProvisioningConfiguration(preview.configuration);
+    if (
+      resolveConfiguredHarnessId(
+        configuration.values,
+        dependencies.modelPolicyAgent("dedicated"),
+      ) !== "openclaw" ||
+      (configuration.values.channels !== undefined &&
+        (asRecord(configuration.values.channels) === undefined ||
+          Object.keys(configuration.values.channels as object).length !== 0))
+    ) {
+      throw new ResourceStateConflictError(
+        "A confirmed Gateway import requires Dedicated OpenClaw with no channels.",
+      );
+    }
+    return provisionPlan(
+      principalId,
+      {
+        namespaceId,
+        requestId,
+        development,
+        name: preview.name,
+        configuration,
+        harnessAuth: { method: "credential_source", sourceId: preview.sourceId },
+        ...(preview.modelProviderId === undefined
+          ? {}
+          : { modelProviderId: preview.modelProviderId }),
+        executionMode: "dedicated",
+      },
+      auditEvent,
+      undefined,
+      { preview, fingerprint, workspaceManifestDigest },
+    );
+  }
+
+  async function provisionPlan(
+    principalId: string,
     input: ProvisionAgentInput,
-    auditEvent?: (result: Readonly<ProvisionAgentResult>) => AuditEvent,
-    configurationPreparation?: {
-      readonly key: string;
-      readonly prepare: (
-        agent: Pick<Agent, "id" | "namespaceId">,
-        values: Readonly<OpenClawConfigurationDocument>,
-      ) => Readonly<OpenClawConfigurationDocument>;
+    auditEvent?: ProvisionAudit,
+    configurationPreparation?: ConfigurationPreparation,
+    gatewayImport?: {
+      readonly preview: FrozenGatewayImportPreview;
+      readonly fingerprint: string;
+      readonly workspaceManifestDigest: string;
     },
   ): Promise<Readonly<ProvisionAgentResult>> {
     // Authorize the Namespace-level grants before reading the plan, as status and retry do: a
@@ -268,9 +431,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
       ...(input.repositoryAccess === undefined ? {} : { repositoryAccess: input.repositoryAccess }),
     });
-    const requestFingerprintHex = createHash("sha256")
-      .update(canonicalProvisioningJson(acceptedInput))
-      .digest("hex");
+    const requestFingerprintHex =
+      gatewayImport?.fingerprint ??
+      createHash("sha256").update(canonicalProvisioningJson(acceptedInput)).digest("hex");
     // The Configuration rules Configuration save applies, for the plan's values and bindings. The
     // Configuration serves only this Agent, so its model policy refusals offer the runtimes this
     // Agent can run, as its admission's do (finding 3036).
@@ -388,26 +551,14 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         ? await prepareNewRequest(originalConfiguration, harnessAuth)
         : { configurationInput: originalConfiguration, reservedAgentId: undefined };
     const { configurationInput, reservedAgentId } = prepared;
-    return transactions.transact(async (state) => {
+    const admit = async (state: PlatformUnitOfWork) => {
       const namespace = await lockNamespace(state, input.namespaceId);
       if (namespace.status !== "ready") {
         throw new NamespaceNotReadyError();
       }
       const replay = await state.provisioning.findByRequest(namespace.id, principalId, requestId);
       if (replay !== undefined) {
-        if (replay.requestFingerprint !== requestFingerprintHex) {
-          // The replay is keyed by this principal, so this names only the caller's own request.
-          throw new ResourceStateConflictError(
-            "The Agent provisioning request ID has a different plan.",
-          );
-        }
-        await authorizeProvisioningRecord(state, principalId, replay);
-        const work = await state.operations.findWork(replay.workId);
-        const result = await provisioningResultForWork(state, principalId, replay, work);
-        if (auditEvent) {
-          await state.audit.append(auditEvent(result));
-        }
-        return result;
+        return replayProvisioning(state, principalId, replay, requestFingerprintHex, auditEvent);
       }
 
       const workId = `agent-provisioning:${createHash("sha256")
@@ -499,6 +650,20 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       // rename never uncovers a different refusal. A request admitted alongside with the same
       // name still fails in its job.
       await refuseTakenAgentName(state, namespace.id, input.name);
+      if (gatewayImport !== undefined) {
+        // Preflight may have waited on a Driver. Recheck expiry and ownership on the database
+        // clock; only this transaction may spend the same frozen preview that Compute selected.
+        requireGatewayPreviewCompute(
+          gatewayImport.preview,
+          runtimeCredentials.runtimeCredentialComputeDriver("provision"),
+        );
+        const consumed = await state.provisioning.consumeGatewayImportPreview(
+          gatewayImport.preview,
+        );
+        if (!isDeepStrictEqual(consumed, gatewayImport.preview)) {
+          throw new ResourceStateConflictError("The confirmed Gateway import changed or expired.");
+        }
+      }
       const record = await state.provisioning.create(
         {
           workId,
@@ -508,6 +673,20 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           requestFingerprint: requestFingerprintHex,
           plan: {
             name: input.name,
+            ...(gatewayImport === undefined
+              ? {}
+              : {
+                  gatewayRestore: {
+                    previewId: gatewayImport.preview.previewId,
+                    restoreId: gatewayImport.preview.restoreId,
+                    imageDigest: gatewayImport.preview.imageDigest,
+                    archiveDigest: gatewayImport.preview.archiveDigest,
+                    inventoryDigest: gatewayImport.preview.inventoryDigest,
+                    computeImplementation: gatewayImport.preview.compute.implementation,
+                    workspaceManifestDigest: gatewayImport.workspaceManifestDigest,
+                    deadlineAt: gatewayImport.preview.stagingRetainedUntil,
+                  },
+                }),
             ...(reservedAgentId === undefined ? {} : { reservedAgentId }),
             configuration: configurationInput,
             ...(input.modelProviderId === undefined
@@ -561,7 +740,13 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         await state.audit.append(auditEvent(result));
       }
       return result;
-    });
+    };
+    return transactions.transact(
+      admit,
+      gatewayImport !== undefined && !transactions.hasContext()
+        ? { readCommitted: true }
+        : undefined,
+    );
   }
 
   async function getAgentProvisioning(
@@ -798,7 +983,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       plan.configuration.values,
     );
     const configurationDriver = settings.selectedDriver();
+    const restore = asRecord(record.plan.gatewayRestore);
     if (
+      (restore !== undefined && restore.computeImplementation !== compute.implementation) ||
       acceptedDrivers?.compute !== compute.id ||
       acceptedDrivers.configuration !== configurationDriver.id ||
       acceptedDrivers.iam !== dependencies.selectedIAM().id ||

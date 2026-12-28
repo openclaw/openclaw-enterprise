@@ -1,3 +1,8 @@
+import type {
+  AgentGatewayRestoreBinding,
+  FrozenGatewayImportPreview,
+  GatewayImportPreviewKey,
+} from "../gateway-import.ts";
 import type { ControllerWork, WorkClaim } from "../controller-work.ts";
 
 export type AgentProvisioningStatus = "queued" | "running" | "failed" | "succeeded" | "cancelled";
@@ -63,6 +68,14 @@ export interface AgentProvisioningWithWork {
 }
 
 export interface AgentProvisioningReadRepository {
+  findGatewayImportPreview(
+    key: GatewayImportPreviewKey,
+  ): Promise<FrozenGatewayImportPreview | undefined>;
+  /** Absence means ordinary provisioning. Never look this up by candidate revision ID. */
+  findGatewayRestoreBinding(
+    namespaceId: string,
+    agentId: string,
+  ): Promise<AgentGatewayRestoreBinding | undefined>;
   findByWorkId(workId: string): Promise<Readonly<AgentProvisioningRecord> | undefined>;
   /** The job and its queue row from one statement, so both reflect the same commits. */
   findWithWork(workId: string): Promise<Readonly<AgentProvisioningWithWork> | undefined>;
@@ -83,6 +96,12 @@ export interface AgentProvisioningReadRepository {
 }
 
 export interface AgentProvisioningRepository extends AgentProvisioningReadRepository {
+  /** Protected provider handoff only. No public route accepts these pins. */
+  insertGatewayImportPreview(preview: FrozenGatewayImportPreview): Promise<void>;
+  /** Rechecks database expiry. A rollback restores the unspent preview. */
+  consumeGatewayImportPreview(
+    key: GatewayImportPreviewKey,
+  ): Promise<FrozenGatewayImportPreview | undefined>;
   create(
     record: CreateAgentProvisioningRecord,
     requestId?: string,
@@ -94,6 +113,11 @@ export interface AgentProvisioningRepository extends AgentProvisioningReadReposi
   checkpoint(
     claim: WorkClaim,
     checkpoint: AgentProvisioningCheckpoint,
+  ): Promise<Readonly<AgentProvisioningRecord>>;
+  /** Only after Compute verifies both receipts for the bound first revision. */
+  completeGatewayRestore(
+    claim: WorkClaim,
+    revisionId: string,
   ): Promise<Readonly<AgentProvisioningRecord>>;
   recordFailure(
     claim: WorkClaim,

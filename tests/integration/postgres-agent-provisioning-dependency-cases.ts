@@ -1,3 +1,4 @@
+import { exerciseGatewayImportHandoff } from "./postgres-agent-provisioning-restore-case.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
@@ -446,12 +447,13 @@ export function registerProvisioningDependencyCases({
           id: "configuration-provisioning-openshell-openclaw",
         }),
       };
-      const fixture = await createFixture(context, {
-        ...drivers,
-        openShell: await openShellDelivery(context, true),
-      });
+      const openShell = await openShellDelivery(context, true);
+      const computeDriver = createRuntimeComputeDriver(openShell);
+      const fixture = await createFixture(context, { ...drivers, openShell, computeDriver });
       const namespace = await fixture.bootstrapNamespace();
       const sourceId = await createModelSource(fixture, namespace.id, "openai");
+      await exerciseGatewayImportHandoff(fixture, computeDriver, namespace.id, sourceId);
+      // The ordinary path in the same Namespace still queues without an import confirmation.
       const body = provisioningBody(sourceId);
       body.configuration.values = createHarnessConfiguration("openclaw", "gpt-5");
       const admitted = fixture.readResponse(

@@ -119,7 +119,7 @@ import {
   ChannelDirectoryLookupBody,
   CreateConfigurationBody,
   CreateNamespaceBody,
-  ProvisionAgentBody,
+  ProvisionAgentRequestBody,
   ValidateAgentCreateBody,
   AgentCredentialSourceParams,
   CredentialSourceParams,
@@ -2130,7 +2130,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: NamespaceParams,
-      body: ProvisionAgentBody,
+      body: ProvisionAgentRequestBody,
       response: { 202: AgentProvisioningResponse, ...createErrors },
     },
   },

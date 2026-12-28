@@ -15,6 +15,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
+import { GATEWAY_IMPORT_HELD, GATEWAY_RESTORE_EXPIRED } from "./gateway-import.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import type { HarnessResolver } from "./agent-harness-topology.ts";
 import { normalizeAgentPluginApprovers, normalizeAgentPlugins } from "./agent-plugin-validation.ts";
@@ -214,6 +215,16 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
   const { transactions, configuration: configurations, runtimeCredentials } = dependencies;
   const handoffClaim = new AsyncLocalStorage<ClaimedWork>();
 
+  function requireLiveGatewayJob(record: Readonly<AgentProvisioningRecord>) {
+    if (record.plan.gatewayRestore === undefined) {
+      return;
+    }
+    const deadline = asRecord(record.plan.gatewayRestore)?.deadlineAt;
+    if (typeof deadline !== "string" || !(Date.parse(deadline) > dependencies.now().getTime())) {
+      throw new ResourceStateConflictError(GATEWAY_RESTORE_EXPIRED);
+    }
+  }
+
   async function processAgentProvisioning(
     claim: ClaimedWork,
     resolveHarness: HarnessResolver,
@@ -245,8 +256,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       return Object.freeze({ outcome: "permanent" as const, code: "PROVISIONING_FAILED" });
     }
     try {
+      requireLiveGatewayJob(record);
       if (record.revisionId !== undefined) {
-        return await observeProvisioningDeployment(claim, record);
+        return await observeProvisioningDeployment(claim, record, runEffect);
       }
       // Inspect an external write that an earlier attempt left unsettled before this attempt's
       // first fence, so a permanent refusal fails the work instead of retrying it as an unknown
@@ -342,11 +354,15 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         },
         { readCommitted: true },
       );
-      return await observeProvisioningDeployment(claim, {
-        ...record,
-        completedPhase: "handoff",
-        revisionId: revision.id,
-      });
+      return await observeProvisioningDeployment(
+        claim,
+        {
+          ...record,
+          completedPhase: "handoff",
+          revisionId: revision.id,
+        },
+        runEffect,
+      );
     } catch (error) {
       return recordProvisioningFailure(claim, error);
     }
@@ -492,12 +508,13 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
   async function observeProvisioningDeployment(
     claim: ClaimedWork,
     record: Readonly<AgentProvisioningRecord>,
+    runEffect: RunEffect,
   ): Promise<Readonly<AgentProvisioningWorkerOutcome>> {
     const revisionId = record.revisionId;
     if (revisionId === undefined) {
       throw new ScopeViolationError("The initial deployment revision is unavailable.");
     }
-    return transactions.transact(async (state) => {
+    const observation = await transactions.transact(async (state) => {
       const work = await state.operations.findWork(`agent_revision:${revisionId}:reconcile`);
       if (
         work === undefined ||
@@ -509,6 +526,28 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       }
       const status = controllerWorkDeploymentStatus(work, dependencies.now());
       if (status === "succeeded") {
+        if (record.plan.gatewayRestore !== undefined) {
+          if (!record.agentId) {
+            throw new ResourceStateConflictError("Missing Gateway import Agent.");
+          }
+          const binding = await state.provisioning.findGatewayRestoreBinding(
+            record.namespaceId,
+            record.agentId,
+          );
+          const revision = await state.revisions.findRevision(
+            record.namespaceId,
+            record.agentId,
+            revisionId,
+          );
+          if (!binding || binding.firstRevisionId !== revisionId || !revision) {
+            throw new ResourceStateConflictError(
+              "The first Gateway import revision is unavailable.",
+            );
+          }
+          await dependencies.authorizeRecord(state, record.actorId, record);
+          // A generic deployment success is not evidence of either storage receipt.
+          return { verify: { revision, initialState: binding.initialState } };
+        }
         await commitProvisioningCheckpoint(state, claim, {
           completedPhase: "handoff",
           status: "succeeded",
@@ -564,6 +603,38 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         code,
       });
     });
+    if ("outcome" in observation && observation.outcome !== undefined) {
+      return observation;
+    }
+    const { revision, initialState } = observation.verify;
+    const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
+    if (
+      compute.id !== revision.compute.id ||
+      compute.implementation !== revision.compute.implementation ||
+      !compute.verifyInitialStateReceipts
+    ) {
+      throw new ResourceStateConflictError("Compute cannot verify this Gateway import.");
+    }
+    await runEffect((signal) =>
+      compute.verifyInitialStateReceipts!(revision, initialState, signal),
+    );
+    return transactions.transact(async (state) => {
+      await dependencies.holdAuthority(state);
+      await lockNamespace(state, record.namespaceId);
+      const agent = await state.agents.lockAgent(record.namespaceId, initialState.agentId);
+      if (
+        agent?.activeRevisionId !== revisionId ||
+        agent.status !== "active" ||
+        agent.desiredRuntimeState !== "running"
+      ) {
+        throw new ResourceStateConflictError("The restored revision is no longer active.");
+      }
+      await dependencies.authorizeRecord(state, record.actorId, record);
+      // Generic checkpoints cannot release the import, even with a successful deployment.
+      const completed = await state.provisioning.completeGatewayRestore(claim, revisionId);
+      await auditProvisioningCheckpoint(state, completed);
+      return { outcome: "succeeded", revisionId } as const;
+    });
   }
 
   async function checkpointAgentProvisioning(
@@ -582,6 +653,14 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     checkpoint: AgentProvisioningCheckpoint,
   ): Promise<Readonly<AgentProvisioningRecord>> {
     const record = await state.provisioning.checkpoint(claim, checkpoint);
+    await auditProvisioningCheckpoint(state, record);
+    return record;
+  }
+
+  async function auditProvisioningCheckpoint(
+    state: PlatformUnitOfWork,
+    record: Readonly<AgentProvisioningRecord>,
+  ) {
     await state.audit.append({
       id: `aud_${crypto.randomUUID()}`,
       installationId: dependencies.installationId,
@@ -603,7 +682,6 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         ...(record.revisionId === undefined ? {} : { revisionId: record.revisionId }),
       },
     });
-    return record;
   }
 
   async function fenceAgentProvisioning(
@@ -638,6 +716,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       }
     }
     await dependencies.authorizeRecord(state, record.actorId, record);
+    requireLiveGatewayJob(record);
     return state.provisioning.checkpoint(claim, {
       completedPhase: record.completedPhase,
       status: "running",
@@ -1179,6 +1258,13 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
           ? planRecord.reservedAgentId
           : dependencies.nextId("agent"));
       let agent = await state.agents.lockAgent(namespaceId, agentId);
+      if (
+        current.plan.gatewayRestore !== undefined &&
+        current.agentId === undefined &&
+        agent !== undefined
+      ) {
+        throw new ResourceStateConflictError("Gateway import requires a new Agent.");
+      }
       const createdAgent = agent === undefined;
       if (agent === undefined) {
         agent = await state.agents.createAgent({
@@ -1248,17 +1334,31 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     state: PlatformUnitOfWork,
     namespaceId: string,
     agentId: string,
-    allowHandoff = false,
+    deployingActor?: string,
   ): Promise<void> {
     const record = await state.provisioning.findByAgent(namespaceId, agentId);
-    if (record === undefined || record.revisionId !== undefined) {
+    if (record === undefined) {
       return;
     }
-    if (
-      allowHandoff &&
-      handoffClaim.getStore()?.idempotencyKey === record.workId &&
-      record.status === "running"
-    ) {
+    const claim = handoffClaim.getStore();
+    const internalHandoff =
+      deployingActor === record.actorId &&
+      record.revisionId === undefined &&
+      record.status === "running" &&
+      record.completedPhase === "transport" &&
+      claim?.idempotencyKey === record.workId &&
+      claim.actorId === record.actorId &&
+      claim.namespaceId === namespaceId &&
+      claim.kind === "provisioning";
+    if (record.plan.gatewayRestore !== undefined && record.status !== "succeeded") {
+      if (
+        !internalHandoff ||
+        (await state.revisions.listRevisionMetadata(namespaceId, agentId)).length !== 0
+      ) {
+        throw new ResourceStateConflictError(GATEWAY_IMPORT_HELD);
+      }
+    }
+    if (internalHandoff || record.revisionId !== undefined) {
       return;
     }
     if (

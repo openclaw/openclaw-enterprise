@@ -4620,6 +4620,10 @@ function repositories(
     repositorySessions,
     preparedTokenProof,
     provisioning: {
+      findGatewayImportPreview: provisioningAbsent,
+      insertGatewayImportPreview: provisioningUnavailable,
+      consumeGatewayImportPreview: provisioningUnavailable,
+      findGatewayRestoreBinding: provisioningAbsent,
       findByWorkId: provisioningAbsent,
       findWithWork: provisioningAbsent,
       hasPendingNamespaceProvisioning: provisioningPendingAbsent,
@@ -4629,6 +4633,7 @@ function repositories(
       create: provisioningUnavailable,
       beginEffect: provisioningUnavailable,
       checkpoint: provisioningUnavailable,
+      completeGatewayRestore: provisioningUnavailable,
       recordFailure: provisioningUnavailable,
       settleEffect: provisioningUnavailable,
       cancel: provisioningUnavailable,

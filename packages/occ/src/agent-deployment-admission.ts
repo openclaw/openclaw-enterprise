@@ -1741,7 +1741,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           state,
           namespace.id,
           agent.id,
-          true,
+          principalId,
         );
       }
       const lockedAgent = await state.agents.lockAgent(namespace.id, agent.id);
@@ -1863,12 +1863,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         first !== undefined,
       );
       if (first !== undefined) {
-        await dependencies.provisioningWorker.guardAgentProvisioning(
-          state,
-          namespace.id,
-          agent.id,
-          true,
-        );
+        await dependencies.provisioningWorker.guardAgentProvisioning(state, namespace.id, agent.id);
       }
       const configured = resolveConfiguredHarness(
         configuration.values,

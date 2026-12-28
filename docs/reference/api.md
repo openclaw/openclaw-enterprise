@@ -9712,6 +9712,8 @@ Create a new Agent and queue first-time provisioning
 
 **Content type:** `application/json`
 
+**Without `kind`**
+
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `backendId` | `string or null` | No | — |
@@ -9750,6 +9752,17 @@ Create a new Agent and queue first-time provisioning
 | `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `workspaceDefaultsId` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+
+**With `kind`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `development` | `boolean` | Yes | — |
+| `inventoryDigest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `kind` | `"gatewayImport"` | Yes | — |
+| `optionIds` | `array<string>` | Yes | unique items: true |
+| `previewId` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9._:-]+$` |
+| `requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example request
 ```json

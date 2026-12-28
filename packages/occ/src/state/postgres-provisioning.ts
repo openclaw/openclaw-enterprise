@@ -1,8 +1,15 @@
+import type { WorkClaim } from "../controller-work.ts";
+import {
+  GATEWAY_RESTORE_EXPIRED,
+  type FrozenGatewayImportPreview,
+  type GatewayImportPreviewKey,
+} from "../gateway-import.ts";
 import { isDeepStrictEqual } from "node:util";
 import { CONTROLLER_WORK_AUDIT_ACTIONS } from "@openclaw-enterprise/contracts";
 import {
   PersistedStateInvalidError,
   ResourceConflictError,
+  ResourceStateConflictError,
   ScopeViolationError,
   WorkClaimLostError,
 } from "../errors.ts";
@@ -25,6 +32,8 @@ import {
   validateProvisioningReplay,
 } from "./agent-provisioning.ts";
 import {
+  boolean,
+  timestamp,
   decodeQueryRows,
   jsonObject,
   optionalText,
@@ -201,8 +210,223 @@ export function postgresProvisioning(
     return found[0] === undefined ? undefined : provisioningRecordFromRow(found[0]);
   };
 
+  async function gatewayImportPreview(
+    key: GatewayImportPreviewKey,
+    consume: boolean,
+  ): Promise<FrozenGatewayImportPreview | undefined> {
+    const where = `installation_id = $1 AND namespace_id = $2 AND actor_id = $3
+      AND preview_id = $4 AND consumed_at IS NULL AND expires_at > clock_timestamp()
+      AND staging_retained_until > clock_timestamp()`;
+    const fields = `expires_at, staging_retained_until, name, configuration, source_id, model_provider_id,
+      compute_id, compute_implementation, restore_id, archive_digest, image_digest, inventory_digest`;
+    const rows = decodeQueryRows(
+      await client.query(
+        consume
+          ? `UPDATE occ.gateway_import_previews SET consumed_at = clock_timestamp() WHERE ${where} RETURNING ${fields}`
+          : `SELECT ${fields} FROM occ.gateway_import_previews WHERE ${where}`,
+        [key.installationId, key.namespaceId, key.actorId, key.previewId],
+      ),
+    );
+    const row = rows[0];
+    if (!row) {
+      return undefined;
+    }
+    const modelProviderId = optionalText(row, "model_provider_id");
+    return {
+      installationId: key.installationId,
+      namespaceId: key.namespaceId,
+      actorId: key.actorId,
+      previewId: key.previewId,
+      expiresAt: timestamp(row, "expires_at"),
+      stagingRetainedUntil: timestamp(row, "staging_retained_until"),
+      name: text(row, "name"),
+      configuration: jsonObject(row.configuration),
+      sourceId: text(row, "source_id"),
+      ...(modelProviderId === undefined ? {} : { modelProviderId }),
+      compute: { id: text(row, "compute_id"), implementation: text(row, "compute_implementation") },
+      restoreId: text(row, "restore_id"),
+      archiveDigest: text(row, "archive_digest"),
+      imageDigest: text(row, "image_digest"),
+      inventoryDigest: text(row, "inventory_digest"),
+    };
+  }
+
+  async function writeCheckpoint(
+    claim: WorkClaim,
+    checkpoint: AgentProvisioningCheckpoint,
+    verifiedRestore = false,
+  ) {
+    const next = validateProvisioningCheckpoint(checkpoint);
+    const current = await findByWorkId(claim.idempotencyKey);
+    if (current === undefined) {
+      throw new ResourceConflictError("The Agent provisioning record is unavailable.");
+    }
+    if (
+      next.status === "succeeded" &&
+      ((current.plan.gatewayRestore !== undefined) !== verifiedRestore ||
+        (verifiedRestore && current.revisionId !== next.revisionId))
+    ) {
+      throw new ResourceStateConflictError(
+        "Gateway import success requires verified first-revision receipts.",
+      );
+    }
+    validateProvisioningProgressStep(current, next);
+    if (next.status === "failed" || next.status === "cancelled") {
+      throw new ScopeViolationError(
+        "Agent provisioning terminal failures must use their lifecycle repository methods.",
+      );
+    }
+    if (
+      next.status === "succeeded" &&
+      (next.completedPhase !== "handoff" || next.revisionId === undefined)
+    ) {
+      throw new ScopeViolationError(
+        "Agent provisioning success requires the exact handoff revision.",
+      );
+    }
+    if (
+      current.status === "cancelled" ||
+      current.status === "failed" ||
+      current.status === "succeeded"
+    ) {
+      throw new ScopeViolationError("Terminal Agent provisioning work cannot be checkpointed.");
+    }
+    const updated = decodeQueryRows(
+      await client.query(
+        `WITH ${PROVISIONING_CLAIM_OWNER_CTE}, updated_provisioning AS (
+               UPDATE occ.agent_provisioning_work AS provisioning
+               SET completed_phase = $3::text,
+                   status = COALESCE($4::text, provisioning.status),
+                   agent_id = COALESCE($5::text, provisioning.agent_id),
+                   configuration_id = COALESCE($6::text, provisioning.configuration_id),
+                   revision_id = COALESCE($7::text, provisioning.revision_id),
+                   progress = COALESCE($8::jsonb, provisioning.progress),
+                   updated_at = clock_timestamp()
+               FROM owner
+               WHERE provisioning.work_id = owner.idempotency_key
+                 AND provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
+                 AND provisioning.progress = $9::jsonb
+                 AND (NOT (provisioning.plan ? 'gatewayRestore')
+                      OR (provisioning.plan->'gatewayRestore'->>'deadlineAt')::timestamptz > clock_timestamp())
+               RETURNING provisioning.*
+             ), completed_work AS (
+               UPDATE occ.controller_work AS work
+               SET state = 'succeeded',
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   completed_at = clock_timestamp(),
+                   reason_code = 'PROVISIONING_HANDOFF',
+                   result_data = NULL,
+                   updated_at = clock_timestamp()
+               WHERE $4::text = 'succeeded'
+                 AND $3::text = 'handoff'
+                 AND work.idempotency_key = $1
+                 AND EXISTS (SELECT 1 FROM updated_provisioning)
+               RETURNING work.*
+             )
+             SELECT provisioning.*, to_jsonb(work) AS completed_work
+             FROM updated_provisioning AS provisioning
+             LEFT JOIN completed_work AS work ON work.idempotency_key = provisioning.work_id`,
+        [
+          claim.idempotencyKey,
+          claim.claimToken,
+          next.completedPhase,
+          next.status ?? null,
+          next.agentId ?? null,
+          next.configurationId ?? null,
+          next.revisionId ?? null,
+          next.progress === undefined ? null : JSON.stringify(next.progress),
+          JSON.stringify(current.progress),
+        ],
+      ),
+    );
+    if (updated[0] === undefined) {
+      throw new WorkClaimLostError();
+    }
+    const completedWork = updated[0].completed_work;
+    if (completedWork !== null && completedWork !== undefined) {
+      const work = asWork(completedWork);
+      if (work.auditAttemptId !== undefined) {
+        observeWorkAudit({
+          work,
+          provisioningAgentId: updated[0].agent_id as string,
+          action: CONTROLLER_WORK_AUDIT_ACTIONS.completed,
+          reasonCode: "PROVISIONING_HANDOFF",
+          outcome: "success",
+        });
+      }
+    }
+    return provisioningRecordFromRow(updated[0]);
+  }
+
   return {
     findByWorkId,
+    insertGatewayImportPreview: async (preview) => {
+      await client.query(
+        `INSERT INTO occ.gateway_import_previews (installation_id, namespace_id, actor_id, preview_id,
+          expires_at, staging_retained_until, name, configuration, source_id, model_provider_id,
+          compute_id, compute_implementation, restore_id, archive_digest, image_digest, inventory_digest)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        [
+          preview.installationId,
+          preview.namespaceId,
+          preview.actorId,
+          preview.previewId,
+          preview.expiresAt,
+          preview.stagingRetainedUntil,
+          preview.name,
+          JSON.stringify(preview.configuration),
+          preview.sourceId,
+          preview.modelProviderId ?? null,
+          preview.compute.id,
+          preview.compute.implementation,
+          preview.restoreId,
+          preview.archiveDigest,
+          preview.imageDigest,
+          preview.inventoryDigest,
+        ],
+      );
+    },
+    findGatewayImportPreview: (key) => gatewayImportPreview(key, false),
+    consumeGatewayImportPreview: (key) => gatewayImportPreview(key, true),
+    findGatewayRestoreBinding: async (namespaceId, agentId) => {
+      const rows = decodeQueryRows(
+        await client.query(
+          `SELECT status, revision_id, plan->'gatewayRestore'->>'restoreId' AS restore_id,
+                plan->'gatewayRestore'->>'archiveDigest' AS archive_digest,
+                plan->'gatewayRestore'->>'imageDigest' AS image_digest,
+                plan->'gatewayRestore'->>'workspaceManifestDigest' AS workspace_manifest_digest,
+                plan->'gatewayRestore'->>'deadlineAt' AS deadline_at,
+                (plan->'gatewayRestore'->>'deadlineAt')::timestamptz > clock_timestamp() AS job_live
+         FROM occ.agent_provisioning_work
+         WHERE namespace_id = $1 AND agent_id = $2 AND plan ? 'gatewayRestore'`,
+          [namespaceId, agentId],
+        ),
+      );
+      const row = rows[0];
+      if (row === undefined) {
+        return undefined;
+      }
+      const firstRevisionId = optionalText(row, "revision_id");
+      const released = text(row, "status") === "succeeded";
+      if (!released && !boolean(row, "job_live")) {
+        // Expiry refuses preparation of the first revision. It never drops or releases its hold.
+        throw new ResourceStateConflictError(GATEWAY_RESTORE_EXPIRED);
+      }
+      return {
+        deadlineAt: text(row, "deadline_at"),
+        initialState: {
+          namespaceId,
+          agentId,
+          restoreId: text(row, "restore_id"),
+          archiveDigest: text(row, "archive_digest"),
+          imageDigest: text(row, "image_digest"),
+          workspaceManifestDigest: text(row, "workspace_manifest_digest"),
+        },
+        ...(firstRevisionId === undefined ? {} : { firstRevisionId }),
+        status: released ? "released" : "held",
+      };
+    },
     findWithWork: async (workId) => {
       // One statement, one snapshot: separate reads under READ COMMITTED can pair a
       // job with a queue row from a later commit (a failed queue row, a running job).
@@ -380,98 +604,18 @@ export function postgresProvisioning(
       }
       return provisioningRecordFromRow(updated[0]);
     },
-    checkpoint: async (claim, checkpoint: AgentProvisioningCheckpoint) => {
-      const next = validateProvisioningCheckpoint(checkpoint);
-      const current = await findByWorkId(claim.idempotencyKey);
-      if (current === undefined) {
-        throw new ResourceConflictError("The Agent provisioning record is unavailable.");
-      }
-      validateProvisioningProgressStep(current, next);
-      if (next.status === "failed" || next.status === "cancelled") {
-        throw new ScopeViolationError(
-          "Agent provisioning terminal failures must use their lifecycle repository methods.",
-        );
-      }
-      if (
-        next.status === "succeeded" &&
-        (next.completedPhase !== "handoff" || next.revisionId === undefined)
-      ) {
-        throw new ScopeViolationError(
-          "Agent provisioning success requires the exact handoff revision.",
-        );
-      }
-      if (
-        current.status === "cancelled" ||
-        current.status === "failed" ||
-        current.status === "succeeded"
-      ) {
-        throw new ScopeViolationError("Terminal Agent provisioning work cannot be checkpointed.");
-      }
-      const updated = decodeQueryRows(
-        await client.query(
-          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}, updated_provisioning AS (
-               UPDATE occ.agent_provisioning_work AS provisioning
-               SET completed_phase = $3::text,
-                   status = COALESCE($4::text, provisioning.status),
-                   agent_id = COALESCE($5::text, provisioning.agent_id),
-                   configuration_id = COALESCE($6::text, provisioning.configuration_id),
-                   revision_id = COALESCE($7::text, provisioning.revision_id),
-                   progress = COALESCE($8::jsonb, provisioning.progress),
-                   updated_at = clock_timestamp()
-               FROM owner
-               WHERE provisioning.work_id = owner.idempotency_key
-                 AND provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
-                 AND provisioning.progress = $9::jsonb
-               RETURNING provisioning.*
-             ), completed_work AS (
-               UPDATE occ.controller_work AS work
-               SET state = 'succeeded',
-                   claim_token = NULL,
-                   lease_expires_at = NULL,
-                   completed_at = clock_timestamp(),
-                   reason_code = 'PROVISIONING_HANDOFF',
-                   result_data = NULL,
-                   updated_at = clock_timestamp()
-               WHERE $4::text = 'succeeded'
-                 AND $3::text = 'handoff'
-                 AND work.idempotency_key = $1
-                 AND EXISTS (SELECT 1 FROM updated_provisioning)
-               RETURNING work.*
-             )
-             SELECT provisioning.*, to_jsonb(work) AS completed_work
-             FROM updated_provisioning AS provisioning
-             LEFT JOIN completed_work AS work ON work.idempotency_key = provisioning.work_id`,
-          [
-            claim.idempotencyKey,
-            claim.claimToken,
-            next.completedPhase,
-            next.status ?? null,
-            next.agentId ?? null,
-            next.configurationId ?? null,
-            next.revisionId ?? null,
-            next.progress === undefined ? null : JSON.stringify(next.progress),
-            JSON.stringify(current.progress),
-          ],
-        ),
-      );
-      if (updated[0] === undefined) {
-        throw new WorkClaimLostError();
-      }
-      const completedWork = updated[0].completed_work;
-      if (completedWork !== null && completedWork !== undefined) {
-        const work = asWork(completedWork);
-        if (work.auditAttemptId !== undefined) {
-          observeWorkAudit({
-            work,
-            provisioningAgentId: updated[0].agent_id as string,
-            action: CONTROLLER_WORK_AUDIT_ACTIONS.completed,
-            reasonCode: "PROVISIONING_HANDOFF",
-            outcome: "success",
-          });
-        }
-      }
-      return provisioningRecordFromRow(updated[0]);
-    },
+    checkpoint: (claim, checkpoint) => writeCheckpoint(claim, checkpoint),
+    completeGatewayRestore: (claim, revisionId) =>
+      writeCheckpoint(
+        claim,
+        {
+          completedPhase: "handoff",
+          status: "succeeded",
+          revisionId,
+          progress: {},
+        },
+        true,
+      ),
     recordFailure: async (
       claim,
       checkpoint: AgentProvisioningCheckpoint,

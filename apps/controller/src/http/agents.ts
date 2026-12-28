@@ -12,6 +12,7 @@ import {
   type AgentRuntimeCredentialsBody,
   type AgentStopQuery,
   type FirstDeploymentIntent,
+  type GatewayImportProvisionBody,
   RepositoryOptionSchema,
   PlatformIds,
 } from "@openclaw-enterprise/contracts";
@@ -310,6 +311,18 @@ function validateWorkspaceSetup(
   }
 }
 
+function provisioningRequest(body: Record<string, unknown>, namespaceId: string) {
+  if (body.kind === "gatewayImport") {
+    const input = body as GatewayImportProvisionBody;
+    return { input: { ...input, namespaceId }, nativeAdmin: false };
+  }
+  const { nativeAdmin, ...input } = body as Omit<ProvisionAgentInput, "namespaceId"> & {
+    nativeAdmin?: boolean;
+  };
+  validateWorkspaceSetup(input);
+  return { input: { ...input, namespaceId }, nativeAdmin: nativeAdmin === true };
+}
+
 // Closed Fastify body schemas admit these input fields. Handlers supply route scope
 // after spreading the body; omitted fields and explicit null stay distinct.
 export function createAgentHandlers(options: AgentHandlerOptions) {
@@ -395,20 +408,17 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       namespaceId,
       mutationEvent,
     }) {
-      const { nativeAdmin, ...input } = body as Omit<ProvisionAgentInput, "namespaceId"> & {
-        nativeAdmin?: boolean;
-      };
-      validateWorkspaceSetup(input);
+      const { input, nativeAdmin } = provisioningRequest(body!, namespaceId);
       const provisioned = await controller.provisionAgent(
         context.actorId,
-        { ...input, namespaceId },
+        input,
         (provisioned) =>
           mutationEvent({
             kind: "agent",
             id: provisioned.provisioning.agentId ?? provisioned.provisioning.workId,
             namespaceId,
           }),
-        nativeAdmin === true
+        nativeAdmin
           ? {
               key: "native-admin",
               prepare: prepareBrowserAccess,
