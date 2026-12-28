@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+updated: "2026-12-28"
+last_updated_session: "authoring-run/5d6f42d4-ceab-4a73-9955-aafd01786921"
 ---
 
 # Agent runtime logs flow
@@ -198,6 +198,11 @@ download audit and denials `openclaw.agents.runtime_logs.download`.
 
 ### 4. Return
 
+When you switch from Logs to another Agent tab, `console/agents/detail.mts:renderTab`
+discards the pane. `console/agents/logs.mts:dispose` removes page callbacks, cancels
+timers and disconnects the resize observer. For a retained Agent page, Back checks
+access before resuming Logs from its cursor.
+
 In `console/agents/logs.mts`, Follow appends new lines without scrolling while
 the reader selects text at the bottom of the pane. After the reader releases
 the mouse, the next poll in the visible tab scrolls to the newest line unless
@@ -275,6 +280,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 04:36: Distinguish Logs tab disposal from page return. (authoring-run/5d6f42d4-ceab-4a73-9955-aafd01786921 - 826c58775ee6ce27229cd377b94cef0a8155577f)
 
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 

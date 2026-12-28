@@ -4241,6 +4241,85 @@ test("a status denial for one operator does not carry over to the next sign-in o
   assert.equal(await page.getByText(/Runtime status requires Agent operate/).count(), 0);
 });
 
+test("Back checks and resumes only the current Logs pane after Agent tab switches", async (t) => {
+  const logs = await logsFixture(t);
+  const { fixture, computeDriver, namespace, agent, revisionId } = logs;
+  const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
+  await page.route(
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/deployments/${revisionId}`,
+    (route) => route.fulfill(succeededDeployment(namespace, agent, revisionId)),
+  );
+
+  // A stale callback can do nothing and still retain a whole pane. Observe calls at the
+  // Logs boundary, forwarding both registration and removal to the real page. Keep no nodes.
+  const modulePath = "/console/agents/logs.mjs";
+  await page.route(`${fixture.origin}${modulePath}`, (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `
+        export * from "./logs.mjs?original";
+        import { renderAgentLogs as render } from "./logs.mjs?original";
+        export const visits = [];
+        export function renderAgentLogs(context, options) {
+          const calls = [];
+          visits.push(calls);
+          const observe = (name) => (callback) => context[name]((...args) => {
+            calls.push(name);
+            return callback(...args);
+          });
+          return render({
+            ...context,
+            onResume: observe("onResume"),
+            onRevalidate: observe("onRevalidate"),
+          }, options);
+        }`,
+    }),
+  );
+
+  computeDriver.state.lines = [...earlierOutput(120), line(1, "earlier visit")];
+  const url = detailUrl(fixture, namespace.id, agent.id, revisionId, "configuration");
+  await login(page, fixture, url);
+  await page.getByRole("heading", { name: "Configuration snapshot", exact: true }).waitFor();
+  const configuration = page.getByRole("tab", { name: "Configuration", exact: true });
+  const logsTab = page.getByRole("tab", { name: "Logs", exact: true });
+  const pane = runtimeLogOutput(page);
+  for (let visit = 0; visit < 2; visit += 1) {
+    await logsTab.click();
+    await pane.getByText("earlier visit").waitFor();
+    await configuration.click();
+  }
+
+  // Discard a third pane while its successful first read is still on the way.
+  const held = await holdRequests(t, page, (url) => url.pathname === revisionLogsPath(logs), {
+    method: "GET",
+    afterServer: true,
+    once: true,
+  });
+  await logsTab.click();
+  assert.equal((await held.requested)?.status(), 200);
+  await configuration.click();
+  computeDriver.state.lines = [line(2, "current visit")];
+  await logsTab.click();
+  await pane.getByText("current visit").waitFor();
+  held.release();
+  await waitForIdleFetches(page);
+  assert.equal(await pane.getByText("earlier visit").count(), 0);
+
+  // Only this visit belongs to the page that Back revalidates and resumes.
+  const current = await pane.elementHandle();
+  await leaveTaggedView(page);
+  computeDriver.state.lines.push(line(3, "after return"));
+  await page.goBack();
+  await pane.getByText("after return").waitFor();
+  assert.equal(await current.evaluate((node) => node.isConnected), true);
+  const visits = await page.evaluate(async (path) => {
+    const { visits }: { visits: string[][] } = await import(path);
+    return visits;
+  }, modulePath);
+  assert.deepEqual(visits, [[], [], [], ["onRevalidate", "onResume"]]);
+});
+
 test("Back restores a followed Logs view without replaying its reads and keeps polling", async (t) => {
   const { fixture, computeDriver, namespace, agent, revisionId } = await logsFixture(t);
   // Detaching the scrolling pane for Back's cache resets its offset, which must not leave

@@ -3331,7 +3331,10 @@ async function loadPage({
       navigate,
       pageUrl,
       isCurrent: viewIsCurrent,
-      onResume: (handler) => viewState.resumeHandlers.add(handler),
+      onResume: (handler) => {
+        viewState.resumeHandlers.add(handler);
+        return () => viewState.resumeHandlers.delete(handler);
+      },
       onRevalidate: (check) => {
         viewState.revalidators.add(check);
         return () => viewState.revalidators.delete(check);

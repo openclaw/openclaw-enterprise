@@ -339,6 +339,7 @@
           "a reader without runtime grants is not offered Logs or status": "agent/diagnose",
           "the runtime strip reads no status for a version the caller cannot read": "agent/diagnose",
           "a status denial for one operator does not carry over to the next sign-in on the tab": "agent/diagnose",
+          "Back checks and resumes only the current Logs pane after Agent tab switches": "agent/diagnose",
           "Back restores a followed Logs view without replaying its reads and keeps polling": "agent/diagnose",
           "a Logs view that loads before its Agent page reveals opens at the newest output and follows": "agent/diagnose",
           "a Logs URL entry shows the page at its output, never at the top first": "agent/diagnose",
