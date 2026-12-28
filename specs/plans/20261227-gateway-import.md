@@ -259,16 +259,21 @@ only disposable resources. Leave the source untouched.
 
 ## Delivery record
 
-[Local checks](../../docs/flows/gateway-import.md) verify backups, review workspace metadata,
-validate an unsaved JSON draft without includes and prepare an OpenAI Source
-without binding it. [Target comparison](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52116542803/job/161151346898)
-matched 2026.12.14 and refused 2026.12.6.
+[#9065](https://github.com/openclaw/openclaw-enterprise/pull/9065)
+[checks backups, reviews workspace metadata, validates unsaved settings without includes and prepares an unbound OpenAI Source](../../docs/flows/gateway-import.md).
+Stock `--check-target-version` refuses before Job creation: no commissioning
+verifier ships. Runtime qualification remains pending.
+
+Before that guard, [comparison](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52116542803/job/161151346898)
+matched 2026.12.14 and refused a 2026.12.6 backup.
+[One worker](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52183939446/job/161367683134)
+completed a draft Agent’s Stop between gate release and settlement.
+Neither result qualifies commissioned inspection.
+
 [PostgreSQL](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52181994904/job/161361415925) verified single-use checkpoints.
-[One worker](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52183939446/job/161367683134) completed Stop between gate release
-and settlement. The Agent was a draft, not a running deployment.
 [Standalone conversion](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52168343522/job/161317302942) preserved indexed text branches.
-Commissioning, recovery without a Job UID, protected upload, provisioning and
-restore remain open. No acceptance criterion is complete.
+Recovery without a Job UID, protected upload, provisioning and restore remain open.
+Apply is disabled; no acceptance criterion is complete.
 
 ## Manual Notes
 
