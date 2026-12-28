@@ -265,7 +265,7 @@ type runtimeLogOptions struct {
 }
 
 func (app *application) agentLogsCommand() *cobra.Command {
-	options := runtimeLogOptions{}
+	options := runtimeLogOptions{tail: 200}
 	command := &cobra.Command{
 		Use:   "logs AGENT_ID",
 		Short: "Print redacted container or sandbox output for an Agent revision",
@@ -285,7 +285,7 @@ func (app *application) agentLogsCommand() *cobra.Command {
 	flags.StringVar(&options.revision, "revision", "", "Revision ID (default: a newer not-yet-active revision with Pods or concrete Harness status, else the active revision, else the latest revision you can read)")
 	flags.StringVar(&options.pod, "pod", "", "Pod name (default: the source's first Pod)")
 	flags.BoolVar(&options.previous, "previous", false, "Read the previous container instance")
-	flags.IntVar(&options.tail, "tail", 200, "Lines from the end of the stream, 1 to 1000")
+	flags.Var((*countValue)(&options.tail), "tail", "Lines from the end of the stream, 1 to 1000")
 	flags.Var((*sinceValue)(&options.since), "since", "Only lines newer than this duration, at least 1s, up to 24h")
 	flags.BoolVar(&options.follow, "follow", false, "Poll for new lines every 2 seconds")
 	flags.StringVar(&options.level, "level", "", "Minimum level: error, warn, info or debug (default: every level; lines of unknown level are always shown)")
