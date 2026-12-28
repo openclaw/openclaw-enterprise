@@ -808,6 +808,74 @@ for (const removed of [true, false]) {
   });
 }
 
+void test("Forward from a refused Backends page keeps both Agents searches", async (t) => {
+  const { page, namespace, agents, fixture, listRead } = await openTeamList(t, "Backends return");
+  const first = required(agents[2]);
+  const second = required(agents[8]);
+  const view = page.locator(settledView);
+  const search = view.getByRole("searchbox", { name: "Search Agents" });
+  await page.goto(`${fixture.origin}/console/backends?namespace=${namespace.id}`);
+  await view.getByText("openai-primary", { exact: true }).waitFor();
+  await goBackToList(page, "Agents navigation");
+  await search.fill(first.name);
+  await page.keyboard.press("Enter");
+  await view.getByRole("region", { name: "Agent state at a glance" }).waitFor();
+  await goBackToList(page, "Agents navigation");
+  await search.fill(second.name);
+  const path = "**/backends";
+  await page.route(
+    path,
+    (route) => route.fulfill(apiErrorResponse(403, "FORBIDDEN", GENERIC_DENIAL)),
+    { times: 1 },
+  );
+  const [response] = await Promise.all([
+    page.waitForResponse(path),
+    page.evaluate(() => globalThis.history.go(-3)),
+  ]);
+  assert.equal(response.status(), 403);
+  await page.getByText("Access denied", { exact: true }).waitFor();
+  const read = await holdRequests(t, page, listRead, { once: true, method: "GET" });
+  try {
+    await page.goForward();
+    await read.requested;
+    assert.equal(await page.locator(".agent-table").count(), 0);
+  } finally {
+    read.release();
+  }
+  await search.waitFor();
+  assert.equal(await search.inputValue(), first.name);
+  assert.ok(await hasFocus(view.getByRole("link", { name: first.name, exact: true })));
+  await Promise.all([
+    page.waitForResponse(listRead),
+    page.evaluate(() => globalThis.history.go(2)),
+  ]);
+  await view.getByRole("link", { name: second.name, exact: true }).waitFor();
+  assert.equal(await search.inputValue(), second.name);
+});
+
+void test("Back from a refused Credentials page keeps both Agents searches", async (t) => {
+  const { page, first, second, search, listShown, rebuildList } = await openSecondSearch(t);
+  const path = "**/credential-sources";
+  await page.route(
+    path,
+    (route) => route.fulfill(apiErrorResponse(403, "FORBIDDEN", GENERIC_DENIAL)),
+    { times: 1 },
+  );
+  const [response] = await Promise.all([
+    page.waitForResponse(path),
+    page.getByRole("link", { name: "Credentials", exact: true }).click(),
+  ]);
+  assert.equal(response.status(), 403);
+  await page.getByText("Access denied", { exact: true }).waitFor();
+  await rebuildList(() => page.goBack());
+  assert.equal(await search.inputValue(), second.name);
+  assert.deepEqual(await page.locator(".agent-table tbody tr td:first-child a").allTextContents(), [
+    second.name,
+  ]);
+  await page.evaluate(() => globalThis.history.go(-2));
+  await listShown(first);
+});
+
 void test("A fresh Agents link after Stop respects Home during the list read", async (t) => {
   const { page, overview, second, listRead, search } = await openFilteredVisits(t);
   await page.getByRole("button", { name: "Stop Agent", exact: true }).first().click();

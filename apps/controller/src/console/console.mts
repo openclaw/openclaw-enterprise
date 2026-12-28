@@ -1146,7 +1146,7 @@ function clearRetainedViewsForNamespace(selection: string | null, keepListVisits
       entry.pendingPlaces?.delete(selection);
     }
     if (retainedViewNamespace(entry.route) === selection) {
-      // Losing one Agent discards every preview. The list may still be readable.
+      // A different page can be unavailable while Agents is still readable.
       // Resolve the row target only against the next admitted list response.
       if (keepListVisits && typeof key === "number") {
         entry.view = null;
@@ -3967,7 +3967,7 @@ async function loadPage({
           if (!agentContext.isCurrent()) {
             return;
           }
-          clearRetainedViewsForNamespace(selectedNamespace);
+          clearRetainedViewsForNamespace(selectedNamespace, settledRefusal(cause));
           resetReads();
           const denied = renderShell("credentials");
           const { status, requestId } = requestFailure(cause);
@@ -4034,14 +4034,14 @@ async function loadPage({
     mountedRouteKey = null;
     if (isAccessRefusal(status)) {
       const selection = current.namespace ?? namespaceId;
-      // Backend discovery is Installation-scoped, regardless of its Namespace query.
-      if (selection === null || current.feature === "backends") {
+      // Backends is Installation-wide. Invalidate previews in all Namespaces,
+      // but its refusal says nothing about the reader's Agents lists.
+      if (current.feature === "backends") {
+        invalidatePreviews();
+      } else if (selection === null) {
         clearRetainedViews();
       } else {
-        clearRetainedViewsForNamespace(
-          selection,
-          Boolean(current.agentId) && settledRefusal(error),
-        );
+        clearRetainedViewsForNamespace(selection, !agentList && settledRefusal(error));
       }
     }
     // setTitle may already have moved that focus to the Agent's heading (finding 1483).
