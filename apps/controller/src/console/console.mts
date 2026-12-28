@@ -1137,14 +1137,22 @@ function retainedViewNamespace(key: string) {
   return new URL(key, location.origin).searchParams.get("namespace");
 }
 
-function clearRetainedViewsForNamespace(selection: string | null) {
+function clearRetainedViewsForNamespace(selection: string | null, keepListVisits = false) {
   if (selection === null) {
     return;
   }
   for (const [key, entry] of retainedViews) {
-    entry.pendingPlaces?.delete(selection);
+    if (!keepListVisits) {
+      entry.pendingPlaces?.delete(selection);
+    }
     if (retainedViewNamespace(entry.route) === selection) {
-      retainedViews.delete(key);
+      // Losing one Agent discards every preview. The list may still be readable.
+      // Resolve the row target only against the next admitted list response.
+      if (keepListVisits && typeof key === "number") {
+        entry.view = null;
+      } else {
+        retainedViews.delete(key);
+      }
     }
   }
   if (mountedRouteKey && retainedViewNamespace(mountedRouteKey) === selection) {
@@ -4030,7 +4038,10 @@ async function loadPage({
       if (selection === null || current.feature === "backends") {
         clearRetainedViews();
       } else {
-        clearRetainedViewsForNamespace(selection);
+        clearRetainedViewsForNamespace(
+          selection,
+          Boolean(current.agentId) && settledRefusal(error),
+        );
       }
     }
     // setTitle may already have moved that focus to the Agent's heading (finding 1483).
@@ -4323,7 +4334,7 @@ function showAgentReadFailure(
   const { status, requestId } = requestFailure(error);
   resetReads();
   if (isAccessRefusal(status)) {
-    clearRetainedViewsForNamespace(selectedNamespace);
+    clearRetainedViewsForNamespace(selectedNamespace, settledRefusal(error));
   }
   const shell = renderShell("agents");
   panel(

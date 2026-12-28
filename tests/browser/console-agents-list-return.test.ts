@@ -764,6 +764,50 @@ void test("Back from a failed admission restores scroll unless the reader moved"
   }
 });
 
+for (const removed of [true, false]) {
+  const result = removed ? "without the row" : "with the row restored";
+  void test(`Back after an Agent refusal keeps the list search ${result}`, async (t) => {
+    const { page, namespace, first, second, listRead, listShown, search, rebuildList } =
+      await openFilteredVisits(t);
+    const detail = `**/namespaces/${namespace.id}/agents/${second.id}`;
+    await page.route(
+      detail,
+      (route) => route.fulfill(apiErrorResponse(403, "FORBIDDEN", GENERIC_DENIAL)),
+      { times: 1 },
+    );
+    const [refusal] = await Promise.all([
+      page.waitForResponse(detail),
+      page.getByRole("button", { name: "Refresh", exact: true }).click(),
+    ]);
+    assert.equal(refusal.status(), 403);
+    await page.getByText("Access denied", { exact: true }).waitFor();
+    if (removed) {
+      await page.route(
+        listRead,
+        (route) =>
+          fulfillPatchedJson(route, AgentListResponse, (body) => ({
+            ...body,
+            data: body.data.filter((agent) => agent.id !== second.id),
+          })),
+        { times: 1 },
+      );
+      await Promise.all([page.waitForResponse(listRead), page.goBack()]);
+      await search.waitFor();
+    } else {
+      await rebuildList(() => page.goBack());
+    }
+    assert.equal(await search.inputValue(), second.name);
+    if (removed) {
+      assert.equal(await page.getByRole("link", { name: second.name, exact: true }).count(), 0);
+      assert.ok(await hasFocus(page.locator(".content h1")));
+    } else {
+      await listShown(second);
+    }
+    await page.evaluate(() => globalThis.history.go(-2));
+    await listShown(first);
+  });
+}
+
 void test("A fresh Agents link after Stop respects Home during the list read", async (t) => {
   const { page, overview, second, listRead, search } = await openFilteredVisits(t);
   await page.getByRole("button", { name: "Stop Agent", exact: true }).first().click();
