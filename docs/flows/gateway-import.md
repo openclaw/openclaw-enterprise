@@ -154,16 +154,23 @@ Cleanup precedes output. Review does not select or restore any file.
   printable ASCII path can have up to 1,024 bytes, 32 components and 255 bytes
   per component. Links and ambiguous or conflicting paths stop review.
 - The workspace limit is 1,024 entries and 16 MiB total, including omissions.
-  Each file must fit in 1 MiB. Candidates require UTF-8 without NUL. The root
-  files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` have a 16 KiB limit
-  each. They remain inactive.
+  Each file must fit in 1 MiB. Invalid UTF-8 or a NUL byte in a candidate stops
+  review. The root files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` have a
+  16 KiB limit each and remain inactive. In NUL-free text, review allows tab
+  (TAB), carriage return (CR) and line feed (LF). It omits a document or
+  bootstrap file containing any other C0 control, DEL, a C1 control or a
+  Unicode format character (`Cf`).
 - Under `docs/` and `memory/`, regular Markdown and text files can contain
   numeric data and comparisons such as `latency < 20 ms` or `0<x && y>10`.
   Names must start with a letter or digit. Use letters, digits, spaces,
-  underscores or hyphens before the `.md` or `.txt` suffix.
+  underscores or hyphens before the `.md` or `.txt` suffix. Only the final
+  filename stem (the name without its suffix) has a 96-character limit;
+  each parent directory name can use up to 255 bytes. Review omits files if
+  their stem or any directory name below `docs/` or `memory/` is reserved,
+  including `claude` and `gemini` in any letter case.
   Review excludes nested instructions, executables, tags with or without
   attributes, declarations, comments, processing instructions, angle-bracket
-  autolinks, fenced code and terminal controls. It does not infer sensitivity from names.
+  autolinks and fenced code. It does not infer sensitivity from names.
   For `docs/notes/week 1.md` it proposes `imported/notes/week 1.md`. A second
   file at `memory/notes/week 1.md` would cause a conflict.
 
