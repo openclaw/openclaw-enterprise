@@ -633,6 +633,10 @@ export function renderAgentLogs(
   // status line its first page set.
   let shownSelection: string | null = null;
   let shownStatus = "";
+  // A slow Follow poll can report an error after a newer Download starts. Keep the
+  // pane request's start number on its error, including when the retry hint changes.
+  let paneReadsStarted = 0;
+  let errorPaneRead = 0;
   // Updates a manual read's "Try again in N seconds" once that wait has passed.
   let retryHintTimer: number | undefined;
   // Set when a read is refused after this view showed output; Back rebuilds such a view.
@@ -749,7 +753,7 @@ export function renderAgentLogs(
   function showLogReadError(
     error: RequestFailure,
     source: AgentRuntimeLogSource,
-    { manualRead }: { manualRead: boolean },
+    { manualRead, paneRead = 0 }: { manualRead: boolean; paneRead?: number },
   ) {
     if (logsDenied) {
       // A download already in flight can be refused after the view skipped a text read.
@@ -767,6 +771,7 @@ export function renderAgentLogs(
         logRefusals.set(deniedKey, "refused");
       }
     }
+    errorPaneRead = paneRead;
     showLogError(
       error.status === 403 && logRefusals.get(deniedKey) === "revoked"
         ? LOGS_ACCESS_CHANGED
@@ -1283,6 +1288,8 @@ export function renderAgentLogs(
     const query = logQuery(source, pod);
     query.set("download", "true");
     const accessGeneration = downloadAccessGeneration;
+    const readsAtDownload = paneReadsStarted;
+    const canUpdateError = () => logError.hidden || errorPaneRead <= readsAtDownload;
     downloadPending = true;
     unavailable.set(downloadButton, true);
     describeDeniedControls();
@@ -1295,7 +1302,9 @@ export function renderAgentLogs(
         // Never save a JSON envelope (or "[object Object]") as the log file.
         throw new Error("The log download did not return text.");
       }
-      showLogError(null);
+      if (canUpdateError()) {
+        showLogError(null);
+      }
       logsAllowed = true;
       const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
       const link = element("a", {
@@ -1322,7 +1331,10 @@ export function renderAgentLogs(
         context.onExpired();
         return;
       }
-      if (accessGeneration === downloadAccessGeneration) {
+      if (
+        accessGeneration === downloadAccessGeneration &&
+        (error.status === 403 || canUpdateError())
+      ) {
         showLogReadError(error, source, { manualRead: true });
       }
     } finally {
@@ -1428,6 +1440,7 @@ export function renderAgentLogs(
       query.set("cursor", cursor);
     }
     let retryAfter = FOLLOW_POLL_MS;
+    let paneRead = 0;
     try {
       // A caller whose permission answer denies log text is not sent its read, which the API
       // refuses and audits on each Logs visit (finding D758): the view shows that refusal. Once
@@ -1440,6 +1453,7 @@ export function renderAgentLogs(
         }
         return;
       }
+      paneRead = ++paneReadsStarted;
       const response: unknown = await read(`${base}/logs?${query}`);
       if (!current() || restartPending || logsDenied || runtimeOnly()) {
         restoreShownStatus();
@@ -1498,7 +1512,7 @@ export function renderAgentLogs(
         logStatus.textContent = "";
         restoreShownStatus();
       }
-      showLogReadError(error, source, { manualRead: !following });
+      showLogReadError(error, source, { manualRead: !following, paneRead });
       if (error.status === 501) {
         setFollow(false);
       } else if (!logsDenied) {

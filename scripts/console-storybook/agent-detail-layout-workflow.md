@@ -101,19 +101,17 @@ versions** or **Load older versions**. Open and cancel **Edit Configuration**.
 **Deploy new version** stays unavailable and explains that it requires history.
 **Revision history unavailable** (`revisionError`) simulates HTTP 403.
 
-Open **Pages / Agent detail / Runtime Logs Source Switch After Rate Limit**
-(`pages-agent-detail--runtime-logs-source-switch-after-rate-limit`). Wait for
-Gateway output, select **Agent (Harness)** under **Source**, then choose **Refresh
-logs** once the Agent output appears. Switch back to **Gateway** while the
-five-second retry message is visible. **Reading output…** should replace the old
-output and retry message. Wait past five seconds, while the Gateway read is still
-pending, and confirm the message stays gone. After about ten seconds from the
-switch, **gateway listening** appears. Reload to repeat.
+Compare simulated responses in **Pages / Agent detail**:
 
-**Runtime Logs Refresh Rate Limited** (`RuntimeLogsRefreshRateLimited`) tests
-one source. Both stories simulate responses.
-`tests/browser/console-agent-logs.test.ts` checks switching sources through
-the Controller’s Console API.
+- **Switch log sources after a rate-limited refresh**
+  (`pages-agent-detail--runtime-logs-source-switch-after-rate-limit`): after Gateway
+  loads, select **Agent (Harness)**. After output appears, **Refresh logs**,
+  then switch to **Gateway**. **Reading output…** replaces rows and error.
+  The hint stays hidden past five seconds. Expect **gateway listening** after ten.
+- **Rate-limited Refresh logs keeps the loaded lines** (`RuntimeLogsRefreshRateLimited`):
+  **Open preview in its own tab**. After the wait, select **Download**, then
+  **Include debug** immediately. Rows clear. One file arrives after four seconds.
+  Check that **You can try again now** retains the Request ID at five seconds.
 
 Open **Pages / Agent detail / Deployment regains Credential Source operate on refocus**
 in a new tab. Select **Deploy new version**. Its accessible description names

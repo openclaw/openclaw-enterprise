@@ -4191,8 +4191,10 @@ export function createAgentDetailScenarios({
         ...runtimeLogsPage,
         name: "Rate-limited Refresh logs keeps the loaded lines",
         rules: [
+          { suffix: "/runtime/logs", queryParam: "download", delayMs: 4_000 },
           {
             suffix: "/runtime/logs",
+            queryParam: "tailLines",
             skip: 1,
             status: 429,
             code: "RUNTIME_LOGS_RATE_LIMITED",
@@ -4205,7 +4207,8 @@ export function createAgentDetailScenarios({
         steps: [
           "Check that the loaded log rows are still shown under 'Too many requests. Try again in 5 seconds.'",
           "Wait 5 seconds. The message changes to 'Too many requests. You can try again now.' without another read.",
-          "Select Include debug. That read is for another selection, so the old rows clear before its rate-limited answer.",
+          "In the standalone preview, select Download and immediately enable Include debug. The old rows clear. Note the new five-second wait and Request ID.",
+          "The file arrives four seconds after Download. The message and Request ID stay visible. The hint changes to 'You can try again now' five seconds after the rate limit, without another read.",
         ],
       },
       runtimeLogsSourceSwitchAfterRateLimit: {

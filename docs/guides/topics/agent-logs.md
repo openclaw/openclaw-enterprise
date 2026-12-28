@@ -40,20 +40,19 @@ narrow the loaded rows (up to 5000). Gap and withheld rows stay visible.
 
 ### Download
 
-**Download** requests the selected source’s latest 1,000 lines.
-[Older visible rows](#gaps-limits-and-retention) may be missing. Downloads
-respect **Include debug** but ignore level chips and **Filter**.
+**Download** requests the latest 1,000 lines using the original source and
+**Include debug** setting, not level chips or **Filter**. [Older rows](#gaps-limits-and-retention)
+may be missing. Respect a later retry delay even after the file arrives.
 Container filenames use `<agent>-<revision>-<source>-<pod>.log`; **Previous
 instance** adds `-previous` before `.log`.
 
-The header names the Agent, version and source. Container headers include the requested
-instance and any selected Pod and container. Sandbox headers identify the Sandbox.
-If automatic container selection finds no Pod, OCC returns only the header without a download access
-event. Audited reads can also be empty.
-Records use `TIME LEVEL KIND [SUBSYSTEM] MESSAGE key=value`, `GAP` or
-`WITHHELD`. Redaction is best effort. Delete the sensitive file when done.
+Headers identify the Agent, version, source and either the Sandbox or the requested
+instance with any selected Pod and container. If automatic selection finds no Pod,
+OCC returns only the header without a download access event. Audited reads can
+also be empty. Records use `TIME LEVEL KIND [SUBSYSTEM] MESSAGE key=value`,
+`GAP` or `WITHHELD`. Redaction is best effort. Delete sensitive files after use.
 
-The HTTP API offers these reads:
+HTTP API:
 
 ```sh
 GET /namespaces/{namespaceId}/agents/{agentId}/deployments/{revisionId}/runtime
