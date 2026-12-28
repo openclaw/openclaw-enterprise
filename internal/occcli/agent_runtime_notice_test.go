@@ -29,6 +29,42 @@ func (w *runtimeNoticeWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestAgentRuntimeStopsBeforeReturningAnotherRevisionWithoutNotice(t *testing.T) {
+	const (
+		agent     = "agt_00000000-0000-4000-8000-000000000001"
+		active    = "rev_00000000-0000-4000-8000-000000000001"
+		candidate = "rev_00000000-0000-4000-8000-000000000002"
+	)
+	for _, tc := range []struct {
+		command        string
+		activeRevision string
+	}{
+		{"logs", fmt.Sprintf(`{"id":%q,"revision":1}`, active)},
+		{"runtime", "forbidden"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			stub := &runtimeLogStub{
+				t: t, activeID: active, activeRevision: tc.activeRevision,
+				revisions: fmt.Sprintf(`[{"id":%q,"revision":2}]`, candidate),
+				pages:     []func(http.ResponseWriter, url.Values){logPage("", logLine(1, "warn", "replacement"))},
+			}
+			var out bytes.Buffer
+			stderr := &runtimeNoticeWriter{err: errors.New("stderr closed")}
+			args := []string{"agent", tc.command, agent, "--output", "json"}
+			if tc.command == "logs" {
+				args = append(args, "--source", "gateway")
+			}
+			err := runLogsCommandTo(t, t.Context(), stub, &out, stderr, args...)
+			if !errors.Is(err, stderr.err) || !strings.Contains(stderr.attempt.String(), candidate) {
+				t.Fatalf("notice = %q, error = %v", stderr.attempt.String(), err)
+			}
+			if out.Len() != 0 || len(stub.queries) != 0 {
+				t.Fatalf("stdout = %q, log requests = %v", out.String(), stub.queries)
+			}
+		})
+	}
+}
+
 func TestAgentRuntimeReportsRevisionFallbackNoticeWriteFailure(t *testing.T) {
 	const (
 		namespace = "ns_00000000-0000-4000-8000-000000000001"
