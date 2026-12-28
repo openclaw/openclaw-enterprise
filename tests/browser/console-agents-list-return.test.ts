@@ -479,37 +479,56 @@ async function openFilteredVisits(t: TestContext) {
   return visits;
 }
 
-void test("A fresh Agents visit keeps the latest search after a failed recheck", async (t) => {
-  const { page, search, first, second, listRead, jumpToList, listShown } =
-    await openSecondSearch(t);
-  const view = page.locator(settledView);
-  const failure = await holdRequests(t, page, listRead, {
-    once: true,
-    method: "GET",
-    fulfill: apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."),
+for (const { name, start, failures } of [
+  { name: "a failed recheck", start: refocus, failures: 1 },
+  { name: "a failed recheck and two failed retries", start: refocus, failures: 3 },
+  {
+    name: "a failed Refresh",
+    start: (page: Page) => page.getByRole("button", { name: "Refresh", exact: true }).click(),
+    failures: 1,
+  },
+]) {
+  void test(`A fresh Agents visit keeps the latest search after ${name}`, async (t) => {
+    const { page, search, first, second, listRead, jumpToList, listShown } =
+      await openSecondSearch(t);
+    const view = page.locator(settledView);
+    const retry = view.getByRole("button", { name: "Retry", exact: true });
+    await page.route(
+      listRead,
+      (route) =>
+        route.request().method() === "GET"
+          ? route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."))
+          : route.fallback(),
+      { times: failures },
+    );
+    for (let attempt = 0; attempt < failures; attempt++) {
+      // Each Retry replaces the previous error. Wait for the new read, not just the button.
+      const [response] = await Promise.all([
+        page.waitForResponse(listRead),
+        attempt === 0 ? start(page) : retry.click(),
+      ]);
+      assert.equal(response.status(), 503);
+      await retry.waitFor();
+      assert.equal(await page.locator(".agent-table").count(), 0);
+    }
+
+    // Leave the last error without discarding a Forward branch.
+    await page.getByRole("link", { name: "Plugins", exact: true }).click();
+    await view.getByRole("searchbox", { name: "Search plugins" }).waitFor();
+    await goBackToList(page, "Agents navigation");
+    await search.waitFor();
+    assert.equal(await viewTag(page), null, "the failed view was not reused");
+    assert.equal(await search.inputValue(), second.name);
+    const names = view.locator(".agent-table tbody tr td:first-child a");
+    assert.deepEqual(await names.allTextContents(), [second.name]);
+
+    await jumpToList(-4);
+    await listShown(first);
+    await jumpToList(2);
+    await search.waitFor();
+    assert.equal(await search.inputValue(), second.name);
   });
-  await refocus(page);
-  await failure.requested;
-  failure.release();
-  await view.getByRole("button", { name: "Retry", exact: true }).waitFor();
-  assert.equal(await page.locator(".agent-table").count(), 0);
-
-  // Leave the error without retrying or discarding a Forward branch.
-  await page.getByRole("link", { name: "Plugins", exact: true }).click();
-  await view.getByRole("searchbox", { name: "Search plugins" }).waitFor();
-  await goBackToList(page, "Agents navigation");
-  await search.waitFor();
-  assert.equal(await viewTag(page), null, "the failed view was not reused");
-  assert.equal(await search.inputValue(), second.name);
-  const names = view.locator(".agent-table tbody tr td:first-child a");
-  assert.deepEqual(await names.allTextContents(), [second.name]);
-
-  await jumpToList(-4);
-  await listShown(first);
-  await jumpToList(2);
-  await search.waitFor();
-  assert.equal(await search.inputValue(), second.name);
-});
+}
 
 void test("Enter after a Back menu jump opens the Agent from the earlier search", async (t) => {
   const { page, first, search, overview, detailShown } = await openFilteredVisits(t);

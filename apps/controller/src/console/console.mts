@@ -1297,9 +1297,17 @@ function peekRetainedView(address: string | null, list?: "current" | "latest") {
   // History and ordinary rechecks instead want the specific visit at this position.
   let key = list === "current" ? (navigation.position ?? address) : address;
   if (list === "latest") {
-    for (const [candidate, entry] of retainedViews) {
-      if (entry.route === address && entry.owner === owner) {
-        key = candidate;
+    const saved = drafts.scope(retainedViewNamespace(address), "create");
+    const { position } = responseFields(saved.get("agent-search"));
+    // If the draft's visit is gone, rebuild from its query, not an older list.
+    // With no draft, a surviving visit can still supply the place after Back.
+    if (typeof position === "number") {
+      key = position;
+    } else {
+      for (const [candidate, entry] of retainedViews) {
+        if (entry.route === address && entry.owner === owner) {
+          key = candidate;
+        }
       }
     }
   }
@@ -1313,8 +1321,8 @@ function peekRetainedView(address: string | null, list?: "current" | "latest") {
 function forgetRetainedView(taken: ReturnType<typeof peekRetainedView>, keepVisit = false) {
   if (taken && retainedViews.get(taken.key) === taken.retained) {
     if (typeof taken.key === "number" && (keepVisit || taken.key !== navigation.position)) {
-      // A new visit or a failed read can retire the list without losing its place.
-      retainedViews.set(taken.key, { ...taken.retained, view: null });
+      // Keep the entry's identity so the load can still consume it on success.
+      taken.retained.view = null;
       return;
     }
     retainedViews.delete(taken.key);
@@ -2367,8 +2375,9 @@ async function loadPage({
   // A traversal during a refocus check rebuilds the page, but still returns to this visit.
   const restoreEntry = reuseView || returningToList;
   if (!restoreEntry) {
-    // Refresh and save/reload discard the shown view even if the load is abandoned.
-    forgetRetainedView(taken);
+    // Discard the shown view immediately, but keep the list's place until a
+    // replacement succeeds. A failed or abandoned load cannot reuse old rows.
+    forgetRetainedView(taken, listRoute !== null);
   }
   const retryVisit =
     retryListReturn &&
@@ -3840,11 +3849,9 @@ async function loadPage({
       return;
     }
     stopLoadingTimer();
-    // Retire failed rows, not the rechecked visit. If the reader leaves without
-    // Retry, the next Agents link must not pick an older visit's search.
+    // A temporary read failure does not end the visit, even across retries.
     const visit =
       listRoute !== null &&
-      (returningToList || resumingView) &&
       navigation.position !== null &&
       retainedEntry &&
       retainedEntry.owner === draftUserId &&
