@@ -9,6 +9,8 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 
+import { GatewayVersionEvidenceFailure } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
+import { handleGatewayVersionCreateError } from "../../apps/controller/src/drivers/compute/kubernetes/gateway-version-create-error.ts";
 import { measureGatewayVersion } from "../../apps/controller/src/drivers/compute/kubernetes/gateway-version.ts";
 import { gatewayPlatformManifest } from "../../apps/controller/src/drivers/compute/kubernetes/gateway-version-image.ts";
 import {
@@ -318,6 +320,59 @@ test("Gateway version inspection records non-creation only for definitive Job re
     (message) => new Error(message),
   );
   const image = new URL(api.url).host + "/runtime@" + digest;
+  assert.equal(new URL(api.url).protocol, "https:");
+  assert.equal(new URL(api.url).hostname, "127.0.0.1");
+  const batch = new sdk.BatchV1Api(clientConfiguration);
+  await t.test("uncommissioned entry refuses before any request or callback", async () => {
+    let operations = 0;
+    let begins = 0;
+    let preparations = 0;
+    let gates = 0;
+    const receipts: (string | null)[] = [];
+    await assert.rejects(
+      measureGatewayVersion(
+        {
+          batch,
+          core: new sdk.CoreV1Api(clientConfiguration),
+          networking: new sdk.NetworkingV1Api(clientConfiguration),
+          namespace: "tenant",
+          namespaceId: "tenant",
+          checkId: "ivc_" + "a".repeat(64),
+          signal: AbortSignal.timeout(10_000),
+          request: (operation, options) => {
+            operations++;
+            return kubernetesRequest(operation, requestFailures, options);
+          },
+          beginCreation: async () => {
+            begins++;
+          },
+          recordCreation: async (receipt) => {
+            receipts.push(receipt);
+          },
+          releaseGate: async () => {
+            gates++;
+            assert.fail("a rejected Job cannot run");
+          },
+        },
+        image,
+        digest,
+        {},
+        async () => {
+          preparations++;
+          assert.fail("an uncommissioned inspection cannot prepare gate release");
+        },
+      ),
+      (error) =>
+        GatewayVersionEvidenceFailure.codeFor(error) === "GATEWAY_VERSION_COMMISSIONING_REQUIRED",
+    );
+    assert.equal(api.requests.length, 0);
+    assert.equal(creates, 0);
+    assert.equal(operations, 0);
+    assert.equal(begins, 0);
+    assert.equal(preparations, 0);
+    assert.deepEqual(receipts, []);
+    assert.equal(gates, 0);
+  });
   const forbidden = failure(403, "Forbidden");
   for (const [label, status, body, rejected] of [
     ["forbidden", 403, forbidden, true],
@@ -334,28 +389,47 @@ test("Gateway version inspection records non-creation only for definitive Job re
       responseBody = body;
       creates = 0;
       const receipts: (string | null)[] = [];
-      await assert.rejects(
-        measureGatewayVersion(
-          {
-            batch: new sdk.BatchV1Api(clientConfiguration),
-            core: new sdk.CoreV1Api(clientConfiguration),
-            networking: new sdk.NetworkingV1Api(clientConfiguration),
+      // Exercise only the SDK response processor and production error handler.
+      // This client is bound to the TLS recorder, not an ambient kubeconfig.
+      const before = api.requests.length;
+      let sdkError: unknown;
+      const result = kubernetesRequest(
+        () =>
+          batch.createNamespacedJob({
             namespace: "tenant",
-            namespaceId: "tenant",
-            checkId: "ivc_" + "a".repeat(64),
-            signal: AbortSignal.timeout(10_000),
-            request: (operation, options) => kubernetesRequest(operation, requestFailures, options),
-            beginCreation: async () => {},
-            recordCreation: async (receipt) => {
-              receipts.push(receipt);
+            body: {
+              apiVersion: "batch/v1",
+              kind: "Job",
+              metadata: { name: "receipt-test" },
+              spec: {
+                suspend: true,
+                template: {
+                  spec: {
+                    restartPolicy: "Never",
+                    automountServiceAccountToken: false,
+                    containers: [{ name: "fixture", image, imagePullPolicy: "Never" }],
+                  },
+                },
+              },
             },
-            releaseGate: async () => assert.fail("a rejected Job cannot run"),
-          },
-          image,
-          digest,
-          {},
-        ),
-        { code: status },
+          }),
+        requestFailures,
+        { mutating: true },
+      ).catch((error: unknown) => {
+        sdkError = error;
+        return handleGatewayVersionCreateError(error, async (receipt) => {
+          receipts.push(receipt);
+        });
+      });
+      await assert.rejects(result, { code: status });
+      await assert.rejects(result, (error) => error === sdkError);
+      if (status === 401) {
+        assert.ok(sdkError instanceof Error && "body" in sdkError);
+        assert.equal(sdkError.body, undefined);
+      }
+      assert.deepEqual(
+        api.requests.slice(before).map(({ path }) => path),
+        [jobs],
       );
       assert.equal(creates, 1);
       // A null receipt releases the slot. No receipt keeps reconciliation responsible.

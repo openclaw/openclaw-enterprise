@@ -8,7 +8,7 @@ import type {
   V1Pod,
 } from "@kubernetes/client-node";
 import { setTimeout as delay } from "node:timers/promises";
-import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
+import { numericErrorStatus } from "@openclaw-enterprise/utils";
 import { requireGatewayVersionCommissioning } from "../gateway-version-commissioning.ts";
 import { computeWorkWaiting } from "../operation-context.ts";
 import {
@@ -16,6 +16,7 @@ import {
   GatewayVersionEvidenceFailure,
 } from "../ownership-failure.ts";
 import { OwnershipFailure, ConfigurationFailure } from "./failures.ts";
+import { handleGatewayVersionCreateError } from "./gateway-version-create-error.ts";
 import { gatewayPlatformManifest } from "./gateway-version-image.ts";
 import { NETWORK_PROFILE_LABEL } from "./resources/network.ts";
 
@@ -66,37 +67,6 @@ const COMMAND = [
     VERSION +
     '.test(p.version))process.exit(2);try{writeFileSync("/dev/termination-log",p.version);}catch{process.exitCode=3;}}catch{process.exitCode=4;}',
 ];
-function rejectedCreate(error: unknown): boolean {
-  const status = numericErrorStatus(error);
-  // The SDK discards the body of a CREATE 401; authentication rejected the request.
-  if (status === 401) {
-    return true;
-  }
-  if (status !== 403 && status !== 422) {
-    return false;
-  }
-  // client-node returns text for undocumented errors. Never log the response or
-  // treat a proxy error, truncated body or ambiguous write as proof of rejection.
-  let value = asRecord(error)?.body;
-  if (typeof value === "string") {
-    if (Buffer.byteLength(value) > 64 * 1024) {
-      return false;
-    }
-    try {
-      value = JSON.parse(value);
-    } catch {
-      return false;
-    }
-  }
-  const body = asRecord(value);
-  return (
-    body?.apiVersion === "v1" &&
-    body.kind === "Status" &&
-    body.status === "Failure" &&
-    body.code === status &&
-    body.reason === (status === 403 ? "Forbidden" : "Invalid")
-  );
-}
 
 function identity(ctx: ObservationContext) {
   if (!/^ivc_[0-9a-f]{64}$/u.test(ctx.checkId)) {
@@ -515,10 +485,9 @@ export async function measureGatewayVersion(
           { mutating: true },
         );
       } catch (error) {
-        if (rejectedCreate(error)) {
-          await ctx.recordCreation(null);
-        }
-        throw error;
+        return await handleGatewayVersionCreateError(error, (receipt) =>
+          ctx.recordCreation(receipt),
+        );
       }
     }
     const uid = owned(ctx, job);
