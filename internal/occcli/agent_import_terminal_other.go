@@ -1,4 +1,4 @@
-//go:build !aix && !linux && !solaris && !zos && !darwin && !dragonfly && !freebsd && !netbsd && !openbsd && !windows
+//go:build !aix && !linux && !solaris && !zos && !darwin && !dragonfly && !freebsd && !netbsd && !openbsd
 
 package occcli
 

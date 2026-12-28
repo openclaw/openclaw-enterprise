@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-28"
-last_updated_session: authoring-run/dc06869a-32a2-4ce0-a0f5-1bac8e6c4116
+last_updated_session: authoring-run/8c6d67dc-f94a-4a88-851a-08f704da2755
 ---
 
 # Gateway backup check flow
@@ -56,6 +56,9 @@ graph TD
 
 ### 1. Check the destination
 
+On Windows, `agentImportCommand` refuses `--enroll-openai` before client setup,
+the key prompt or receipt creation. The CLI cannot sync the receipt directory
+there. This check does not block `--openai-source`.
 Fresh enrollment rejects an existing receipt.
 `internal/occcli/agent_import_source.go:preflightImportEnrollment` lists usable Connection Templates to check Source create access before prompting. No Template from that response selects the destination.
 
@@ -196,6 +199,8 @@ checks provider-side validity or compares runtime image versions.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 17:03: Refuse Windows enrollment before the key prompt. (authoring-run/8c6d67dc-f94a-4a88-851a-08f704da2755 - 9aa759ac0bd61bf4222e020acbed4eaf209ef77a)
 
 - 2026-12-28 08:47: Refuse mixed backups and invalid hidden input before enrollment (authoring-run/dc06869a-32a2-4ce0-a0f5-1bac8e6c4116 - b62edf5e59fbdb97a855d916637f8313f5c79edc)
 

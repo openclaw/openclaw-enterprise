@@ -4,11 +4,47 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
 )
+
+// Without a service key, supported operations stop at the client boundary. Windows
+// enrollment must refuse earlier, without prompting or reserving the receipt path.
+func TestGatewayImportEnrollmentPlatform(t *testing.T) {
+	t.Setenv("OCC_SERVICE_KEY_FILE", "")
+	dir := t.TempDir()
+	receipt := filepath.Join(dir, "attempt.jsonl")
+	check := func(args ...string) string {
+		t.Helper()
+		var out, diagnostic strings.Builder
+		cmd := New(&out, &diagnostic)
+		cmd.SetArgs(append([]string{"--url", "https://example.test", "--namespace", testNamespaceID,
+			"agent", "import", "--archive", filepath.Join(dir, "backup.tar.gz")}, args...))
+		err := cmd.Execute()
+		if err == nil || out.Len() != 0 || diagnostic.Len() != 0 {
+			t.Fatal("expected a refusal without a prompt or output")
+		}
+		if _, err := os.Lstat(receipt); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("the attempt receipt must remain available")
+		}
+		return err.Error()
+	}
+	const missingKey = "pass --service-key-file"
+	want := missingKey
+	if runtime.GOOS == "windows" {
+		want = "--enroll-openai is unavailable on Windows"
+	}
+	if got := check("--enroll-openai", "Gateway model", "--enrollment-receipt", receipt); !strings.Contains(got, want) {
+		t.Fatalf("fresh enrollment: expected %q, got %q", want, got)
+	}
+	if got := check("--openai-source", "cs_11111111-1111-4111-8111-111111111111"); !strings.Contains(got, missingKey) {
+		t.Fatalf("existing Source: expected the client check, got %q", got)
+	}
+}
 
 // These are responses, not requests. A named collection denial precedes
 // custody. Any ambiguity must preserve the original attempt for reconciliation.

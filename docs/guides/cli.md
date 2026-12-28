@@ -93,8 +93,12 @@ Select a ready Namespace on an Installation with Dedicated Proxy model delivery 
 the OpenAI preset. Both commands need Installation and Namespace read access. Use
 HTTPS or a loopback IP for development.
 
-To enroll, use Source create permission and a **fresh OpenAI project key**, not an
-archived sign-in. Choose a new receipt in a private directory:
+To enroll, use the Linux or macOS CLI with Source create permission and a
+**fresh OpenAI project key**, not an archived sign-in. Windows builds refuse
+enrollment before the prompt and do not create a receipt. You can still check
+an existing Source with `--openai-source`.
+
+For a new enrollment, choose a new receipt in a private directory:
 
 ```sh
 occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIVE" \
@@ -105,8 +109,7 @@ Confirm the destination in the hidden terminal prompt. Enter the key to send it 
 TokenService, or press Enter with no key to cancel. The CLI does not edit the
 line. A tab or other control character causes a refusal, not a shortened key.
 Use Ctrl-C to cancel and start again if you mistype. Keep the metadata-only
-receipt. If OCC
-denies access, follow the printed remedy. If custody is unknown, **do not repeat
+receipt. If OCC denies access, follow the printed remedy. If custody is unknown, **do not repeat
 enrollment**. List Sources in the same Namespace; if none matches, ask the
 TokenService operator to reconcile custody first.
 

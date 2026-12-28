@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -38,6 +39,11 @@ func (app *application) agentImportCommand() *cobra.Command {
 			}
 			if (sourceName != "") != cmd.Flags().Changed("enrollment-receipt") || (sourceName != "" && receipt == "") {
 				return errors.New("--enroll-openai requires a new --enrollment-receipt FILE; no other mode writes a receipt")
+			}
+			// Windows cannot sync the receipt directory with our read-only handle.
+			// Refuse before asking for a key or leaving an unusable attempt receipt.
+			if sourceName != "" && runtime.GOOS == "windows" {
+				return errors.New("--enroll-openai is unavailable on Windows; enroll on Linux or macOS, or check an existing Source with --openai-source")
 			}
 			if sourceName != "" || sourceID != "" {
 				if !cmd.Flags().Changed("namespace") || !cmd.Flags().Changed("url") {
@@ -135,7 +141,7 @@ func (app *application) agentImportCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&check, "check", false, "Verify locally and check target prerequisites only")
 	_ = cmd.MarkFlagRequired("archive")
 	preview.flags(cmd)
-	cmd.Flags().StringVar(&sourceName, "enroll-openai", "", "Create a named static Source with a fresh OpenAI project key from a hidden terminal prompt")
+	cmd.Flags().StringVar(&sourceName, "enroll-openai", "", "Create a named static Source with a fresh OpenAI project key from a hidden terminal prompt (Linux or macOS)")
 	cmd.Flags().StringVar(&sourceID, "openai-source", "", "Check one existing static OpenAI Source by ID without a write")
 	cmd.Flags().StringVar(&receipt, "enrollment-receipt", "", "New local attempt receipt for fresh enrollment; never overwritten or reused")
 	cmd.MarkFlagsMutuallyExclusive("check", "preview-settings", "enroll-openai", "openai-source")
