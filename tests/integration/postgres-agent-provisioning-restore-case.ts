@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
+  AgentReadResponse,
+  AgentResponse,
   AgentRevisionResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { assertApiError } from "../helpers/api-error.ts";
@@ -12,6 +14,7 @@ import { callbackGate, waitFor, within } from "../helpers/wait-for.ts";
 import {
   claimProvisioningWork,
   handedOff,
+  provisioningError,
   required,
   storedProvisioningCounts,
   type Fixture,
@@ -457,6 +460,32 @@ async function exerciseBoundReceipts(
         return status.status === "succeeded" ? true : undefined;
       });
       assert.ok(verifiedActivation && activated && verifiedRelease);
+      assert.partialDeepStrictEqual(await binding(), {
+        status: "released",
+        firstRevisionId: revisionId,
+      });
+      // Releasing the import must not bypass the normal managed-credential guard.
+      // Prove it is that guard, not the import hold, then retire this exact revision.
+      const active = await deploy();
+      assertApiError(active, 409, "RESOURCE_CONFLICT", "active managed credentials");
+      assert.match(
+        provisioningError(active).message,
+        /^Stop the current version to remove its access to managed credentials[.]/u,
+      );
+      const stop = await fixture.requestChecked(
+        AgentResponse,
+        "POST",
+        `${resource}/stop?expectedActiveRevisionId=${revisionId}`,
+      );
+      assert.equal(stop.status, 202);
+      assert.equal(stop.data.desiredRuntimeState, "stopped");
+      await waitFor("the imported revision to finish stopping", async () => {
+        const { data } = await fixture.requestChecked(AgentReadResponse, "GET", resource);
+        return (
+          (data.desiredRuntimeState === "stopped" && data.activeRevisionId === undefined) ||
+          undefined
+        );
+      });
       assert.partialDeepStrictEqual(await binding(), {
         status: "released",
         firstRevisionId: revisionId,
