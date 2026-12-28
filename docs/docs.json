@@ -1425,6 +1425,7 @@
               "flows/docker-compose-development/keycloak",
               "flows/docker-compose-development/agent-execution",
               "flows/local-k3d-launcher",
+              "flows/docs-preview",
               "flows/common-logging",
               "flows/agent-turn-tracing",
               "flows/audit-ledger",

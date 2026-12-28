@@ -53,6 +53,7 @@ test("preview serves static docs on loopback and confines reads to site output",
   assert.equal((await fetch(`${origin}/guide/`, { method: "HEAD" })).status, 200);
   assert.equal((await fetch(`${origin}/guide/`, { method: "POST" })).status, 405);
   assert.equal((await fetch(`${origin}/__docs_preview/client.mjs`)).status, 404);
+  assert.equal((await fetch(`${origin}/__docs_preview/state`)).status, 404);
   for (const path of ["/missing", "/outside.txt", "/%2e%2e%2f%2e%2e%2fprivate.txt"]) {
     assert.equal((await fetch(`${origin}${path}`)).status, 404, path);
   }
@@ -176,8 +177,16 @@ test(
     assert.match(await (await fetch(origin)).text(), /Second preview/);
     assert.equal((await fetch(`${origin}/pagefind/pagefind.js`)).status, 200);
 
+    // A tab that opens now must learn about the failure without waiting for another edit.
+    const stateUrl = `${origin}/__docs_preview/state`;
+    const late = await fetch(stateUrl);
+    assert.equal(late.status, 200);
+    assert.equal(late.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await late.json(), failed);
+
     await writeFile(page, "# Recovered preview\n");
-    await nextState((state) => state.revision !== second.revision && !state.error);
+    const latest = await nextState((state) => state.revision !== second.revision && !state.error);
+    assert.deepEqual(await (await fetch(stateUrl)).json(), latest);
     assert.match(await (await fetch(origin)).text(), /Recovered preview/);
     // The live event connection must not prevent graceful shutdown and cleanup.
     const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>

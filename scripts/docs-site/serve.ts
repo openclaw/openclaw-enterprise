@@ -66,6 +66,11 @@ const server = createServer(async (request, response) => {
     response.writeHead(403).end("Loopback preview only");
     return;
   }
+  if (preview && pathname === "/__docs_preview/state") {
+    response.writeHead(200, { "Content-Type": mime[".json"] });
+    response.end(request.method === "HEAD" ? undefined : JSON.stringify(preview.state()));
+    return;
+  }
   if (preview && pathname === "/__docs_preview/events") {
     response.writeHead(200, { "Content-Type": "text/event-stream", Connection: "keep-alive" });
     if (request.method === "HEAD") {

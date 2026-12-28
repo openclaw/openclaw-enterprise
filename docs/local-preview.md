@@ -17,8 +17,8 @@ npm run docs:dev
 ```
 
 Open [the local preview](http://127.0.0.1:4173). The server binds only to loopback.
-Save an edit to rebuild the site and refresh connected tabs automatically. Each
-tab keeps its URL and heading anchor. The preview watches `docs/`, including
+Save an edit to rebuild the site. Open tabs refresh automatically and keep
+their path, query string, and heading anchor. The preview watches `docs/`, including
 shared snippets, assets, and `docs.json`, plus `scripts/docs-site/`, the
 [scenario catalog](../scripts/ci/qa-scenarios.json), OpenAPI contracts, and
 deployment examples under `deploy/examples/`. File creation, deletion, and
@@ -27,10 +27,11 @@ Markdown files elsewhere in the repository are also watched to keep checks for
 links to their headings current.
 
 The preview combines rapid edits and runs one build at a time. It publishes pages
-and their search index together after both succeed. A failed build shows the
-error in the terminal and open tabs; the last successful site stays available.
-Fix the source and save it to resume updates. If the first build fails, the
-preview shows a waiting page with the error until a build succeeds.
+and their search index together after both succeed. If a build fails, the last
+successful site stays available. The terminal and each tab show the error,
+including tabs you open after the failure. If the first build fails, the
+preview shows the error on a waiting page. Fix the source and save it to resume
+updates. If the server stops, open tabs retry automatically at the same address.
 
 Use `npm run docs:dev -- --port 4174` to select another port. Stop with Ctrl+C;
 this stops the watcher and build process and removes temporary preview output

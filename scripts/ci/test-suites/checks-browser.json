@@ -31,6 +31,7 @@
     "tests/browser/console-agent-plugin-approvers.test.ts",
     "tests/browser/console-agent-plugin-refusals.test.ts",
     "tests/browser/docs-compute-matrix.test.ts",
+    "tests/browser/docs-preview.test.ts",
     "tests/browser/console-namespace-not-ready.test.ts",
     "tests/browser/console-credential-clients.test.ts",
     "tests/browser/console-lifecycle-refusals.test.ts"
@@ -732,6 +733,13 @@
     },
     {
       "path": "tests/browser/docs-compute-matrix.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "tooling/publish-docs"
+      }
+    },
+    {
+      "path": "tests/browser/docs-preview.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "scenario": "tooling/publish-docs"
