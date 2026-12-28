@@ -98,6 +98,10 @@ send the credential in `x-api-key`, not `Authorization: Bearer`. A supplied
 `x-api-key` takes precedence over a session cookie; an invalid key cannot fall
 back to the cookie.
 
+For [Agent automations](../agent-automations.md), the ServicePrincipal needs
+both `operate` and `administer` on the requested Agent, even to list jobs or
+read run history. The key does not grant access to the native browser UI.
+
 ## Revoke or rotate a service key
 
 To revoke the key in `OCC_SERVICE_KEY_FILE` with the administrator session:

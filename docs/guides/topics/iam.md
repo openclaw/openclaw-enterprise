@@ -16,7 +16,9 @@ overrides a grant.
   creates admitted accounts with configured initial access. Public signup is not supported.
 - **Non-Agent automation** authenticates as an existing ServicePrincipal with a
   [service API key](../../reference/authentication/service-api-keys.md). Issuing
-  a key does not give that identity new permissions.
+  a key does not give that identity new permissions. To manage
+  [native cron jobs](../../reference/agent-automations.md), bind a Role with
+  `operate` and `administer` to the specific Agent.
 - **Agents** have their own Namespace-scoped ServicePrincipal. That identity is
   separate from the user who creates or deploys the Agent. Agent-owned
   principals cannot use service API keys. See

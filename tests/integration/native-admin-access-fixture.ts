@@ -240,7 +240,7 @@ export async function issueServiceKeyForNativeAgent(context: ServiceKeyContext) 
   );
   assert.equal(data.servicePrincipalId, principal.id);
   assert.equal(data.namespaceId, context.namespace.id);
-  return { key: data.key, role };
+  return { key: data.key, keyId: data.id, principalId: principal.id, role };
 }
 
 export type CreateLiveNativeAgent = ReturnType<

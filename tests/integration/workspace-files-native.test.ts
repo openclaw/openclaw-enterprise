@@ -368,7 +368,7 @@ test(
         );
         await mkdir(join(directory, "client-home"), { recursive: true });
         if (index === 0) {
-          // The same packaged Gateway and Envoy verify OCC's cron HTTP wrapper without a model turn.
+          // Human and service callers manage paused jobs through the same Gateway and Envoy.
           await execute(process.execPath, ["tests/fixtures/gateway-routing/cron-native-probe.ts"], {
             env: {
               PATH: process.env.PATH,

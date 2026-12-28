@@ -312,11 +312,9 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps) {
     }
 
     if (isAgentAutomationOperation(operation.operationId)) {
-      if (getAdmission(request)?.method !== "session") {
-        throw failure(403, "FORBIDDEN", "Agent automations require a human controller session.");
-      }
       await relayAgentAutomation({
         controller,
+        admitted: getAdmission(request),
         actorId: context.actorId,
         operation,
         request,

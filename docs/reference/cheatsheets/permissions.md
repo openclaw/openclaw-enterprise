@@ -129,10 +129,10 @@ operation was not authorized.`
   each bound Source. Setting `gatewayManagedMode` to `false` also requires
   Installation `administer`.
 
-- [Agent automation APIs](../agent-automations.md) require a human session and
-  exact-Agent `operate` for each native cron operation. OCC privately uses its
-  shared trusted Gateway machine identity; the human does not receive it.
-  Operators can manage all native jobs for that Agent. Service keys are refused.
+- [Agent automation APIs](../agent-automations.md) require `operate` on the
+  requested Agent for every native cron operation. A non-Agent ServicePrincipal
+  using a service key also needs `administer` on that Agent. Either caller can
+  manage all of that Agent's jobs. OCC keeps the Gateway credentials private.
 - [Native browser access](../agent-native-admin.md#native-authority-and-drift)
   delegates `operator.sessions.write` for exact-Agent `interact`, or
   `operator.admin` for `administer`, under the person's native profile. Native

@@ -327,6 +327,7 @@ function schemaTable(schema: unknown, document: unknown): string {
 }
 
 const permissionScopeQualifiers: Record<string, string> = {
+  service_api_key: " (with a service API key)",
   associated_service_account: " (when associated)",
   existing_namespace: " (when selecting an existing namespace)",
   imported_plugin_release: " (when using an imported plugin release)",

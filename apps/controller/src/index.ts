@@ -61,7 +61,6 @@ import type { listMcpToolNames } from "./connections/mcp-tool-discovery.ts";
 import type { ConsoleTheme } from "./console-theme.ts";
 import type { ControllerWorkspaceFilesAccess } from "./gateway/contracts.ts";
 import type { NativeAdminAccessConfig } from "./gateway/native-admin.ts";
-import { isAgentAutomationOperation } from "./http/agent-automations.ts";
 import { AGENT_CHAT_BODY_LIMIT } from "./http/agent-chat.ts";
 import { createAgentHandlers } from "./http/agents.ts";
 import { isAuditOperation, registerAuditRoutes } from "./http/audit-routes.ts";
@@ -776,8 +775,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         tags: [...operation.tags],
         "x-openclaw-permissions": permissions,
         ...(operation.operationId === "bootstrapInstallation" ||
-        isAuditOperation(operation.operationId) ||
-        isAgentAutomationOperation(operation.operationId)
+        isAuditOperation(operation.operationId)
           ? { security: [{ sessionCookie: [] }] }
           : {}),
       } as DocumentedFastifySchema;

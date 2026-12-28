@@ -21,7 +21,6 @@ import {
   type ClientAddressConfiguration,
   type ControllerAuth,
 } from "../auth/index.ts";
-import { isAgentAutomationOperation } from "./agent-automations.ts";
 import { isAuditOperation } from "./audit-routes.ts";
 import { createAuthAccountOperation, type RecordAuthorizationDenial } from "./auth-routes.ts";
 import { callerDenialMessage, GENERIC_DENIAL } from "./caller-denial.ts";
@@ -478,8 +477,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       request.headers[OCC_SERVICE_KEY_HEADER] !== undefined &&
       (operation === createAuthAccountOperation ||
         operation.operationId === "bootstrapInstallation" ||
-        isAuditOperation(operation.operationId) ||
-        isAgentAutomationOperation(operation.operationId))
+        isAuditOperation(operation.operationId))
     ) {
       throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
     }

@@ -4,10 +4,12 @@ import type {
   UpdateAgentAutomationBody,
 } from "@openclaw-enterprise/contracts";
 import type { OpenClawController } from "@openclaw-enterprise/occ";
+import { isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { match } from "ts-pattern";
 import type { Static } from "typebox";
 
+import type { AdmittedCaller } from "../admission/admission-verifier.ts";
 import { requestAgentAutomation } from "../gateway/automations-client.ts";
 import { type AutomationCommand, isAutomationMutation } from "../gateway/contracts.ts";
 import { dependencyUnavailable, failure } from "./errors.ts";
@@ -63,6 +65,7 @@ async function reportUnknownOutcome(auditMutation: AuditMutation): Promise<never
 
 export async function relayAgentAutomation(input: {
   controller: OpenClawController;
+  admitted: AdmittedCaller | undefined;
   actorId: string;
   operation: OccApiRoute;
   request: FastifyRequest;
@@ -70,8 +73,14 @@ export async function relayAgentAutomation(input: {
   gatewayApiKey: (() => Promise<string>) | undefined;
   auditMutation: AuditMutation;
 }): Promise<void> {
-  const { controller, request, reply, operation } = input;
+  const { controller, request, reply, operation, admitted } = input;
   const p = request.params as Record<string, string>;
+  if (admitted?.method === "api_key" && isNonEmptyString(admitted.serviceKeyId)) {
+    // Native jobs run with the Gateway's authority, independent of the calling service.
+    await controller.getAdministerableAgent(input.actorId, p.namespaceId!, p.agentId!);
+  } else if (admitted?.method !== "session") {
+    throw dependencyUnavailable();
+  }
   const selection = await controller.getOperableActiveAgentRevision(
     input.actorId,
     p.namespaceId!,

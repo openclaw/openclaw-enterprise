@@ -11107,11 +11107,12 @@ List an Agent's native cron automations
 
 **Operation ID:** `listAgentAutomations`
 
-**Permissions:** Requires operate permission on the requested Agent.
+**Permissions:** Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `operate` | `agent` | `requested` |
+| `administer` | `agent` | `requested` (with a service API key) |
 
 ##### Parameters
 
@@ -11164,11 +11165,12 @@ Create a native cron automation for an Agent
 
 **Operation ID:** `createAgentAutomation`
 
-**Permissions:** Requires operate permission on the requested Agent.
+**Permissions:** Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `operate` | `agent` | `requested` |
+| `administer` | `agent` | `requested` (with a service API key) |
 
 ##### Parameters
 
@@ -11259,11 +11261,12 @@ Delete a native cron automation
 
 **Operation ID:** `deleteAgentAutomation`
 
-**Permissions:** Requires operate permission on the requested Agent.
+**Permissions:** Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `operate` | `agent` | `requested` |
+| `administer` | `agent` | `requested` (with a service API key) |
 
 ##### Parameters
 
@@ -11295,11 +11298,12 @@ Get a native cron automation
 
 **Operation ID:** `getAgentAutomation`
 
-**Permissions:** Requires operate permission on the requested Agent.
+**Permissions:** Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `operate` | `agent` | `requested` |
+| `administer` | `agent` | `requested` (with a service API key) |
 
 ##### Parameters
 
@@ -11357,11 +11361,12 @@ Update a native cron automation
 
 **Operation ID:** `updateAgentAutomation`
 
-**Permissions:** Requires operate permission on the requested Agent.
+**Permissions:** Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `operate` | `agent` | `requested` |
+| `administer` | `agent` | `requested` (with a service API key) |
 
 ##### Parameters
 
@@ -11439,11 +11444,12 @@ List native execution history for a cron automation
 
 **Operation ID:** `listAgentAutomationRuns`
 
-**Permissions:** Requires operate permission on the requested Agent.
+**Permissions:** Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `operate` | `agent` | `requested` |
+| `administer` | `agent` | `requested` (with a service API key) |
 
 ##### Parameters
 

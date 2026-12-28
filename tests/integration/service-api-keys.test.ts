@@ -446,6 +446,75 @@ test("service API keys authenticate scoped automation without replacing sessions
     policy.bindings.pop();
   });
 
+  await t.test("cron checks service key grants before it discloses Agent state", async () => {
+    const configuration = await request("POST", `${path}/configurations`, {
+      body: { kind: "agent", values: {} },
+    });
+    assert.equal(configuration.status, 201);
+    const agent = await request("POST", `${path}/agents`, {
+      body: { name: "cron-target", configurationId: stringField(configuration.data, "id") },
+    });
+    assert.equal(agent.status, 201);
+    const id = stringField(agent.data, "id");
+    const base = `${path}/agents/${id}/automations`;
+    const job = `${base}/example`;
+    const create = {
+      name: "Paused job",
+      enabled: false,
+      schedule: { kind: "every", everyMs: 60_000 },
+      prompt: "This job stays disabled.",
+    };
+    // The key has operate. Even the administrator's cookie cannot supply administer.
+    const mixed = { ...headers, cookie: session.cookie };
+    const before = auditSink.events.length;
+    for (const [method, url, payload] of [
+      ["GET", base],
+      ["GET", job],
+      ["GET", `${job}/runs`],
+      ["POST", base, create],
+      ["PATCH", job, { enabled: false, expectedConfigRevision: "revision" }],
+      ["DELETE", `${job}?expectedConfigRevision=revision`],
+    ] as const) {
+      assert.equal((await request(method, url, { headers: mixed, body: payload })).status, 403);
+    }
+    const denials = auditSink.events.slice(before).filter((e) => e.kind === "authorization_denial");
+    assert.equal(denials.length, 6);
+    for (const denial of denials) {
+      assert.equal(denial.actorId, principal.id);
+      assert.equal(denial.details?.actorServiceKeyId, stringField(issued.data, "id"));
+      assert.equal(record(denial.details?.iamEvidence).identityId, principal.id);
+      assert.deepEqual(denial.authorization, {
+        principalId: principal.id,
+        action: "administer",
+        resource: { kind: "agent", id, namespaceId },
+      });
+    }
+    assert.equal((await request("GET", base, { headers: {} })).status, 401);
+    const foreign = base.replace(namespaceId, stringField(tenantB.data, "id"));
+    assert.equal((await request("GET", foreign, { headers })).status, 403);
+    // The same verified key can now learn that there is no running revision.
+    const { role, binding } = grantRole(policy, principal.id, {
+      id: "cron-admin",
+      namespaceId,
+      resource: { kind: "agent", id },
+      permissions: { agent: ["administer"] },
+    });
+    try {
+      assert.equal((await request("GET", base, { headers })).status, 503);
+      restrict(policy, "operate", "agent", { namespaceId, resourceId: id });
+      assert.equal((await request("GET", base, { headers })).status, 403);
+      const denied = auditSink.events.findLast((event) => event.kind === "authorization_denial");
+      assert.equal(denied?.authorization?.action, "operate");
+      assert.deepEqual(record(denied?.details?.iamEvidence).restrictionIds, [
+        policy.restrictions.at(-1)?.id,
+      ]);
+    } finally {
+      policy.restrictions.length = 0;
+      policy.bindings.splice(policy.bindings.indexOf(binding), 1);
+      policy.roles.splice(policy.roles.indexOf(role), 1);
+    }
+  });
+
   await t.test("service credentials cannot manage human accounts or bootstrap", async () => {
     assert.equal((await request("POST", "/api/auth/accounts", { headers, body: {} })).status, 401);
     assert.equal(
