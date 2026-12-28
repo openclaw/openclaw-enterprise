@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
+import { Check } from "typebox/value";
+import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
@@ -23,6 +25,7 @@ import {
 import { openShellDelivery } from "./postgres-agent-provisioning-dependency-cases.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 import { importStorage } from "./postgres-agent-provisioning-import-storage.ts";
+import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 // One real worker pass per call. Expedite only the queue's retry backoff; never
 // edit attempts, dispatch evidence, the staging deadline or the claim clock.
@@ -31,10 +34,13 @@ async function admitted(
   unsupported = false,
   leaseDurationMs = 30_000,
   retentionSeconds = 10,
+  gatewayClient?: ReturnType<typeof workspaceGatewayClient>,
 ) {
   const backend = await importStorage(t);
-  const openShell = await openShellDelivery(t, true);
-  const compute = createRuntimeComputeDriver(openShell);
+  const openShell = await openShellDelivery(t, true, gatewayClient);
+  const compute = createRuntimeComputeDriver(
+    gatewayClient ? { ...openShell, authentication: backend.authentication } : openShell,
+  );
   compute.selectInitialStateWorkspace = async () => ({ workspaceManifestDigest: "c".repeat(64) });
   compute.verifyInitialStateReceipts = async () => assert.fail("Unexpected Gateway handoff");
   const target: { id?: string; event?: WorkerEvent } = {};
@@ -732,7 +738,10 @@ test(
 );
 
 async function retiredSourceCleanup(t: TestContext, operation: "status" | "replay") {
-  const f = required(await admitted(t));
+  // Retirement resolves the bound Namespace through Compute and checks the workspace inventory
+  // through the selected Proxy, even though this import never reached Agent handoff.
+  const gateway = workspaceGatewayClient();
+  const f = required(await admitted(t, false, undefined, undefined, gateway));
   // The accepted document lands but its reply is lost. Expiry and a delete outage
   // leave a terminal job whose only permitted future operation is compensation.
   f.backend.faults.create = async (_map, land) => {
@@ -753,15 +762,45 @@ async function retiredSourceCleanup(t: TestContext, operation: "status" | "repla
     before.error?.message,
     "Configuration cleanup is incomplete. Retry this job for cleanup only.",
   );
-  assert.ok(
-    [200, 204].includes(
-      (await f.fixture.request("DELETE", `/namespaces/${f.ns}/credential-sources/${f.sourceId}`))
-        .status,
-    ),
+  const workspaces = [...gateway.workspaces.values()].filter(
+    (workspace) => workspace.labels["openclaw.dev/namespace-id"] === f.ns,
   );
-  assert.equal(
-    await f.fixture.state.read((s) => s.credentialSources.findCredentialSource(f.ns, f.sourceId)),
-    undefined,
+  assert.equal(workspaces.length, 1, "Retirement requires the initialized tenant Workspace");
+  const workspace = required(workspaces[0]);
+  const gatewayStart = gateway.calls.length;
+  const kubeStart = f.backend.requests.length;
+  const deleted = await f.fixture.request(
+    "DELETE",
+    `/namespaces/${f.ns}/credential-sources/${f.sourceId}`,
+  );
+  const code = Check(ErrorResponse, deleted.body) ? ` (${deleted.body.error.code})` : "";
+  assert.equal(deleted.status, 204, `Source DELETE returned HTTP ${deleted.status}${code}`);
+  const sourceExists = await f.fixture.state.read(
+    async (s) => (await s.credentialSources.findCredentialSource(f.ns, f.sourceId)) !== undefined,
+  );
+  assert.equal(sourceExists, false, "Source retirement must remove the stored Source");
+  // An absent Workspace would make the Proxy return before checking inventory.
+  assert.ok(
+    gateway.calls
+      .slice(gatewayStart)
+      .some(
+        ([method, name]) =>
+          method === "getWorkspace" &&
+          name === workspace.name &&
+          gateway.workspaces.get(name) === workspace,
+      ),
+    "Source retirement must inspect the owned Workspace",
+  );
+  assert.ok(
+    f.backend.requests
+      .slice(kubeStart)
+      .some(
+        (request) =>
+          request.method === "GET" &&
+          request.pathname === "/api/v1/namespaces" &&
+          request.searchParams.get("labelSelector") === "openclaw.dev/namespace=" + f.ns,
+      ),
+    "Source retirement must resolve the bound Namespace",
   );
   const writes = ["POST", "PUT", "DELETE"].map((method) => f.calls(method).length);
   const response =

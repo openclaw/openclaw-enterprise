@@ -27,6 +27,7 @@ import {
 import { assertApiError } from "../helpers/api-error.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -119,7 +120,11 @@ const missingCodexPluginCatalog =
   "No Plugin Driver is enabled for the codex Harness. Remove the Agent's plugins or enable its catalog.";
 
 // These requests need the real Sandbox and Proxy pair.
-export async function openShellDelivery(context: TestContext, userNamespaces: boolean) {
+export async function openShellDelivery(
+  context: TestContext,
+  userNamespaces: boolean,
+  gatewayClient?: OpenShellGatewayClient,
+) {
   const installation = buildSandboxInstallation();
   Object.assign(installation.drivers, {
     token_service: { id: "occ", configuration: {} },
@@ -129,7 +134,8 @@ export async function openShellDelivery(context: TestContext, userNamespaces: bo
   const runtime = await loadInstallationFile(context, installation, {
     createOpenShellBackend: (definition) =>
       createOpenShellBackend(definition, {
-        gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
+        gatewayClient:
+          gatewayClient ?? completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
       }),
   });
   assert.ok(runtime?.credentialDeliveryRegistration && runtime.sandboxDriver);

@@ -143,6 +143,7 @@ export async function importStorage(t: TestContext) {
     },
   });
   return {
+    authentication: api.authentication,
     driver: new KubernetesConfigurationDriver(
       { authentication: api.authentication },
       { id: "configuration-provisioning" },
