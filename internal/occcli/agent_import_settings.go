@@ -51,7 +51,7 @@ func (app *application) previewGatewaySettings(cmd *cobra.Command, options gatew
 	var config map[string]any
 	_, err := withImportSnapshot(ctx, archive, nil, func(staged string, manifest importManifest) error {
 		var err error
-		config, err = readImportConfig(ctx, staged, manifest)
+		config, err = readImportConfig(ctx, staged, manifest, previewSettingsConfig)
 		return err
 	})
 	if err != nil {

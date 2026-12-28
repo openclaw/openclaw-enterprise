@@ -260,7 +260,7 @@ only disposable resources. Leave the source untouched.
 ## Delivery record
 
 [#9065](https://github.com/openclaw/openclaw-enterprise/pull/9065)
-[checks backups, reviews workspace metadata, validates unsaved settings without includes and prepares an unbound OpenAI Source](../../docs/flows/gateway-import.md).
+[checks backups, reviews workspace metadata, previews settings with archived JSON includes and prepares an unbound OpenAI Source](../../docs/flows/gateway-import.md).
 Stock `--check-target-version` refuses before Job creation: no commissioning
 verifier ships. Runtime qualification remains pending.
 

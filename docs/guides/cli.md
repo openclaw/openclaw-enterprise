@@ -75,11 +75,11 @@ occ agent import --preview-settings --archive "$ARCHIVE" \
   --name "$NAME" --model openai/gpt-5.1 --output json
 ```
 
-Use a full Linux or macOS gzip backup: one native Agent that normalizes to `main`
-(such as `Main`) and one JSON configuration without includes. Limits: 1 GiB
-compressed, 4 GiB expanded, 1 MiB each for the manifest and configuration.
-Protect temporary space for the copy and uncompressed database snapshots.
-Check for leftover files after an interruption.
+Use a full Linux or macOS gzip backup with one native Agent normalized to `main`.
+Relative JSON `$include` references resolve only in [archived configuration](../flows/gateway-import.md#3-validate-an-unsaved-agent).
+Later includes and then siblings override; arrays concatenate. Limits: 1 GiB compressed,
+4 GiB expanded, 1 MiB per manifest or configuration file. Protect temporary
+space for the copy and database snapshots; inspect it after interruptions.
 
 Preview requires Namespace read and Agent create, not Installation read.
 With `--source-id "$SOURCE_ID"`, `sourceAccessChecked: true` confirms Source

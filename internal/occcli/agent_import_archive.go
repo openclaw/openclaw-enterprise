@@ -55,7 +55,14 @@ type importManifest struct {
 
 func (m importManifest) payload(source string) string { return m.Root + "/payload/posix" + source }
 
-func readImportConfig(ctx context.Context, staged string, m importManifest) (map[string]any, error) {
+type configReadMode uint8
+
+const (
+	plainWorkspaceConfig configReadMode = iota
+	previewSettingsConfig
+)
+
+func readImportConfig(ctx context.Context, staged string, m importManifest, mode configReadMode) (map[string]any, error) {
 	source := m.Paths.Source
 	if source == "" {
 		source = m.Paths.Config
@@ -69,7 +76,16 @@ func readImportConfig(ctx context.Context, staged string, m importManifest) (map
 		return nil, err
 	}
 	var config map[string]any
-	if json.Unmarshal(data, &config) != nil || config == nil || hasConfigInclude(config) {
+	if json.Unmarshal(data, &config) != nil || config == nil {
+		if mode == previewSettingsConfig {
+			return nil, errors.New("settings preview requires a strict JSON configuration object")
+		}
+		return nil, errors.New("use one JSON configuration object without includes; consolidate the configuration before capture")
+	}
+	if hasConfigInclude(config) {
+		if mode == previewSettingsConfig {
+			return readArchivedIncludes(ctx, staged, m, source, data)
+		}
 		return nil, errors.New("use one JSON configuration object without includes; consolidate the configuration before capture")
 	}
 	return config, nil
@@ -195,7 +211,7 @@ func readGatewayEntry(ctx context.Context, staged string, matches func(string) b
 		if !matches(header.Name) {
 			return nil
 		}
-		if found != "" || header.Typeflag != tar.TypeReg || header.Size > 1<<20 {
+		if found != "" || header.Typeflag != tar.TypeReg || header.Size > maxGatewayConfigBytes {
 			return errors.New("expected one regular manifest and one regular configuration, each at most 1 MiB")
 		}
 		found = header.Name

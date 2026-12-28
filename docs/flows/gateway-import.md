@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
-updated: "2026-12-27"
-last_updated_session: authoring-run/98243c94-f507-4f1d-b687-df229a7eebb4
+updated: "2026-12-28"
+last_updated_session: authoring-run/3fe6024d-ea6d-4727-9068-03a609869f02
 ---
 
 # Gateway backup check and credential preparation flow
@@ -126,7 +126,14 @@ version: `--check` leaves it unchecked and never provisions.
 
 ### 3. Validate an unsaved Agent
 
-Preview reads the manifest-declared configuration before removing the verified copy.
+Preview reads the verified primary configuration. For `$include`,
+`internal/occcli/agent_import_includes.go:readArchivedIncludes` uses the shared
+scanner once more for explicit config assets and config declarations covered by
+the state asset. Missing, ambiguous, non-JSON or cyclic inputs stop validation
+without printing paths or values. Limits are 64 files, 10 include levels, 128
+JSON nesting levels and 256 visits. Captured bytes, bytes counting repeat
+visits, and encoded output each have a 4 MiB cap. Workspace review still
+requires one configuration without includes.
 
 `internal/occcli/agent_import_settings.go:projectGatewaySettings` copies
 the effective verbosity and thinking preferences into a new document. It accepts
@@ -282,6 +289,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 01:31: Resolve declared archive includes for unsaved settings only (authoring-run/3fe6024d-ea6d-4727-9068-03a609869f02 - bc62168627c28d7c639ca34f8a6573b6c611c8a6)
 
 - 2026-12-27 23:50: Require independent commissioning before inspection (authoring-run/98243c94-f507-4f1d-b687-df229a7eebb4 - f338a9dec1bb5337578d6000b2323a3f646e53a7)
 

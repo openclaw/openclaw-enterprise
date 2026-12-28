@@ -327,7 +327,7 @@ func (app *application) reviewGatewayWorkspace(ctx context.Context, archive stri
 	omitted := 0
 	_, err := withImportSnapshot(ctx, archive, &index, func(staged string, m importManifest) error {
 		root := m.payload(m.Paths.Workspaces[0])
-		config, err := readImportConfig(ctx, staged, m)
+		config, err := readImportConfig(ctx, staged, m, plainWorkspaceConfig)
 		if err != nil {
 			return err
 		}
