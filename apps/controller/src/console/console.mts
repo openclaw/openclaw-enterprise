@@ -131,6 +131,7 @@ function hasKey<T extends object>(object: T, key: string | null): key is Extract
 
 interface MountedView {
   active: number | null;
+  agentListPosition?: number | null;
   view: HTMLDivElement;
   user: Session["user"];
   pending: number;
@@ -161,14 +162,20 @@ interface MountedView {
 
 type ReturnFocus = NonNullable<ReturnType<typeof linkFocus>> | { key: string };
 
-interface RetainedView {
+interface RetainedEntry {
+  route: string;
   owner: string;
+  agentSearch: string | undefined;
+  scrollY: number;
+  returnFocus: ReturnFocus | null;
+  view: RetainedView | null;
+}
+
+interface RetainedView {
   snapshot: HTMLDivElement;
   state: MountedView | null;
   title: string | null;
   scope: string | null;
-  scrollY: number;
-  returnFocus: ReturnFocus | null;
   agentReturnControl: ReturnType<typeof rememberAgentControl>;
   pendingDraftFocus?: () => boolean;
 }
@@ -815,6 +822,7 @@ function forgetDeniedReads() {
 const navigation = createNavigation({
   getNamespaceId: () => namespaceId,
   isLoggingOut: () => loggingOut,
+  discardForward,
   loadPage,
 });
 const { route, pageUrl, captureIntent, validIntent, intentUrl, navigate, replaceUrl } = navigation;
@@ -1006,7 +1014,8 @@ function request(path: string, options: RequestOptions = {}): Promise<unknown> {
     ? administrationRead(path, options)
     : sendRequest(path, options);
 }
-const retainedViews = new Map<string, RetainedView>();
+// Only Agents lists distinguish visits. All entries share the same eviction and cleanup.
+const retainedViews = new Map<string | number, RetainedEntry>();
 // Other first visits that settle sooner swap pages without showing loading (finding 1407).
 const loadingDelayMs = 250;
 // The startup status stays blank this long (console.css). A fresh load keeps it, not the loading
@@ -1073,9 +1082,32 @@ function routeKey(current: Route, selection = current.namespace ?? namespaceId) 
   return pageUrl(current.target, selection);
 }
 
+function isAgentList(current: Route) {
+  return current.feature === "agents" && !current.agentId && !current.creating;
+}
+
 function clearRetainedViews() {
   retainedViews.clear();
   mountedRouteKey = null;
+}
+
+function discardForward(position: number | null) {
+  // A push after Back reuses the first discarded position.
+  for (const [key, entry] of retainedViews) {
+    if (typeof key !== "number" || (position !== null && key < position)) {
+      continue;
+    }
+    retainedViews.delete(key);
+    // The last search also seeds a fresh list. Don't leave a discarded visit as that
+    // fallback, or unregister a mounted list that's about to save its own search.
+    const selection = retainedViewNamespace(entry.route);
+    if (mountedViewState?.agentListPosition === undefined || selection !== namespaceId) {
+      const saved = drafts.scope(selection, "create");
+      if (saved.get("agent-search") === entry.agentSearch) {
+        saved.forget("agent-search");
+      }
+    }
+  }
 }
 
 function retainedViewNamespace(key: string) {
@@ -1086,8 +1118,8 @@ function clearRetainedViewsForNamespace(selection: string | null) {
   if (selection === null) {
     return;
   }
-  for (const key of retainedViews.keys()) {
-    if (retainedViewNamespace(key) === selection) {
+  for (const [key, entry] of retainedViews) {
+    if (retainedViewNamespace(entry.route) === selection) {
       retainedViews.delete(key);
     }
   }
@@ -1102,11 +1134,11 @@ function clearRetainedViewsOutsideNamespaces(readable: readonly Namespace[]) {
   // (finding 1935).
   drafts.retainNamespaces(allowed);
   const accessRemoved = namespaces.some((item) => !allowed.has(item.id));
-  for (const key of retainedViews.keys()) {
-    const selection = retainedViewNamespace(key);
+  for (const [key, entry] of retainedViews) {
+    const selection = retainedViewNamespace(entry.route);
     // The global collection represents every readable Namespace, not just its URL selection.
     const revokedCollection =
-      accessRemoved && new URL(key, location.origin).pathname === "/console/namespaces";
+      accessRemoved && new URL(entry.route, location.origin).pathname === "/console/namespaces";
     if (revokedCollection || (selection !== null && !allowed.has(selection))) {
       retainedViews.delete(key);
     }
@@ -1218,15 +1250,24 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
       agentReturnControl = rememberAgentControl(view, returnControl);
     }
   }
-  retainedViews.set(navigation.retainedViewKey(mountedRouteKey), {
+  const route = navigation.retainedViewKey(mountedRouteKey);
+  const position = mountedViewState?.agentListPosition;
+  retainedViews.set(position ?? route, {
+    route,
     owner,
-    snapshot: state ? view : (view.cloneNode(true) as HTMLDivElement),
-    state,
-    agentReturnControl,
-    title: app.querySelector<HTMLHeadingElement>(".content h1")?.textContent ?? null,
-    scope: app.querySelector(".content .scope")?.textContent ?? null,
+    agentSearch:
+      position === undefined
+        ? undefined
+        : view.querySelector<HTMLInputElement>(agentSearchSelector)?.value,
     scrollY,
     returnFocus,
+    view: {
+      snapshot: state ? view : (view.cloneNode(true) as HTMLDivElement),
+      state,
+      agentReturnControl,
+      title: app.querySelector<HTMLHeadingElement>(".content h1")?.textContent ?? null,
+      scope: app.querySelector(".content .scope")?.textContent ?? null,
+    },
   });
   while (retainedViews.size > 16) {
     retainedViews.delete(retainedViews.keys().next().value!);
@@ -1237,10 +1278,23 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
 // Finds the destination's retained view without removing it. The load forgets it only once it
 // mounts or replaces the view; a load abandoned before then (Forward during a return's
 // recheck, say) leaves it for the next return (finding 1441).
-function peekRetainedView(key: string | null) {
+function peekRetainedView(address: string | null, list?: "current" | "latest") {
   const owner = sessionOwnerKey(session);
-  const retained = key && retainedViews.get(key);
-  if (!owner || !retained || retained.owner !== owner) {
+  if (!owner || !address) {
+    return null;
+  }
+  // A deliberate Agents link reuses the most recently left list for this route.
+  // History and ordinary rechecks instead want the specific visit at this position.
+  let key = list === "current" ? (navigation.position ?? address) : address;
+  if (list === "latest") {
+    for (const [candidate, entry] of retainedViews) {
+      if (entry.route === address && entry.owner === owner) {
+        key = candidate;
+      }
+    }
+  }
+  const retained = retainedViews.get(key);
+  if (!retained || retained.route !== address || retained.owner !== owner) {
     return null;
   }
   return { key, retained };
@@ -1248,6 +1302,11 @@ function peekRetainedView(key: string | null) {
 
 function forgetRetainedView(taken: ReturnType<typeof peekRetainedView>) {
   if (taken && retainedViews.get(taken.key) === taken.retained) {
+    if (typeof taken.key === "number" && taken.key !== navigation.position) {
+      // The new visit can take the live list, but not the old visit's place in it.
+      retainedViews.set(taken.key, { ...taken.retained, view: null });
+      return;
+    }
     retainedViews.delete(taken.key);
   }
 }
@@ -1576,6 +1635,10 @@ function mountRetainedView(current: Route, retained: RetainedView, feature: Page
 
 function markMountedRoute(current: Route) {
   mountedRouteKey = routeKey(current);
+  if (mountedViewState && isAgentList(current)) {
+    // Both pushState and popstate have already moved by the time we leave this view.
+    mountedViewState.agentListPosition = navigation.position;
+  }
 }
 
 function resetReads({
@@ -2159,15 +2222,17 @@ async function loadPage({
     previousMountedRouteKey && navigation.retainedViewKey(previousMountedRouteKey);
   const targetAddress = routeKey(current, current.namespace);
   const targetRetainedViewKey = targetAddress && navigation.retainedViewKey(targetAddress);
+  const listRoute = isAgentList(current) && current.namespace ? targetAddress : null;
+  const returningToList = restoreHistory !== null && listRoute !== null;
   // Capture the current history return before resetting the previous load and its listeners.
   const continuingDraftFocus =
     resumingView &&
-    peekRetainedView(targetRetainedViewKey)?.retained.pendingDraftFocus?.() === true;
+    peekRetainedView(targetRetainedViewKey)?.retained.view?.pendingDraftFocus?.() === true;
   // Save/reload actions discard the editor even when they reorder URL parameters.
-  // History traversal keeps the existing exact-address rule for duplicate entries.
+  // Two Agents list visits can have identical addresses but different searches.
   if (
     fromNavigation &&
-    (previousMountedRouteKey === routeKey(current) ||
+    ((!returningToList && previousMountedRouteKey === routeKey(current)) ||
       (!restoreHistory &&
         previousRetainedViewKey !== null &&
         previousRetainedViewKey === targetRetainedViewKey))
@@ -2228,13 +2293,14 @@ async function loadPage({
     focused?.closest(".shell") &&
     !focused.matches(".content h1") &&
     !mountedViewState?.view.contains(focused);
-  // Forward from the list can revisit the Agent without a new link activation.
-  const historyLink =
-    agentHistory && focused instanceof HTMLElement && focused.closest(".agent-table")
-      ? linkFocus(focused)
-      : null;
+  // Back can leave the focused row for a different Agent, even during a refocus
+  // check. Save the link before the check makes the list inert.
   const leavingAgentLink =
-    historyLink && new URL(historyLink.href).pathname === current.url.pathname;
+    (restoreHistory || resumingView) &&
+    mountedViewState?.agentListPosition !== undefined &&
+    focused instanceof HTMLElement &&
+    focused.closest(".agent-table") &&
+    linkFocus(focused);
   const outgoingAgentView =
     fromNavigation &&
     restoreHistory !== null &&
@@ -2264,14 +2330,20 @@ async function loadPage({
     }
     discardCreationOnExit = null;
   }
-  const taken = knownPrivateState ? peekRetainedView(targetRetainedViewKey) : null;
-  if (!reuseView) {
+  const listVisit = fromNavigation && !restoreHistory ? "latest" : "current";
+  const taken = knownPrivateState
+    ? peekRetainedView(targetRetainedViewKey, listRoute ? listVisit : undefined)
+    : null;
+  // A traversal during a refocus check rebuilds the page, but still returns to this visit.
+  const restoreEntry = reuseView || returningToList;
+  if (!restoreEntry) {
     // Refresh and save/reload discard the shown view even if the load is abandoned.
     forgetRetainedView(taken);
   }
-  const retainedView = taken?.retained ?? null;
-  const retainedFocus = retainedView?.returnFocus;
-  let retained = retainedView !== null;
+  const retainedEntry = taken?.retained ?? null;
+  const retainedView = retainedEntry?.view ?? null;
+  const retainedFocus = retainedEntry?.returnFocus;
+  let retained = retainedEntry !== null;
   // An Agent link opens its destination immediately. Other visits keep the shown page inert
   // until a retained view revalidates or admission and the destination's first read settle.
   // On a navigation, focus that was in the held page waits on its heading until the destination
@@ -2291,10 +2363,6 @@ async function loadPage({
       focused?.matches(".content h1") === true);
   // Capture the reader's place before the held view blurs its control (finding 1654).
   let refocused = resumingView && !resumingAgentHeading ? focusInShownView() : null;
-  const listRoute =
-    current.feature === "agents" && current.namespace && !current.agentId && !current.creating
-      ? routeKey(current)
-      : null;
   // A reader who already scrolled away from the focused row should keep their place.
   const rowScroll =
     refocused &&
@@ -2340,7 +2408,7 @@ async function loadPage({
     listRoute &&
     outgoingAgentView &&
     shell?.view === outgoingAgentView &&
-    retainedView &&
+    retainedEntry &&
     retainedFocus &&
     "href" in retainedFocus;
   // An interrupted navigation can clear mountedAgent while the same Agent is still on screen.
@@ -2349,7 +2417,7 @@ async function loadPage({
       ? shell.view.closest(".shell")
       : null;
   if (heldAgentReturn) {
-    keepHeldAgentScroll(outgoingAgentView, outgoingScrollY, retainedView.scrollY);
+    keepHeldAgentScroll(outgoingAgentView, outgoingScrollY, retainedEntry.scrollY);
   }
   let held = shell !== null;
   // The stand-in's heading while it holds focus for the page loading behind it.
@@ -2370,8 +2438,7 @@ async function loadPage({
     retainedView?.state?.agent?.id === current.agentId &&
     current.url.searchParams.get("revision") === "draft" &&
     (current.url.searchParams.get("tab") ?? "configuration") === "configuration";
-  const trackReturnFocus =
-    returningToDraft || (fromNavigation && restoreHistory && listRoute && retainedFocus);
+  const trackReturnFocus = returningToDraft || (returningToList && retainedFocus);
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
   const mayReturnFocus = () =>
     !trackReturnFocus ||
@@ -2929,7 +2996,7 @@ async function loadPage({
     if (
       retained &&
       retainedFocus &&
-      reuseView &&
+      restoreEntry &&
       !scopedNamespaceUnavailable &&
       "href" in retainedFocus &&
       (document.activeElement === document.body ||
@@ -2938,7 +3005,7 @@ async function loadPage({
       returnFocus = retainedFocus;
     }
     const returningRevision =
-      fromNavigation && listRoute && returnFocus && "href" in returnFocus
+      (fromNavigation || returningToList) && listRoute && returnFocus && "href" in returnFocus
         ? returnFocus.pendingLink
         : null;
     // Move focus to the Agent's heading only if the opening heading still owns it.
@@ -2965,7 +3032,7 @@ async function loadPage({
       document.activeElement?.matches(".page-header--agent :is(a.page-back, button.page-meta-copy)")
         ? focusInShownView()
         : null;
-    if (unchanged && retainedView && retainedState) {
+    if (unchanged && retainedEntry && retainedView && retainedState) {
       stopLoadingTimer();
       forgetRetainedView(taken);
       if (firstAgent) {
@@ -2988,7 +3055,7 @@ async function loadPage({
       const topbarControl = restoreFocus ? focused : document.activeElement;
       const keptTopbarFocus = topbarControl?.matches(".mobile-toggle, .topbar-avatar");
       if (!headerFocus && !keptNamespaceFocus && !keptTopbarFocus) {
-        window.scrollTo({ top: retainedView.scrollY, left: 0 });
+        window.scrollTo({ top: retainedEntry.scrollY, left: 0 });
       }
       shell = restoredShell;
       // Landing notices stay on a refocus of the same view and clear on a new navigation.
@@ -3610,8 +3677,9 @@ async function loadPage({
         items,
         permissions: firstPermissions,
         resumed: resumingView,
+        searchQuery: retained && restoreEntry ? retainedEntry?.agentSearch : undefined,
         refocusLink:
-          owner === previousOwner && previousMountedRouteKey === listRoute
+          resumingView && owner === previousOwner && previousMountedRouteKey === listRoute
             ? (restoreFocus?.pendingLink ?? null)
             : returningRevision,
       });
@@ -3896,9 +3964,8 @@ async function loadPage({
         heading.tabIndex = -1;
         heading.focus({ preventScroll: true });
       } else if (
-        fromNavigation &&
         mayReturnFocus() &&
-        previousMountedRouteKey !== routeKey(current) &&
+        (returningToList || (fromNavigation && previousMountedRouteKey !== routeKey(current))) &&
         (document.activeElement === document.body ||
           (returnFocus && document.activeElement === heldHeading))
       ) {
@@ -3911,11 +3978,7 @@ async function loadPage({
           returnControlIn(shell.view, target);
         // A rebuild started at the top. Restore the snapshot's scroll and let focus
         // bring the shortcut into view if the page changed height.
-        const rebuiltList =
-          shell.view !== retainedView?.snapshot &&
-          current.feature === "agents" &&
-          !current.agentId &&
-          !current.creating;
+        const rebuiltList = shell.view !== retainedView?.snapshot && isAgentList(current);
         const restoreScroll = Boolean(
           focusTarget && (current.agentId || current.feature === "namespaces" || rebuiltList),
         );
@@ -3923,8 +3986,8 @@ async function loadPage({
         const revealFallback =
           (returningToDraft && shell.view === retainedView?.snapshot) ||
           (returnFocus && !focusTarget && rebuiltList && mountedRouteKey === routeKey(current));
-        if (restoreScroll && retainedView) {
-          window.scrollTo({ top: retainedView.scrollY, left: 0 });
+        if (restoreScroll && retainedEntry) {
+          window.scrollTo({ top: retainedEntry.scrollY, left: 0 });
         }
         const revealName =
           revision && focusTarget && focusTarget.dataset.refocusKey === revision.fallbackKey;

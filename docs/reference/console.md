@@ -71,11 +71,11 @@ independently and holds the page until closed.
 
 **Clear search** refocuses Search; Scope remains.
 
-Click an Agent name or empty row for details. Version links and Stop or
-Delete buttons retain actions. In **Search Agents**, Enter opens its only
-match. Down Arrow focuses the first name. Up and Down browse, Enter opens, and
-Escape returns to search. Escape there clears it. Agent headers show
-**Agent details** until an authorized read supplies the name.
+Click an Agent name or row padding for details. Version links, Stop and Delete
+keep their actions. In **Search Agents**, Enter opens a sole match. Down Arrow
+focuses the first name. Up and Down browse. Enter opens. Escape returns to
+search; Escape there clears it. **Agent details** appears until an authorized
+read supplies the name.
 
 The Agents list hides **Create Agent** when Namespace permissions deny Agent
 `create`. It hides Stop or Delete when Agent permissions deny that action. If
@@ -84,10 +84,9 @@ and request ID, then checks permissions again. The control remains visible
 unless the check denies it. The Actions column appears when a displayed row
 has a control.
 
-When you return to **Search Agents**, a 5xx response without `Retry-After`
-hides rows and moves focus from search to **Retry**. Press Enter to retry.
-A successful foreground check restores focus and selection unless you changed
-accounts, pages, the query or focus. Background checks defer focus until then.
+On return to **Search Agents**, a 5xx without `Retry-After` hides rows and
+focuses **Retry**. Press Enter to retry. The next successful foreground check
+restores focus and selection unless the account, page, query or focus changed.
 
 While a Namespace provisions, the Agents list checks every ten seconds. If the
 Namespace disappears, the Console removes Agent rows and row feedback, disables
@@ -96,13 +95,16 @@ status replaces empty-list messages. Submitted requests report acceptance, refus
 or unknown outcomes without Agent names, IDs or replay. Session expiry requires
 sign-in. Clearing search cannot restore rows.
 
-**Back to Agents** can restore your place. Retained views stay visible but
-inactive during rechecks. **Still checking…** appears after one second. A slow first visit
-to the list shows **Loading…**.
-**Refresh** reloads the page. Refocusing an unchanged page preserves edits,
-Slack searches, focus and the Namespace selection. On phones, focus in the
-open drawer moves to **Open navigation**. Views belong to one account, session,
-route and Namespace. Sign-out, session changes, exit or Backend denial clear them.
+**Back to Agents** can restore your place. Browser Back and Forward restore
+each retained visit's search, scroll position and focused link. A missing row
+returns focus to the heading.
+
+Retained views stay visible but inactive during checks. **Still checking…**
+appears after one second. Slow first visits show **Loading…**. **Refresh**
+reloads. Refocusing unchanged pages preserves edits, Slack searches, focus and
+Namespace selection. On phones, an open drawer returns focus to **Open navigation**.
+Views belong to one account, session, route and Namespace. Sign-out, session
+changes, exit or Backend denial clear them.
 
 A previously shown Configuration denial can leave Agent metadata visible after
 reload and refocus. Refocus still checks current access. If the read before a

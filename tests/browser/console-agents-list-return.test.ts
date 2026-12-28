@@ -425,6 +425,137 @@ void test("A return rereads only the rows the search shows", async (t) => {
   await name(first).waitFor();
 });
 
+// Open two searches at the same URL, separated by the first Agent's details.
+// The sidebar starts a new visit even though it reuses the first list.
+async function openFilteredVisits(t: TestContext) {
+  const team = await openTeamList(t, "Team list visits");
+  const { agents, page } = team;
+  const first = required(agents[2]);
+  const second = required(agents[8]);
+  const listUrl = page.url();
+  const view = page.locator(settledView);
+  const search = view.getByRole("searchbox", { name: "Search Agents" });
+  const overview = view.getByRole("region", { name: "Agent state at a glance" });
+  const detailShown = async (agent: Agent) => {
+    await page.getByRole("heading", { name: agent.name, level: 1, exact: true }).waitFor();
+    await overview.waitFor();
+    assert.equal(new URL(page.url()).pathname, `/console/agents/${agent.id}`);
+  };
+  const listShown = async (agent: Agent) => {
+    const link = view.getByRole("link", { name: agent.name, exact: true });
+    await link.waitFor();
+    assert.equal(page.url(), listUrl);
+    assert.equal(await search.inputValue(), agent.name);
+    assert.ok(await hasFocus(link), agent.name);
+  };
+  const openMatch = async (agent: Agent) => {
+    await search.fill(agent.name);
+    assert.equal(await view.locator(".agent-table tbody tr").count(), 1);
+    await page.keyboard.press("Enter");
+    await detailShown(agent);
+  };
+  await tagView(page);
+  await openMatch(first);
+  await goBackToList(page, "Agents navigation");
+  await listShown(first);
+  assert.equal(await viewTag(page), "kept");
+  await openMatch(second);
+  return { ...team, first, second, listUrl, search, overview, detailShown, listShown };
+}
+
+void test("Enter after a Back menu jump opens the Agent from the earlier search", async (t) => {
+  const { page, first, search, overview, detailShown } = await openFilteredVisits(t);
+  await page.evaluate(() => globalThis.history.go(-2));
+  await detailShown(first);
+  await page.goBack();
+  await search.waitFor();
+
+  // Observe without focusing a locator: the regression actually opened the later Agent.
+  const query = await search.inputValue();
+  const focused = await page.locator(".agent-table a:focus").allTextContents();
+  await page.keyboard.press("Enter");
+  await overview.waitFor();
+  assert.equal(new URL(page.url()).pathname, `/console/agents/${first.id}`);
+  assert.equal(query, first.name);
+  assert.deepEqual(focused, [first.name]);
+});
+
+void test("Back and Forward keep each Agents search and focused row through rechecks", async (t) => {
+  const { fixture, namespace, page, first, second, detailShown, listShown } =
+    await openFilteredVisits(t);
+  await page.goBack();
+  await listShown(second);
+  await page.goBack();
+  await detailShown(first);
+  await page.goBack();
+  await listShown(first);
+  await page.goForward();
+  await detailShown(first);
+
+  // Another Agent forces a rebuild. The latest search saved by the list we left
+  // is now the first query, not the one Forward should restore.
+  await fixture.createAgent(namespace.id, "Another", nativeValues("Another"));
+  await page.goForward();
+  await listShown(second);
+  assert.equal(await viewTag(page), null, "Forward rebuilt the changed list");
+  await tagView(page);
+  await refocusHeld(t, page);
+  await listShown(second);
+  assert.equal(await viewTag(page), "kept");
+
+  // Jump directly between the identical list URLs, without visiting the detail in between.
+  await page.evaluate(() => globalThis.history.go(-2));
+  await listShown(first);
+  // A second jump supersedes a pending foreground check. Its late result cannot take focus.
+  await refocusHeld(t, page, async () => {
+    await page.evaluate(() => globalThis.history.go(2));
+    await listShown(second);
+  });
+  await page.keyboard.press("Enter");
+  await detailShown(second);
+  // The interrupted visit must still have its own return target.
+  await page.evaluate(() => globalThis.history.go(-3));
+  await listShown(first);
+});
+
+void test("A new Agents visit replaces the discarded Forward search", async (t) => {
+  const { page, first, detailShown, listShown } = await openFilteredVisits(t);
+  await page.evaluate(() => globalThis.history.go(-2));
+  await detailShown(first);
+  await goBackToList(page, "Agents navigation");
+  await listShown(first);
+  await page.keyboard.press("Enter");
+  await detailShown(first);
+});
+
+void test("Enter cannot open a different match when the earlier Agent is gone", async (t) => {
+  const { fixture, namespace, page, first, listUrl, search, detailShown } =
+    await openFilteredVisits(t);
+  await page.evaluate(() => globalThis.history.go(-2));
+  await detailShown(first);
+
+  // The rechecked list now has a different sole match for the original query.
+  const replacement = `${first.name} replacement`;
+  await fixture.createAgent(namespace.id, replacement, nativeValues(replacement));
+  await page.route(`**/namespaces/${namespace.id}/agents`, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.fallback();
+      return;
+    }
+    await fulfillPatchedJson(route, AgentListResponse, (body) => ({
+      ...body,
+      data: body.data.filter((item) => item.id !== first.id),
+    }));
+  });
+  await page.goBack();
+  await page.locator(settledView).getByRole("link", { name: replacement, exact: true }).waitFor();
+  assert.equal(await page.locator(settledView).locator(".agent-table tbody tr").count(), 1);
+  assert.equal(await search.inputValue(), first.name);
+  assert.ok(await hasFocus(page.getByRole("heading", { name: "Agents", level: 1, exact: true })));
+  await page.keyboard.press("Enter");
+  assert.equal(page.url(), listUrl);
+});
+
 // A row read in the page, by kind and Agent; null for any other request.
 function rowReadOf(request: Request) {
   const match = new URL(request.url()).pathname.match(

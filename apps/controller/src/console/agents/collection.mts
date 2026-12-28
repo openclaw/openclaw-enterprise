@@ -74,6 +74,7 @@ interface AgentListContext extends AgentNavigation {
   onResume?(resume: (returning?: AgentListContext["refocusLink"]) => void): void;
   /** A refocus recheck rebuilds this list (not Refresh or a navigation). */
   resumed?: boolean;
+  searchQuery?: string | undefined;
   refocusLink?: { key: string; href: string } | null;
   request(
     path: string,
@@ -268,7 +269,7 @@ export function renderAgentList(context: AgentListContext) {
     },
     resourceActionIcon("remove"),
   );
-  const savedSearch = context.drafts.get("agent-search");
+  const savedSearch = context.searchQuery ?? context.drafts.get("agent-search");
   search.value = typeof savedSearch === "string" ? savedSearch : "";
   context.drafts.track("agent-search", () => search.value || undefined);
   context.drafts.unsavedWhen("agent-search", () => false);

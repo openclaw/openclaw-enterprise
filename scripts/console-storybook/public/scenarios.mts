@@ -438,10 +438,13 @@ const authoredScenarios = {
     group: "Pages/Agents",
     name: "Row navigation",
     description:
-      "Open an Agent from row padding or text. Name and version links, row actions, and text selection keep their existing behavior.",
+      "Open an Agent from a row or search. Use the preview in its own tab to check that each visit restores its search and focused link.",
     steps: [
       "Click padding in Execution mode or Created. The Agent detail opens. Use ← Agents and confirm focus returns to its name. Repeat at phone width.",
       "Tab to an Agent name and press Enter. Use browser Back, Forward, and Back again. Each Back restores focus to the name. Press Enter to reopen the same Agent.",
+      "From the list, search for Research and press Enter. Choose Agents in the sidebar, not Back. Replace Research with Documentation and press Enter.",
+      "Choose Research assistant in the browser Back menu. Wait for its overview, then go Back once. Search Agents should show Research, with focus on Research assistant. Press Enter without clicking to reopen it.",
+      "Repeat with three separate Back steps. The first restores Documentation, the third Research. Go Forward twice and press Enter on the restored name. Documentation assistant opens.",
       "Open a current-version or latest-deployment link and confirm its version is selected.",
       "Open Stop or Delete and cancel. The list stays visible. In Row restricted, disabled buttons and their icons do not open the Agent.",
       "Select part of an Agent ID with the mouse. Releasing the mouse keeps the selected text and list visible.",
