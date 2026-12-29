@@ -4,6 +4,8 @@ Register a static model key as a Credential Source, bind it to a Dedicated
 Codex Agent, and request deployment. Use the [API explorer](../reference/api-explorer.md)
 to inspect complete request and response examples for each operation.
 
+For an existing standalone Gateway, check [Gateway import preview](../reference/agents/gateway-import-preview.md) instead. It requires protected staging and does not deploy an Agent.
+
 After deployment, [submit work over HTTP](agent-http-chat.md).
 
 ## Before you start

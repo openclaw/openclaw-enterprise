@@ -441,7 +441,37 @@ const linkedTurn = {
   },
 };
 
+const gatewayImportTarget = { name: "Imported Agent", model: "openai/gpt-5.1", sourceId: id("cs") };
+const gatewayImportPreview = {
+  ...gatewayImportTarget,
+  previewId: uuid,
+  installationId: id("ins"),
+  namespaceId,
+  actorId: "principal-administrator",
+  expiresAt: time,
+  imageDigest: "sha256:" + "a".repeat(64),
+  archiveDigest: "b".repeat(64),
+  inventoryDigest: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  sourceReview: {
+    version: 1,
+    sha256: "c".repeat(64),
+    excludedMetadata: 3,
+    excludedRows: { agent: 0, shared: 1, client: 1 },
+  },
+  report: [
+    {
+      field: "credentials",
+      decision: "omitted",
+      reason: "Not transferred by Gateway import.",
+      remedy: "Configure separately if needed.",
+    },
+  ],
+  inventory: [],
+};
+
 export const parameterExamples = {
+  previewId: uuid,
+  "x-occ-import-metadata": Buffer.from(JSON.stringify(gatewayImportTarget)).toString("base64url"),
   ids: role.id,
   resourceKind: binding.resourceKind,
   resourceId: binding.resourceId,
@@ -737,6 +767,8 @@ const available = (remainingBytes: number) => ({ state: "available", remainingBy
 
 // Values below are data members. The generator adds the common meta envelope.
 export const responseExamples = {
+  createGatewayImportPreview: gatewayImportPreview,
+  getGatewayImportPreview: gatewayImportPreview,
   createAgentAutomation: {
     id: "cron-example",
     configRevision: "revision-1",

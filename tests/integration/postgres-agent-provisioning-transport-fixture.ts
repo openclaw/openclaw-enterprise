@@ -34,7 +34,7 @@ interface RuntimeComputeDriver extends ComputeDriver {
 
 interface RuntimeComputeDriverOptions extends Pick<
   NonNullable<Parameters<typeof createTestKubernetesComputeDriver>[1]>,
-  "sandboxDriver" | "credentialDeliveryRegistration"
+  "sandboxDriver" | "credentialDeliveryRegistration" | "authentication"
 > {
   prepareRevision?: ComputeDriver["prepareRevision"] | undefined;
 }
@@ -45,6 +45,7 @@ export function createRuntimeComputeDriver(
   // OCC and Kubernetes Compute validate real model bindings. These PostgreSQL tests
   // control external workload effects so they can pause or fail the provisioning job.
   const compute = createTestKubernetesComputeDriver("compute-local-development", {
+    authentication: options.authentication,
     sandboxDriver: options.sandboxDriver,
     credentialDeliveryRegistration: options.credentialDeliveryRegistration,
     gatewayRuntime: true,

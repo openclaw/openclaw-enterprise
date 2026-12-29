@@ -15,6 +15,12 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
+import { importConfigurationEffect, validImportReceipt } from "./import-configuration-effect.ts";
+import {
+  GATEWAY_IMPORT_HELD,
+  GatewayImportDeadlineError,
+  gatewayImportExpiryGuidance,
+} from "./gateway-import.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import type { HarnessResolver } from "./agent-harness-topology.ts";
 import { normalizeAgentPluginApprovers, normalizeAgentPlugins } from "./agent-plugin-validation.ts";
@@ -229,9 +235,10 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       options.runEffect ??
       (<T>(operation: (signal: AbortSignal) => Promise<T>) =>
         operation(new AbortController().signal));
-    let record = await transactions.read((state) =>
-      state.provisioning.findByWorkId(claim.idempotencyKey),
+    const initial = await transactions.read((state) =>
+      state.provisioning.findWithWork(claim.idempotencyKey),
     );
+    let record = initial?.record;
     if (record === undefined) {
       return Object.freeze({ outcome: "permanent" as const, code: "PROVISIONING_WORK_NOT_FOUND" });
     }
@@ -245,18 +252,41 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       return Object.freeze({ outcome: "permanent" as const, code: "PROVISIONING_FAILED" });
     }
     try {
-      if (record.revisionId !== undefined) {
-        return await observeProvisioningDeployment(claim, record);
+      if (
+        record.plan.gatewayRestore &&
+        (record.progress.importCleanupOnly ||
+          (initial?.gatewayRestoreExpired && importConfigurationEffect(record)))
+      ) {
+        throw initial?.gatewayRestoreExpired
+          ? new GatewayImportDeadlineError()
+          : new ResourceStateConflictError(
+              "This Gateway import can only finish Configuration cleanup.",
+            );
       }
-      // Inspect an external write that an earlier attempt left unsettled before this attempt's
-      // first fence, so a permanent refusal fails the work instead of retrying it as an unknown
-      // outcome (finding 815). reconcileProvisioningEffect says why that order is safe.
-      record = await reconcileProvisioningEffect(record, runEffect);
+      // A previous dispatch may have landed before the Gateway import expired. Read and
+      // settle only that exact effect before deciding whether the job may advance.
+      if (record.revisionId === undefined) {
+        record = await reconcileProvisioningEffect(claim, record, runEffect);
+      }
+      if (record.plan.gatewayRestore !== undefined) {
+        await transactions.transact((state) => state.provisioning.requireLiveGatewayJob(claim));
+      }
+      if (record.revisionId !== undefined) {
+        return await observeProvisioningDeployment(claim, record, runEffect);
+      }
       record = await checkpointAgentProvisioning(claim, {
         completedPhase: record.completedPhase,
         status: "running",
       });
-      if (await deleteMarkedProvisioningConfiguration(record, runEffect)) {
+      if (record.plan.gatewayRestore && record.progress.unrecordedConfigurationId) {
+        throw new DependencyUnavailableError(
+          "Import Configuration cleanup requires its original receipt.",
+        );
+      }
+      if (
+        !record.plan.gatewayRestore &&
+        (await deleteMarkedProvisioningConfiguration(record, runEffect))
+      ) {
         record = await checkpointAgentProvisioning(claim, {
           completedPhase: record.completedPhase,
           status: "running",
@@ -272,25 +302,20 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         }
         const effect = { kind: "transport" as const, targetId: record.agentId };
         if (provisioningEffectReceipt(record, effect) === undefined) {
-          const { namespace, agent, driver } =
-            await runtimeCredentials.admitAgentRuntimeCredentialProvisioning(
-              record.actorId,
-              record.namespaceId,
-              record.agentId,
+          const { actorId, namespaceId } = record;
+          const resolve = () =>
+            runtimeCredentials.admitAgentRuntimeCredentialProvisioning(
+              actorId,
+              namespaceId,
+              effect.targetId,
             );
           if (provisioningPendingEffectMatches(record, effect)) {
-            await inspectProvisioningTransportEffect(
-              claim.idempotencyKey,
-              record,
-              effect,
-              namespace,
-              agent,
-              driver,
-              runEffect,
-            );
+            await inspectProvisioningTransportEffect(claim, record, effect, resolve, runEffect);
           } else {
-            const pendingTransport = await beginProvisioningEffect(claim, effect);
-            await runEffect(async () => {
+            const { namespace, agent, driver } = await resolve();
+            await runEffect(async (signal) => {
+              const pendingTransport = await beginProvisioningEffect(claim, effect);
+              signal.throwIfAborted();
               const transportResult = await runtimeCredentialOperation(() =>
                 driver.provisionAgentRuntimeCredentials!({ namespace, agent }, {}),
               );
@@ -342,20 +367,21 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         },
         { readCommitted: true },
       );
-      return await observeProvisioningDeployment(claim, {
-        ...record,
-        completedPhase: "handoff",
-        revisionId: revision.id,
-      });
+      return await observeProvisioningDeployment(
+        claim,
+        {
+          ...record,
+          completedPhase: "handoff",
+          revisionId: revision.id,
+        },
+        runEffect,
+      );
     } catch (error) {
-      return recordProvisioningFailure(claim, error);
+      return recordProvisioningFailure(claim, error, runEffect);
     }
   }
 
-  async function recordProvisioningFailure(
-    claim: ClaimedWork,
-    error: unknown,
-  ): Promise<Readonly<AgentProvisioningWorkerOutcome>> {
+  function rethrowUnrecordableFailure(error: unknown): void {
     if (
       error instanceof WorkClaimLostError ||
       error instanceof AuditAppendUnavailableError ||
@@ -363,6 +389,14 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     ) {
       throw error;
     }
+  }
+
+  async function recordProvisioningFailure(
+    claim: ClaimedWork,
+    error: unknown,
+    runEffect: RunEffect,
+  ): Promise<Readonly<AgentProvisioningWorkerOutcome>> {
+    rethrowUnrecordableFailure(error);
     const observed = await transactions.read((state) =>
       state.provisioning.findByWorkId(claim.idempotencyKey),
     );
@@ -372,8 +406,18 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     if (observed?.status === "cancelled") {
       return Object.freeze({ outcome: "permanent" as const, code: "PROVISIONING_CANCELLED" });
     }
+    const expired = error instanceof GatewayImportDeadlineError;
     let code = "PROVISIONING_DEPENDENCY_UNAVAILABLE";
     if (
+      expired &&
+      observed?.plan.gatewayRestore &&
+      observed.agentId &&
+      provisioningPendingEffectMatches(observed, { kind: "transport", targetId: observed.agentId })
+    ) {
+      // Reject the expired import, not the unresolved external write. The failure
+      // checkpoint below retains its owner and target for Agent lifecycle cleanup.
+      code = "PROVISIONING_REJECTED";
+    } else if (
       observed?.progress.pendingEffect !== undefined &&
       readProvisioningEffectReceipt(observed) === undefined
     ) {
@@ -398,7 +442,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     }
     const deferMs =
       error instanceof ProvisioningConfigurationSettlingError ? error.retryAfterMs : undefined;
-    const disposition =
+    let disposition: "defer" | "retry" | "permanent" =
       deferMs !== undefined && code === "PROVISIONING_OUTCOME_UNKNOWN"
         ? "defer"
         : code === "PROVISIONING_DEPENDENCY_UNAVAILABLE" || code === "PROVISIONING_OUTCOME_UNKNOWN"
@@ -406,14 +450,45 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
           : "permanent";
     const authorizationDenied =
       error instanceof AuthorizationDeniedError && !(error instanceof DependencyUnavailableError);
-    const message = provisioningFailureMessage(code, error);
+    let message = provisioningFailureMessage(code, error);
+    if (expired && observed?.plan.gatewayRestore) {
+      message = gatewayImportExpiryGuidance(observed.agentId);
+    }
+    const importEffect = observed?.plan.gatewayRestore
+      ? importConfigurationEffect(observed)
+      : undefined;
+    if (
+      observed &&
+      importEffect &&
+      (expired || observed.progress.importCleanupOnly || disposition === "permanent")
+    ) {
+      const result = await compensateImport(claim, observed, runEffect);
+      if (result === "cleaned") {
+        if (!expired && importEffect.reservationReceipt) {
+          message =
+            "The Configuration reservation was cleaned up. Obtain a new preview and submit it with a new request ID.";
+        }
+        disposition = "permanent";
+        code = "PROVISIONING_REJECTED";
+      } else {
+        disposition = "retry";
+        code =
+          result === "unknown"
+            ? "PROVISIONING_OUTCOME_UNKNOWN"
+            : "PROVISIONING_DEPENDENCY_UNAVAILABLE";
+        message =
+          result === "unknown"
+            ? "The Configuration create is unresolved. Retry this job for cleanup only."
+            : "Configuration cleanup is incomplete. Retry this job for cleanup only.";
+      }
+    }
     // A refusal deletes the Configuration it wrote but never recorded. The job first forgets
     // the write and marks it for deletion, under its claim, so neither a retry nor a crash can
     // trust a receipt for a deleted document; the refusal then drops the mark only once the
     // delete has succeeded. A delete that fails, or never runs, leaves the mark: the next
     // attempt deletes it before writing another, and a refusal deletes it too (finding 1399).
     const unrecorded =
-      disposition === "permanent"
+      disposition === "permanent" && !observed?.plan.gatewayRestore
         ? await transactions.transact(async (state) => {
             const current = await state.provisioning.findByWorkId(claim.idempotencyKey);
             if (current === undefined) {
@@ -489,15 +564,99 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     });
   }
 
+  /** No forward fence or Driver create in this path. Authorization, work ownership,
+   * absence of OCC metadata and the durable operation are rechecked before each effect. */
+  async function compensateImport(
+    claim: ClaimedWork,
+    record: Readonly<AgentProvisioningRecord>,
+    runEffect: RunEffect,
+  ): Promise<"cleaned" | "unknown" | "pending"> {
+    const effect = importConfigurationEffect(record);
+    if (!effect) {
+      return "pending";
+    }
+    const operation = {
+      workId: record.workId,
+      operationId: effect.owner,
+      configuration: provisioningConfiguration(record, effect.targetId),
+    };
+    const transition = (step: import("./import-configuration-effect.ts").ImportEffectTransition) =>
+      transactions.transact(async (state) => {
+        await state.installations.holdIAMConfiguration("shared");
+        if (!(await state.installations.holdPrincipalAccount(record.actorId))) {
+          throw new CallerStateDeniedError("The initiating account is disabled.");
+        }
+        if ((await lockNamespace(state, record.namespaceId)).status !== "ready") {
+          throw new NamespaceNotReadyError();
+        }
+        await dependencies.authorizeRecord(state, record.actorId, record, { cleanupOnly: true });
+        return state.provisioning.importConfigurationEffect(claim, effect, step);
+      });
+    try {
+      return await runEffect(async (signal) => {
+        const current = await transition({ kind: "inspect" });
+        const driver = configurations.selectedDriver();
+        const selected = asRecord(current.plan.drivers);
+        const recovery = driver.gatewayImportRecovery;
+        if (
+          !recovery ||
+          selected?.configuration !== driver.id ||
+          selected.configurationImplementation !== driver.implementation
+        ) {
+          return "pending";
+        }
+        const pinned = importConfigurationEffect(current);
+        if (!pinned || (pinned.reservationReceipt && !pinned.cleanupRequested)) {
+          return "pending";
+        }
+        let receipt = pinned.receipt ?? pinned.reservationReceipt;
+        if (!receipt) {
+          signal.throwIfAborted();
+          const inspected = await recovery.inspect(operation);
+          if (inspected.outcome !== "stored" || !validImportReceipt(inspected.receipt)) {
+            return "unknown";
+          }
+          receipt = inspected.receipt;
+          await transition({ kind: "stored", receipt });
+        }
+        await transition({ kind: "mark-cleanup" });
+        signal.throwIfAborted();
+        if (
+          configurations.selectedDriver() !== driver ||
+          driver.gatewayImportRecovery !== recovery
+        ) {
+          return "pending";
+        }
+        const result = await recovery.compensate(operation, receipt, signal);
+        if (result.outcome !== "deleted" && result.outcome !== "absent") {
+          return "pending";
+        }
+        signal.throwIfAborted();
+        await transition({ kind: "cleaned", receipt });
+        return "cleaned";
+      });
+    } catch (error) {
+      if (
+        error instanceof WorkClaimLostError ||
+        error instanceof AuditAppendUnavailableError ||
+        error instanceof PostgresCommitOutcomeUnknownError
+      ) {
+        throw error;
+      }
+      return "pending";
+    }
+  }
+
   async function observeProvisioningDeployment(
     claim: ClaimedWork,
     record: Readonly<AgentProvisioningRecord>,
+    runEffect: RunEffect,
   ): Promise<Readonly<AgentProvisioningWorkerOutcome>> {
     const revisionId = record.revisionId;
     if (revisionId === undefined) {
       throw new ScopeViolationError("The initial deployment revision is unavailable.");
     }
-    return transactions.transact(async (state) => {
+    const observation = await transactions.transact(async (state) => {
       const work = await state.operations.findWork(`agent_revision:${revisionId}:reconcile`);
       if (
         work === undefined ||
@@ -509,6 +668,28 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       }
       const status = controllerWorkDeploymentStatus(work, dependencies.now());
       if (status === "succeeded") {
+        if (record.plan.gatewayRestore !== undefined) {
+          if (!record.agentId) {
+            throw new ResourceStateConflictError("Missing Gateway import Agent.");
+          }
+          const binding = await state.provisioning.findGatewayRestoreBinding(
+            record.namespaceId,
+            record.agentId,
+          );
+          const revision = await state.revisions.findRevision(
+            record.namespaceId,
+            record.agentId,
+            revisionId,
+          );
+          if (!binding || binding.firstRevisionId !== revisionId || !revision) {
+            throw new ResourceStateConflictError(
+              "The first Gateway import revision is unavailable.",
+            );
+          }
+          await dependencies.authorizeRecord(state, record.actorId, record);
+          // A generic deployment success is not evidence of either storage receipt.
+          return { verify: { revision, initialState: binding.initialState } };
+        }
         await commitProvisioningCheckpoint(state, claim, {
           completedPhase: "handoff",
           status: "succeeded",
@@ -564,6 +745,41 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         code,
       });
     });
+    if ("outcome" in observation && observation.outcome !== undefined) {
+      return observation;
+    }
+    const { revision, initialState } = observation.verify;
+    const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
+    if (
+      compute.id !== revision.compute.id ||
+      compute.implementation !== revision.compute.implementation ||
+      !compute.verifyInitialStateReceipts
+    ) {
+      throw new ResourceStateConflictError("Compute cannot verify this Gateway import.");
+    }
+    await runEffect(async (signal) => {
+      await compute.verifyInitialStateReceipts!(revision, initialState, signal);
+      signal.throwIfAborted();
+    });
+    return transactions.transact(async (state) => {
+      await dependencies.holdAuthority(state);
+      await lockNamespace(state, record.namespaceId);
+      const agent = await state.agents.lockAgent(record.namespaceId, initialState.agentId);
+      if (
+        agent?.activeRevisionId !== revisionId ||
+        agent.status !== "active" ||
+        agent.desiredRuntimeState !== "running"
+      ) {
+        throw new ResourceStateConflictError("The restored revision is no longer active.");
+      }
+      await dependencies.authorizeRecord(state, record.actorId, record);
+      // Verification ran outside the transaction; expiry, cancellation or claim loss wins.
+      await state.provisioning.requireLiveGatewayJob(claim);
+      // Generic checkpoints cannot release the import, even with a successful deployment.
+      const completed = await state.provisioning.completeGatewayRestore(claim, revisionId);
+      await auditProvisioningCheckpoint(state, completed);
+      return { outcome: "succeeded", revisionId } as const;
+    });
   }
 
   async function checkpointAgentProvisioning(
@@ -582,6 +798,14 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     checkpoint: AgentProvisioningCheckpoint,
   ): Promise<Readonly<AgentProvisioningRecord>> {
     const record = await state.provisioning.checkpoint(claim, checkpoint);
+    await auditProvisioningCheckpoint(state, record);
+    return record;
+  }
+
+  async function auditProvisioningCheckpoint(
+    state: PlatformUnitOfWork,
+    record: Readonly<AgentProvisioningRecord>,
+  ) {
     await state.audit.append({
       id: `aud_${crypto.randomUUID()}`,
       installationId: dependencies.installationId,
@@ -603,7 +827,6 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         ...(record.revisionId === undefined ? {} : { revisionId: record.revisionId }),
       },
     });
-    return record;
   }
 
   async function fenceAgentProvisioning(
@@ -638,6 +861,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       }
     }
     await dependencies.authorizeRecord(state, record.actorId, record);
+    if (record.plan.gatewayRestore !== undefined) {
+      await state.provisioning.requireLiveGatewayJob(claim);
+    }
     return state.provisioning.checkpoint(claim, {
       completedPhase: record.completedPhase,
       status: "running",
@@ -650,7 +876,12 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
   ): Promise<Readonly<AgentProvisioningRecord>> {
     return transactions.transact(async (state) => {
       await fenceAgentProvisioning(state, claim);
-      return state.provisioning.beginEffect(claim, effect);
+      const pending = await state.provisioning.beginEffect(claim, effect);
+      if (pending.plan.gatewayRestore !== undefined) {
+        // Expiry while recording the dispatch rolls back its marker; it was never sent.
+        await state.provisioning.requireLiveGatewayJob(claim);
+      }
+      return pending;
     });
   }
 
@@ -764,21 +995,22 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         "The pending Configuration provisioning effect outcome is unknown.",
       );
     }
-    // The fence stamps updated_at on the database clock, the clock that stamped startedAt.
-    const fenced = await transactions.transact((state) => fenceAgentProvisioning(state, claim));
-    if (!provisioningPendingEffectMatches(fenced, effect)) {
-      throw new DependencyUnavailableError(
-        "The pending Configuration provisioning effect outcome is unknown.",
-      );
-    }
-    const remainingMs =
-      startedAt.getTime() + PROVISIONING_CONFIGURATION_SETTLE_MS - fenced.updatedAt.getTime();
-    if (remainingMs > 0) {
-      throw new ProvisioningConfigurationSettlingError(
-        Math.min(Math.ceil(remainingMs), PROVISIONING_CONFIGURATION_SETTLE_MS),
-      );
-    }
-    return runEffect(async () => {
+    return runEffect(async (signal) => {
+      // Fence the resend after claim renewal. updated_at and startedAt use the database clock.
+      const fenced = await transactions.transact((state) => fenceAgentProvisioning(state, claim));
+      if (!provisioningPendingEffectMatches(fenced, effect)) {
+        throw new DependencyUnavailableError(
+          "The pending Configuration provisioning effect outcome is unknown.",
+        );
+      }
+      const remainingMs =
+        startedAt.getTime() + PROVISIONING_CONFIGURATION_SETTLE_MS - fenced.updatedAt.getTime();
+      if (remainingMs > 0) {
+        throw new ProvisioningConfigurationSettlingError(
+          Math.min(Math.ceil(remainingMs), PROVISIONING_CONFIGURATION_SETTLE_MS),
+        );
+      }
+      signal.throwIfAborted();
       try {
         await driverOperation(() => driver.createExact!(configuration));
       } catch (error) {
@@ -792,12 +1024,12 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
   }
 
   async function inspectProvisioningTransportEffect(
-    workId: string,
+    claim: ClaimedWork,
     record: Readonly<AgentProvisioningRecord>,
     effect: ProvisioningEffectTarget & { readonly kind: "transport" },
-    namespace: Readonly<Namespace>,
-    agent: Readonly<Agent>,
-    driver: ComputeDriver,
+    resolve: () => Promise<
+      { namespace: Readonly<Namespace>; agent: Readonly<Agent>; driver: ComputeDriver } | undefined
+    >,
     runEffect: RunEffect,
   ): Promise<Readonly<AgentProvisioningRecord>> {
     if (!provisioningPendingEffectMatches(record, effect)) {
@@ -805,21 +1037,37 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         "The pending transport provisioning effect outcome is unknown.",
       );
     }
-    if (driver.getAgentRuntimeCredentialStatus === undefined) {
-      throw new DependencyUnavailableError(
-        "The Compute Driver does not support exact provisioning recovery.",
-      );
-    }
-    return runEffect(async () => {
-      const status = await runtimeCredentialOperation(() =>
-        driver.getAgentRuntimeCredentialStatus!({ namespace, agent }),
-      );
-      if (!runtimeCredentialStatus(status).transportConfigured) {
-        throw new DependencyUnavailableError(
-          "The pending transport provisioning effect outcome is unknown.",
+    return runEffect(async (signal) => {
+      try {
+        const binding = await resolve();
+        if (!binding) {
+          return record;
+        }
+        const { driver, namespace, agent } = binding;
+        if (typeof driver.getAgentRuntimeCredentialStatus !== "function") {
+          throw new DependencyUnavailableError(
+            "The Compute Driver does not support exact provisioning recovery.",
+          );
+        }
+        const status = await runtimeCredentialOperation(() =>
+          driver.getAgentRuntimeCredentialStatus!({ namespace, agent }),
         );
+        if (!runtimeCredentialStatus(status).transportConfigured) {
+          throw new DependencyUnavailableError(
+            "The pending transport provisioning effect outcome is unknown.",
+          );
+        }
+      } catch (error) {
+        // Neither an unavailable binding nor a failed read settles the transport.
+        // Check the deadline after inspection, under this claim on the database clock.
+        if (record.plan.gatewayRestore) {
+          rethrowUnrecordableFailure(error);
+          signal.throwIfAborted();
+          await transactions.transact((state) => state.provisioning.requireLiveGatewayJob(claim));
+        }
+        throw error;
       }
-      return settleProvisioningEffect(workId, record, effect);
+      return settleProvisioningEffect(claim.idempotencyKey, record, effect);
     });
   }
 
@@ -990,6 +1238,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
    * its settle window. Other work, and work whose effect is already settled, is unchanged.
    */
   async function reconcileProvisioningEffect(
+    claim: ClaimedWork,
     record: Readonly<AgentProvisioningRecord>,
     runEffect: RunEffect,
   ): Promise<Readonly<AgentProvisioningRecord>> {
@@ -1003,6 +1252,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     }
     const drivers = asRecord(record.plan.drivers);
     if (pending.kind === "configuration") {
+      if (record.plan.gatewayRestore) {
+        return record;
+      }
       const driver = configurations.selectedDriver();
       if (drivers?.configuration !== driver.id) {
         return record;
@@ -1019,30 +1271,25 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         )) ?? record
       );
     }
-    const driver = runtimeCredentials.runtimeCredentialComputeDriver("provision");
-    if (drivers?.compute !== driver.id) {
-      return record;
-    }
-    const { namespace, agent } = await transactions.read(async (state) => {
-      const namespace = await state.namespaces.findNamespace(record.namespaceId);
-      return {
-        namespace,
-        agent:
-          namespace === undefined
-            ? undefined
-            : await state.agents.findAgent(namespace.id, pending.targetId),
-      };
-    });
-    if (namespace === undefined || agent === undefined) {
-      return record;
-    }
     return inspectProvisioningTransportEffect(
-      record.workId,
+      claim,
       record,
       { kind: "transport", targetId: pending.targetId },
-      namespace,
-      agent,
-      driver,
+      async () => {
+        const driver = runtimeCredentials.runtimeCredentialComputeDriver("provision");
+        if (
+          drivers?.compute !== driver.id ||
+          (record.plan.gatewayRestore !== undefined &&
+            asRecord(record.plan.gatewayRestore)?.computeImplementation !== driver.implementation)
+        ) {
+          return undefined;
+        }
+        return transactions.read(async (state) => {
+          const namespace = await state.namespaces.findNamespace(record.namespaceId);
+          const agent = namespace && (await state.agents.findAgent(namespace.id, pending.targetId));
+          return namespace && agent ? { namespace, agent, driver } : undefined;
+        });
+      },
       runEffect,
     );
   }
@@ -1084,13 +1331,113 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       dependencies.nextId("configuration");
     const configuration = provisioningConfiguration(record, configurationId);
     const driver = configurations.selectedDriver();
-    if (driver.createExact === undefined || driver.inspectExact === undefined) {
+    if (
+      !record.plan.gatewayRestore &&
+      (driver.createExact === undefined || driver.inspectExact === undefined)
+    ) {
       throw new DependencyUnavailableError(
         "The Configuration Driver does not support exact provisioning recovery.",
       );
     }
     const effect = { kind: "configuration" as const, targetId: configurationId };
-    if (provisioningEffectReceipt(record, effect) === undefined) {
+    if (record.plan.gatewayRestore) {
+      const selected = asRecord(record.plan.drivers);
+      const recovery = driver.gatewayImportRecovery;
+      if (
+        !recovery ||
+        selected?.configuration !== driver.id ||
+        selected.configurationImplementation !== driver.implementation ||
+        record.progress.unrecordedConfigurationId ||
+        record.progress.importCleanupOnly
+      ) {
+        throw new DependencyUnavailableError(
+          "The original Configuration recovery owner is unavailable.",
+        );
+      }
+      const alreadyStored = importConfigurationEffect(record);
+      if (alreadyStored?.receipt) {
+        const recovered = await runEffect(() =>
+          driverOperation(() =>
+            recovery.inspect({
+              workId: record.workId,
+              operationId: alreadyStored.owner,
+              configuration,
+            }),
+          ),
+        );
+        if (recovered.outcome !== "stored" || recovered.receipt !== alreadyStored.receipt) {
+          throw new DependencyUnavailableError(
+            "The receipted Configuration has changed or is unavailable.",
+          );
+        }
+      } else {
+        await runEffect(async (signal) => {
+          const first =
+            !pending &&
+            record.progress.pendingEffect === undefined &&
+            record.progress.effectReceipt === undefined;
+          // Sample *before* waiting for the transaction. Subtracting its whole RTT is
+          // conservative even when the DB and controller wall clocks disagree.
+          const sampledAt = performance.now();
+          const dispatch = first
+            ? await transactions.transact(async (state) => {
+                await fenceAgentProvisioning(state, claim);
+                const job = await state.provisioning.beginEffect(claim, effect);
+                const remaining = await state.provisioning.requireLiveGatewayJob(claim);
+                return { job, until: sampledAt + remaining };
+              })
+            : { job: record, until: 0 };
+          const pin = importConfigurationEffect(dispatch.job);
+          if (!pin || pin.targetId !== configurationId) {
+            throw new ResourceStateConflictError("Invalid import Configuration operation.");
+          }
+          const operation = { workId: record.workId, operationId: pin.owner, configuration };
+          signal.throwIfAborted();
+          // A later claim can only inspect the original operation, never send or declare it unsent.
+          if (
+            configurations.selectedDriver() !== driver ||
+            driver.gatewayImportRecovery !== recovery
+          ) {
+            throw new DependencyUnavailableError(
+              "The original Configuration recovery owner is unavailable.",
+            );
+          }
+          const result = first
+            ? await driverOperation(() =>
+                recovery.create(operation, { signal, until: dispatch.until }),
+              )
+            : await driverOperation(() => recovery.inspect(operation));
+          signal.throwIfAborted();
+          if (first && result.outcome === "not-sent") {
+            await transactions.transact((state) =>
+              state.provisioning.importConfigurationEffect(claim, pin, { kind: "not-sent" }),
+            );
+            await transactions.transact((state) => state.provisioning.requireLiveGatewayJob(claim));
+            throw new DependencyUnavailableError("The import Configuration create was not sent.");
+          }
+          if (first && result.outcome === "reserved" && validImportReceipt(result.receipt)) {
+            await transactions.transact((state) =>
+              state.provisioning.importConfigurationEffect(claim, pin, {
+                kind: "reserved",
+                receipt: result.receipt,
+              }),
+            );
+            throw new DependencyUnavailableError(
+              "The import Configuration reservation needs cleanup.",
+            );
+          }
+          if (result.outcome !== "stored" || !validImportReceipt(result.receipt)) {
+            throw new DependencyUnavailableError("The import Configuration create is unresolved.");
+          }
+          await transactions.transact((state) =>
+            state.provisioning.importConfigurationEffect(claim, pin, {
+              kind: "stored",
+              receipt: result.receipt,
+            }),
+          );
+        });
+      }
+    } else if (provisioningEffectReceipt(record, effect) === undefined) {
       const metadata = await transactions.read((state) =>
         state.configurations.findConfiguration(record.namespaceId, configurationId),
       );
@@ -1115,8 +1462,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
             );
           }
         } else {
-          const started = await beginProvisioningEffect(claim, effect);
-          await runEffect(async () => {
+          await runEffect(async (signal) => {
+            const started = await beginProvisioningEffect(claim, effect);
+            signal.throwIfAborted();
             const created = await driverOperation(() => driver.createExact!(configuration));
             await settleProvisioningEffect(claim.idempotencyKey, started, effect);
             return created;
@@ -1179,6 +1527,13 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
           ? planRecord.reservedAgentId
           : dependencies.nextId("agent"));
       let agent = await state.agents.lockAgent(namespaceId, agentId);
+      if (
+        current.plan.gatewayRestore !== undefined &&
+        current.agentId === undefined &&
+        agent !== undefined
+      ) {
+        throw new ResourceStateConflictError("Gateway import requires a new Agent.");
+      }
       const createdAgent = agent === undefined;
       if (agent === undefined) {
         agent = await state.agents.createAgent({
@@ -1248,17 +1603,34 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     state: PlatformUnitOfWork,
     namespaceId: string,
     agentId: string,
-    allowHandoff = false,
+    deployingActor?: string,
   ): Promise<void> {
     const record = await state.provisioning.findByAgent(namespaceId, agentId);
-    if (record === undefined || record.revisionId !== undefined) {
+    if (record === undefined) {
       return;
     }
-    if (
-      allowHandoff &&
-      handoffClaim.getStore()?.idempotencyKey === record.workId &&
-      record.status === "running"
-    ) {
+    const claim = handoffClaim.getStore();
+    const internalHandoff =
+      deployingActor === record.actorId &&
+      record.revisionId === undefined &&
+      record.status === "running" &&
+      record.completedPhase === "transport" &&
+      claim?.idempotencyKey === record.workId &&
+      claim.actorId === record.actorId &&
+      claim.namespaceId === namespaceId &&
+      claim.kind === "provisioning";
+    if (record.plan.gatewayRestore !== undefined) {
+      const binding = await state.provisioning.findGatewayRestoreBinding(namespaceId, agentId);
+      if (
+        !binding ||
+        (binding.status === "held" &&
+          (!internalHandoff ||
+            (await state.revisions.listRevisionMetadata(namespaceId, agentId)).length !== 0))
+      ) {
+        throw new ResourceStateConflictError(GATEWAY_IMPORT_HELD);
+      }
+    }
+    if (internalHandoff || record.revisionId !== undefined) {
       return;
     }
     if (

@@ -17,6 +17,7 @@ import pg from "pg";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createOccLogger, resemblesCredential } from "../../apps/controller/src/logging.ts";
 import {
+  redactFailure,
   redactLogLine,
   redactOutputLine,
   redactFailureDetail,
@@ -60,6 +61,7 @@ import {
   waitForOpenShellWorkerCompletion,
 } from "../helpers/openshell-kubernetes-real.mjs";
 import { observeOptionalActivation } from "../helpers/openshell-optional-activation.ts";
+import { observeCredentialPush } from "../helpers/openshell-applied-provider.ts";
 import { waitFor, waitForResult } from "../helpers/wait-for.ts";
 import { openShellTestDirectory } from "./ci-openshell-fixtures.ts";
 
@@ -456,6 +458,56 @@ test("OpenShell replacement failure detail preserves denied and adjacent worker 
   assert.match(published.message, /"revisionNumber":2/);
   assert.match(published.message, /"state":"queued"/);
   assert.equal(worker.events[1]?.code, "AUTHORIZATION_DENIED");
+});
+
+test("OpenShell push failures retain only the target receipt and safe Gateway diagnostics", async () => {
+  const push = observeCredentialPush("workspace", "sandbox", "model");
+  const target = ["workspace", "sandbox", "model", new AbortController().signal, "receipt"];
+  const status = {
+    state: "PROVIDER_READINESS_STATE_FAILED",
+    reason: "PROVIDER_READINESS_REASON_CREDENTIAL_INSTALL_FAILED",
+    receipt: { kind: "PROVIDER_MUTATION_KIND_UPDATE", receiptId: "receipt" },
+    observed: { sessionId: "private session" },
+  };
+  await push.call("getSandboxProviderStatus", async () => status, target);
+  // A later observation or another Sandbox must not replace the failed update.
+  for (const args of [target.slice(0, 4), ["workspace", "peer", ...target.slice(2)]]) {
+    await push.call(
+      "getSandboxProviderStatus",
+      async () => ({ state: "PROVIDER_READINESS_STATE_READY" }),
+      args,
+    );
+  }
+  const failure = Object.assign(new Error("private transport detail"), { grpcStatus: 14 });
+  await assert.rejects(
+    push.call("getSandbox", () => Promise.reject(failure)),
+    (error) => error === failure,
+  );
+  const published = redactFailure(new Error(push.detail()), [], "");
+  assert.ok(published.message);
+  assert.match(
+    published.message,
+    /state=FAILED reason=CREDENTIAL_INSTALL_FAILED update=true completed=false/,
+  );
+  assert.match(published.message, /getSandbox failed .*14/);
+  assert.doesNotMatch(published.message, /private/);
+
+  await push.call(
+    "getSandboxProviderStatus",
+    async () => ({
+      ...status,
+      state: "PROVIDER_READINESS_STATE_private",
+      reason: "PROVIDER_READINESS_REASON_private",
+    }),
+    target,
+  );
+  const unknown = Object.assign(new Error("private detail"), { code: "private status" });
+  await assert.rejects(
+    push.call("private method", () => Promise.reject(unknown)),
+    (error) => error === unknown,
+  );
+  assert.match(push.detail(), /state=unknown reason=unknown/);
+  assert.doesNotMatch(push.detail(), /private/);
 });
 
 test("OpenShell turnover accepts established relay failures, not connection admission denials", () => {

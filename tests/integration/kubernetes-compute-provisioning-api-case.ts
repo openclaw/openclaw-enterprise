@@ -11,6 +11,7 @@ import type {
   kubernetesNamespaceName as namespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { assertApiError } from "../helpers/api-error.ts";
 import { parseProductionChart, renderProductionChart } from "../helpers/production-chart.ts";
 import { gatewayRoutingValues } from "../helpers/production-chart-network-fixture.ts";
 import { namedChartResource } from "../helpers/production-chart-resource.ts";
@@ -19,6 +20,7 @@ import {
   AgentDeploymentStatusResponse,
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
+  AgentListResponse,
   AgentReadResponse,
   AgentResponse,
   AgentRevisionListResponse,
@@ -551,6 +553,81 @@ export async function runProvisioningApiCase(
       secret: modelPat,
     },
   );
+
+  const previewSource = await fixture.requestChecked(
+    CredentialSourceResponse,
+    201,
+    "POST",
+    `${namespacePath}/credential-sources`,
+    {
+      name: `Preview Source ${randomUUID()}`,
+      type: "static",
+      config: { provider_preset: "openai" },
+      secret: `fixture-${randomUUID()}`,
+    },
+  );
+  // This Kubernetes Installation has no Sandbox or protected staging. The API must refuse
+  // an authorized owner with a real ready Source before reading the upload; a wrong preset
+  // must not be confused with an unavailable Driver. No Agent may be created.
+  const target = {
+    name: "Reviewed Gateway",
+    model: "openai/gpt-5.1",
+    sourceId: previewSource.data.id,
+  };
+  const listAgents = () =>
+    fixture.requestChecked(AgentListResponse, 200, "GET", `${namespacePath}/agents`);
+  const initialAgents = await listAgents();
+  const unavailable = await fixture.previewWithoutBody(namespaceOwner.id, target);
+  assertApiError(unavailable, 409, "RESOURCE_CONFLICT", "authorized pre-upload staging refusal");
+  assert.equal(
+    readProvisioningResponse(ErrorResponse, unavailable).error.details?.[0]?.message,
+    "unavailable",
+  );
+  const wrongSource = await fixture.previewWithoutBody(namespaceOwner.id, {
+    ...target,
+    sourceId: modelSource.data.id,
+  });
+  assertApiError(wrongSource, 409, "RESOURCE_CONFLICT");
+  assert.match(
+    readProvisioningResponse(ErrorResponse, wrongSource).error.message,
+    /OpenAI provider preset/,
+  );
+  assertApiError(
+    await fixture.previewWithoutBody(namespaceOwner.id, target, "application/json"),
+    415,
+    "UNSUPPORTED_MEDIA_TYPE",
+  );
+  assertApiError(
+    await fixture.previewWithoutBody(namespaceOwner.id, { ...target, archive: "example.tar.gz" }),
+    400,
+    "INVALID_REQUEST",
+  );
+  // Missing metadata is a client error. A valid ID that the administrator can operate
+  // but that does not exist is a hidden resource, not an unavailable staging backend.
+  assertApiError(
+    await fixture.previewWithoutBody(namespaceOwner.id, { name: target.name, model: target.model }),
+    400,
+    "INVALID_REQUEST",
+  );
+  const unknownSource = await fixture.previewWithoutBody(namespaceOwner.id, {
+    ...target,
+    sourceId: `cs_${randomUUID()}`,
+  });
+  assertApiError(unknownSource, 404, "NOT_FOUND");
+  assert.equal(
+    readProvisioningResponse(ErrorResponse, unknownSource).error.message,
+    "The requested platform resource was not found.",
+  );
+  const absent = await fixture.request(
+    "GET",
+    `${namespacePath}/agents/import-preview/${randomUUID()}`,
+  );
+  assertApiError(absent, 409, "RESOURCE_CONFLICT");
+  assert.equal(
+    readProvisioningResponse(ErrorResponse, absent).error.details?.[0]?.message,
+    "expired",
+  );
+  assert.deepEqual((await listAgents()).data, initialAgents.data);
 
   const slackBotSource = await fixture.requestChecked(
     CredentialSourceResponse,
@@ -1198,7 +1275,7 @@ export async function runProvisioningApiCase(
     `${namespacePath}/configurations/${provisioned.configurationId}`,
   );
   assert.equal(configurationDeletion.status, 204, JSON.stringify(configurationDeletion.body));
-  for (const id of [slackBotSource.data.id, modelSource.data.id]) {
+  for (const id of [slackBotSource.data.id, modelSource.data.id, previewSource.data.id]) {
     const deletion = await fixture.request("DELETE", `${namespacePath}/credential-sources/${id}`);
     assert.equal(deletion.status, 204, JSON.stringify(deletion.body));
   }

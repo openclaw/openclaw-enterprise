@@ -11,6 +11,8 @@ A [Preset](presets.md) supplies draft launch settings.
 
 Creation saves the identity and exact Namespace-owned Configuration with `active` status and `stopped` desired runtime state. Authorized [deployment](#identity-and-deployment) creates the first revision and starts the workload.
 
+For an existing standalone Gateway, see [Gateway import preview](agents/gateway-import-preview.md).
+
 ## Supported operations
 
 Operations beneath `/namespaces/:namespaceId/agents` return `201` for creation,
@@ -18,6 +20,9 @@ Operations beneath `/namespaces/:namespaceId/agents` return `201` for creation,
 returns the saved `AgentRevision`. Stop sets
 `desiredRuntimeState` to `stopped`. Lists require each Agent's exact `read`.
 See [API schemas, envelopes, and permissions](api.md).
+
+[Gateway import](../flows/agent-provisioning.md#2-occ-admits-one-job) requires
+a verified preview. Bundled Compute Drivers refuse it before provisioning.
 
 Set `platformDrivers` to select [Platform Drivers](drivers/platform.md) by ID. PATCH accepts this field alone.
 

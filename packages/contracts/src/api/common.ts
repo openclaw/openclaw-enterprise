@@ -883,6 +883,179 @@ export const ProvisionAgentBody = Type.Object(
   { additionalProperties: false },
 );
 
+// Preview and option IDs are opaque references, not paths or URLs.
+const gatewayImportId = Type.String({
+  minLength: 1,
+  maxLength: 128,
+  pattern: "^[A-Za-z0-9._:-]+$",
+});
+// The POST body is the gzip archive itself, never a JSON string or multipart upload.
+export const GATEWAY_IMPORT_METADATA_HEADER = "x-occ-import-metadata";
+export const GatewayImportMetadataHeader = Type.Object({
+  [GATEWAY_IMPORT_METADATA_HEADER]: Type.String({
+    minLength: 1,
+    maxLength: 4096,
+    pattern: "^[A-Za-z0-9_-]+$",
+    description: "Unpadded base64url UTF-8 JSON: {name,model,sourceId}.",
+  }),
+});
+export const GatewayImportTarget = Type.Object(
+  {
+    name: CreateAgentBody.properties.name,
+    model: Type.String({ maxLength: 200, pattern: "^openai/[A-Za-z0-9][A-Za-z0-9._-]*$" }),
+    sourceId: CredentialSourceId,
+  },
+  { additionalProperties: false },
+);
+export type GatewayImportTarget = Type.Static<typeof GatewayImportTarget>;
+
+const digest = Type.String({ pattern: "^[a-f0-9]{64}$" });
+const workspacePath = Type.String({ minLength: 1, maxLength: 1024 });
+export const GatewayImportInventory = Type.Array(
+  Type.Object(
+    {
+      path: workspacePath,
+      size: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+      sha256: digest,
+      options: Type.Array(
+        Type.Object(
+          {
+            optionId: gatewayImportId,
+            action: Type.Union([
+              Type.Literal("omit"),
+              Type.Literal("copy"),
+              Type.Literal("activate"),
+            ]),
+            destination: Type.Optional(workspacePath),
+          },
+          { additionalProperties: false },
+        ),
+        { minItems: 1, maxItems: 8 },
+      ),
+    },
+    { additionalProperties: false },
+  ),
+  { maxItems: 1024 },
+);
+export type GatewayImportInventory = Type.Static<typeof GatewayImportInventory>;
+
+// Fixed field names and dispositions only. Never echo strings or arbitrary keys from a backup.
+export const GatewayImportReport = Type.Array(
+  Type.Object(
+    {
+      field: Type.Union([
+        Type.Literal("model"),
+        Type.Literal("thinkingDefault"),
+        Type.Literal("verboseDefault"),
+        Type.Literal("gateway.bind"),
+        Type.Literal("gateway.auth"),
+        Type.Literal("channels"),
+        Type.Literal("credentials"),
+        Type.Literal("plugins"),
+        Type.Literal("workspace"),
+        Type.Literal("other"),
+      ]),
+      decision: Type.Union([
+        Type.Literal("kept"),
+        Type.Literal("replaced"),
+        Type.Literal("omitted"),
+      ]),
+    },
+    { additionalProperties: false },
+  ),
+  { maxItems: 32 },
+);
+export type GatewayImportReport = Type.Static<typeof GatewayImportReport>;
+
+// Only counts and a commitment leave protected history conversion. No source
+// keys, table names, cell values or private paths belong in a preview.
+const excludedCount = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+export const GatewayImportSourceReview = Type.Object(
+  {
+    version: Type.Literal(1),
+    sha256: digest,
+    excludedMetadata: excludedCount,
+    excludedRows: Type.Object(
+      {
+        agent: excludedCount,
+        shared: excludedCount,
+        client: Type.Optional(excludedCount),
+        daemon: Type.Optional(excludedCount),
+        quarantine: Type.Optional(excludedCount),
+      },
+      { additionalProperties: false },
+    ),
+  },
+  { additionalProperties: false },
+);
+export type GatewayImportSourceReview = Type.Static<typeof GatewayImportSourceReview>;
+
+export const GatewayImportPreviewResponse = Type.Object(
+  {
+    previewId: gatewayImportId,
+    installationId: InstallationId,
+    namespaceId: NamespaceId,
+    actorId: Type.String(),
+    expiresAt: Type.String({ format: "date-time" }),
+    ...GatewayImportTarget.properties,
+    imageDigest: Type.String({ pattern: "^sha256:[a-f0-9]{64}$" }),
+    archiveDigest: digest,
+    inventoryDigest: digest,
+    sourceReview: GatewayImportSourceReview,
+    report: Type.Array(
+      Type.Object(
+        {
+          ...GatewayImportReport.items.properties,
+          reason: Type.Union([
+            Type.Literal("Supported destination setting."),
+            Type.Literal("Controlled by the destination."),
+            Type.Literal("Not transferred by Gateway import."),
+          ]),
+          remedy: Type.Union([
+            Type.Literal("Review before Apply."),
+            Type.Literal("Confirm destination settings before Apply."),
+            Type.Literal("Configure separately if needed."),
+          ]),
+        },
+        { additionalProperties: false },
+      ),
+      { maxItems: 32 },
+    ),
+    inventory: GatewayImportInventory,
+  },
+  { additionalProperties: false },
+);
+export type GatewayImportPreviewResponse = Type.Static<typeof GatewayImportPreviewResponse>;
+export const GatewayImportPreviewParams = Type.Object({
+  namespaceId: NamespaceId,
+  previewId: gatewayImportId,
+});
+
+export const GatewayImportProvisionBody = Type.Object(
+  {
+    kind: Type.Literal("gatewayImport"),
+    requestId: RequestId,
+    previewId: gatewayImportId,
+    inventoryDigest: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+    optionIds: Type.Array(gatewayImportId, { uniqueItems: true }),
+    development: Type.Boolean(),
+  },
+  {
+    additionalProperties: false,
+    description:
+      "Apply a reviewed Gateway import. Submit the preview's inventory digest and selected option IDs. OCC resolves the Agent name, Configuration and credential bindings.",
+  },
+);
+
+// Ordinary provisioning has no kind. Validate only the selected shape so an
+// invalid ordinary request does not report missing import fields (and vice versa).
+export const ProvisionAgentRequestBody = Type.Dependent(
+  Type.Object({ kind: Type.Unknown() }),
+  GatewayImportProvisionBody,
+  ProvisionAgentBody,
+  { type: "object" },
+);
+
 export const ValidateAgentCreateBody = Type.Object(
   {
     development: Type.Optional(
@@ -1346,6 +1519,7 @@ export type CreateServiceAccountCredentialBody = Type.Static<
 >;
 export type CreateAgentBody = Type.Static<typeof CreateAgentBody>;
 export type ProvisionAgentBody = Type.Static<typeof ProvisionAgentBody>;
+export type GatewayImportProvisionBody = Type.Static<typeof GatewayImportProvisionBody>;
 export type UpdateAgentBody = Type.Static<typeof UpdateAgentBody>;
 export type ChannelDirectoryLookupBody = Type.Static<typeof ChannelDirectoryLookupBody>;
 export type UpdateWorkspaceFileBody = Type.Static<typeof UpdateWorkspaceFileBody>;

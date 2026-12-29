@@ -8,6 +8,7 @@ import type {
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
 } from "../../packages/contracts/src/index.ts";
+import { initialStateReference } from "../helpers/compute-initial-state.ts";
 import { unreadableGatewayPasswordRefusal } from "../helpers/refusal-credential-diagnostics.ts";
 import {
   dockerDriver,
@@ -25,6 +26,29 @@ import {
 } from "./docker-compute-fixture.ts";
 
 export function registerGatewayLaunchCases() {
+  test("Docker refuses a Gateway restore before using the Engine", async () => {
+    const driver = dockerDriver();
+    const revision = dockerGatewayRevision(driver);
+    let contacts = 0;
+    installDockerFixture(driver, {
+      request: async () => {
+        contacts++;
+        throw new Error("Unexpected Docker Engine request");
+      },
+      network: async () => {
+        contacts++;
+        return undefined;
+      },
+    });
+    await assert.rejects(
+      prepareDockerRevision(driver, revision, {
+        initialState: initialStateReference(tenant.id, revision.agentId),
+      }),
+      /Docker Compute does not support Gateway initial-state restore/,
+    );
+    assert.equal(contacts, 0);
+  });
+
   test("Docker Compute gateway containers use password auth by default and preserve trusted proxy auth", async () => {
     const defaultLaunch = await gatewayContainerLaunch();
     assert.match(defaultLaunch.environment.OPENCLAW_GATEWAY_PASSWORD ?? "", /^[0-9a-f]{64}$/);

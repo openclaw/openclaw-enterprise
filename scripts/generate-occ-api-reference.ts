@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { STATUS_CODES } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -286,6 +287,18 @@ function schemaTable(schema: unknown, document: unknown): string {
   const resolved = resolveSchema(schema, document);
   const rows = schemaRows(resolved, document);
   if (!rows.length) {
+    const condition = optionalField(resolved, "if");
+    const [key] = Object.keys(fields(optionalField(condition, "properties") ?? {}));
+    const supplied = optionalField(resolved, "then");
+    const absent = optionalField(resolved, "else");
+    if (
+      key &&
+      supplied &&
+      absent &&
+      isDeepStrictEqual(condition, { type: "object", properties: { [key]: {} }, required: [key] })
+    ) {
+      return `**Without \`${key}\`**\n\n${schemaTable(absent, document)}\n\n**With \`${key}\`**\n\n${schemaTable(supplied, document)}`;
+    }
     const variants = optionalField(resolved, "anyOf");
     if (
       Array.isArray(variants) &&
@@ -608,7 +621,9 @@ function referencePage(document: unknown, groups: Group[], operationList: Entry[
         "declared body size exceeds the route's limit is refused with",
         "`413 PAYLOAD_TOO_LARGE`, and any POST, PUT, PATCH or DELETE request with a",
         "body that is not JSON with `415 UNSUPPORTED_MEDIA_TYPE`, even on an",
-        "operation that takes no body. A query string sent to an operation that lists",
+        "operation that takes no body. Gateway import preview is the exception: send",
+        "only the raw gzip backup as `application/gzip`, without Content-Encoding.",
+        "A query string sent to an operation that lists",
         "no query parameters is refused with `400 INVALID_REQUEST`, except on the",
         "sign-in, sign-out, session and provider operations under `/api/auth`, which",
         "do not refuse one; most operations that take no body refuse a JSON body the",

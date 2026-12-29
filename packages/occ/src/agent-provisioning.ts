@@ -3,6 +3,7 @@ import type {
   CredentialSourceReference,
   HarnessAuthBinding,
   HarnessExecutionMode,
+  IAMDriver,
   InitialWorkspaceFiles,
   OpenClawConfigurationDocument,
   PluginDesiredState,
@@ -26,6 +27,10 @@ import {
 } from "./errors.ts";
 import type { AgentProvisioningRecord } from "./ports/agent-provisioning.ts";
 import { controllerWorkLeaseActive, type ControllerWork } from "./controller-work.ts";
+
+export function supportsProvisioningIAM(driver: IAMDriver): boolean {
+  return driver.namespacePolicyTransaction === "platform-unit-of-work";
+}
 
 export type AgentProvisioningStatus = "queued" | "running" | "failed" | "succeeded";
 

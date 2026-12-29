@@ -56,6 +56,13 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
   ) => requirement(iamAction, resourceKind, scope, condition);
 
   switch (operationId) {
+    case "createGatewayImportPreview":
+    case "getGatewayImportPreview":
+      return [
+        primary("namespace"),
+        requirement("create", "configuration", "namespace"),
+        requirement("operate", "credential_source", "requested", "bound_credential_source"),
+      ];
     case "getNamespaceAuditCapturePolicy":
     case "updateNamespaceAuditCapturePolicy":
       return [
@@ -407,6 +414,12 @@ function permissionDescription(
         return `Requires ${action} permission on the ${name} collection when deployment needs to create a GitHub App Source.`;
       }
       if (condition === "bound_credential_source") {
+        if (
+          operationId === "createGatewayImportPreview" ||
+          operationId === "getGatewayImportPreview"
+        ) {
+          return "Requires operate permission on the exact model Credential Source bound to the preview.";
+        }
         if (operationId === "createConfiguration") {
           return "Requires operate permission on each Credential Source in secretBindings.";
         }
