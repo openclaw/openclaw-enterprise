@@ -1,17 +1,14 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/d0581133-d33a-4cda-964a-722f80326466
+last_updated_session: authoring-run/cfd2148f-9e83-4249-b397-a4a7092c9e31
 ---
 
 # Gateway backup check flow
 
 ## Overview
 
-Operators use `occ agent import` to check a backup, validate unsaved settings, prepare
-an OpenAI Credential Source or review workspace files. The diagram covers preparation
-only: no archive upload, Agent import or restore approval. Upload, Apply and resume
-require separate actions.
+`occ agent import` checks backups, validates unsaved settings, prepares OpenAI Sources or reviews workspace files. The diagram covers preparation, not upload, Apply or resume.
 
 ## Entry Points
 
@@ -139,18 +136,20 @@ After confirmation the CLI restores the terminal, exclusively creates a private 
 
 ### 6. Consent to preview, Apply or resume
 
-Upload verifies a private copy under a separate deadline. After checking target and digest, answer the fresh `UPLOAD` challenge. In `internal/occclient/gateway_import.go:gatewayImportHTTP`, only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes; 100 and timeouts do not.
+Upload verifies the private copy before interactive review. Confirm the target and digest with the fresh `UPLOAD` phrase. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes, not 100 or timeouts (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
 
-Apply checks the owned inventory and displays the history digest and omission counts. Enter omits. Each bootstrap activation requires the matching archive, quoted contents and a fresh `ACTIVATE` phrase. Final choices require `APPLY`. Review ends at cancellation or expiry. After terminal restoration the CLI saves the origin- and key-bound receipt, then posts with a fresh HTTP timeout.
+`internal/occcli/agent_import_remote.go:remoteGatewayImport` validates the 201 envelope, inventory, Namespace, target and archive digest before retaining the ID. Failed local cleanup then preserves the preview output with a nonzero exit.
 
-Apply and resume use `internal/occcli/agent_import_receipt.go:sendGatewayReceipt`. Keep the original receipt. For a confirmed provisioning conflict:
+Apply checks the owned inventory and shows the history digest and omission counts. Enter omits. Bootstrap activation requires the matching archive, quoted contents and a fresh `ACTIVATE` phrase per file. Confirm final choices with `APPLY`. Cancellation or expiry ends review. After terminal restoration, save the origin- and key-bound receipt before posting with a fresh HTTP timeout.
 
-- **Preview unavailable:** obtain a new preview and Apply with a new request ID.
-- **Choices refused:** reopen the current preview, review its offered choices and confirm the correction with a new receipt.
-- **Inventory digest mismatch:** recheck the owned preview and its inventory; do not edit the receipt or reuse mismatched evidence.
-- **Request ID bound to another plan:** reconcile the original work; do not start another Apply.
+Apply and resume: `internal/occcli/agent_import_receipt.go:sendGatewayReceipt`. Keep the original receipt. Confirmed conflicts:
 
-An unconfirmed reply warrants only exact resume, not a restart. For confirmed failed work the initiator gets a status route derived from validated Namespace and work IDs, never a returned URL.
+- **Preview unavailable:** Apply a new preview with a new request ID.
+- **Choices refused:** review the current preview’s choices; confirm corrections with a new receipt.
+- **Inventory digest mismatch:** recheck the owned inventory. Do not edit the receipt or reuse mismatched evidence.
+- **Request ID bound to another plan:** reconcile original work without another Apply.
+
+Resume unconfirmed work; do not restart. For failed work, derive the initiator’s status route from validated Namespace and work IDs, never a returned URL.
 
 ## Debugging and Verification
 
@@ -173,6 +172,8 @@ An unconfirmed reply warrants only exact resume, not a restart. For confirmed fa
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 09:32: Retain confirmed previews on cleanup failure. (authoring-run/cfd2148f-9e83-4249-b397-a4a7092c9e31 - 09a2ca78670d612c1076d1ed8e819a9b49ba9bf7)
 
 - 2026-12-29 08:05: Combine protected import consent with Markdown workspace review. (authoring-run/d0581133-d33a-4cda-964a-722f80326466 - 5bddff6926bba1e6a40c6d50a4da9cc20304ba3e)
 

@@ -119,25 +119,18 @@ to check operate access.
 
 ### Request a protected Gateway preview
 
-Preparation never sends the archive. For transfer, Apply or resume on Linux or
-macOS, explicitly select the OCC origin and Namespace. Start in a private
-interactive terminal with a ready static OpenAI Source:
+Preparation never uploads. On Linux or macOS, transfer, Apply and resume require an explicit OCC origin and Namespace. Use a private terminal and ready static OpenAI Source:
 
 ```sh
 occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIVE" \
   --name "$NAME" --model "$MODEL" --source-id "$SOURCE_ID"
 ```
 
-Check the destination, Source and SHA-256. Type the displayed `UPLOAD` phrase,
-including its fresh code, to send the **entire backup, including secrets**.
-Without a preview route, no upload can proceed. With the route installed, stock Compute
-refuses before transfer. Do not bypass either boundary. Preview creates no Agent.
+Check the destination, Source and SHA-256. Type `UPLOAD` and its fresh code to send the **entire backup, including secrets**. A missing route or stock Compute refuses transfer. Do not bypass either. Preview creates no Agent.
 
-Use `--apply PREVIEW_ID --receipt NEW_FILE` for your unexpired preview at the
-same destination. Add `--development` only for development provisioning. Review
-history omissions and each file; Enter omits. To activate instructions, supply
-the matching local `--archive`, read the quoted contents and type each file’s
-fresh `ACTIVATE` phrase. Type the final `APPLY` phrase and code to accept.
+If cleanup fails after confirmation, check your private temporary directory. Use the displayed GET route to inspect the existing preview. Do not upload again.
+
+Use `--apply PREVIEW_ID --receipt NEW_FILE` at the same destination before expiry. Add `--development` only for development provisioning. Review history omissions and files; Enter omits. To activate instructions, supply the matching `--archive`, read the quoted contents and type each file’s fresh `ACTIVATE` phrase. Confirm with the final `APPLY` phrase and code.
 Review ends at preview expiry, not the HTTP timeout.
 
 The CLI saves a private receipt before provisioning. After an uncertain reply,
