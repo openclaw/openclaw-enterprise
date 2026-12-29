@@ -123,6 +123,21 @@ export const workspaceGroupExpected = {
   omit: [...workspaceSpanExpected.omit, "memory/zzzzzzz-later.txt", "memory/zzzzzzz-missing.txt"],
 };
 
+export const workspaceSidesExpected = {
+  activate: [...workspaceGroupExpected.activate],
+  copy: [
+    ...workspaceGroupExpected.copy,
+    ["memory/zzzzzzzz-arithmetic.txt", "imported/zzzzzzzz-arithmetic.txt"],
+    ["memory/zzzzzzzz-both.txt", "imported/zzzzzzzz-both.txt"],
+    ["memory/zzzzzzzz-call.txt", "imported/zzzzzzzz-call.txt"],
+  ],
+  omit: [
+    ...workspaceGroupExpected.omit,
+    "memory/zzzzzzzz-later.txt",
+    "memory/zzzzzzzz-missing.txt",
+  ],
+};
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -497,6 +512,35 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       isDeepStrictEqual(
         JSON.parse(groupResult.stdout),
         expectedReport(groupFiles, workspaceGroupExpected),
+      ),
+    );
+
+    // Carry all 58 group files into a separate verified backup. The missing
+    // final term and the later tag must each prevent a copy on their own.
+    stage = "sides setup";
+    const sidesFiles = new Map(groupFiles);
+    for (const [name, body] of [
+      ["memory/zzzzzzzz-arithmetic.txt", "0<x && (elapsed + 2 > timeout).\n"],
+      [
+        "memory/zzzzzzzz-both.txt",
+        "min<load && (ticks + -.5E-2) * scale >= budget + 2 * factor.\n",
+      ],
+      ["memory/zzzzzzzz-call.txt", "low<sample || max(base, drift) ** 2 >= limit.\n"],
+      ["memory/zzzzzzzz-later.txt", "0<x && (elapsed + 2 > timeout). Later: <details open>.\n"],
+      ["memory/zzzzzzzz-missing.txt", "0<x && elapsed >= timeout +\n"],
+    ]) {
+      sidesFiles.set(name, { body, mode: 0o600 });
+      await writeFile(join(workspace, name), body, { flag: "wx", mode: 0o600 });
+    }
+    stage = "sides capture";
+    const sides = await capture(source, home, "conformance-sides.tar.gz", original);
+    stage = "sides review";
+    const sidesResult = await review(home, sides);
+    assert.equal(sidesResult.stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(sidesResult.stdout),
+        expectedReport(sidesFiles, workspaceSidesExpected),
       ),
     );
   } catch {

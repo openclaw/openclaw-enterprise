@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/63209f77-6b54-43b2-a0b9-ff9d850c1dee
+last_updated_session: authoring-run/c5175ef4-210d-43d0-b760-5a13278c8573
 ---
 
 # Gateway backup check flow
@@ -170,13 +170,12 @@ Cleanup precedes output. Review does not select or restore any file.
   recognizes complete names that start with digits, such as `12_items` and `1east`.
   A signed decimal can start with a point and use `e` or `E` with an optional
   sign and at least one exponent digit. A single underscore can separate
-  digits, as in `0<x && (margin >= -.12_50E+3)`. Parentheses can wrap the
-  second comparison or its operands. Punctuation can follow a complete bound,
-  as in `0<x && delay >= 1e-3: check the queue`. When a group wraps the comparison or its right
-  operand, review reads the bound through the closing parenthesis. Both
-  `(elapsed > timeout + 2)` and `elapsed > (timeout ** 2)` qualify.
-  An operator without a following operand or a missing closing parenthesis
-  does not qualify.
+  digits, as in `0<x && (margin >= -.12_50E+3)`. Either side of `>` or `>=`
+  can contain arithmetic, calls or nested parentheses: `0<x && (elapsed + 2 > timeout)`
+  and `0<x && max(base, drift) >= budget + 2` both qualify. Review reads
+  both sides without evaluating them. A missing term or closing parenthesis
+  does not qualify. Punctuation can follow a complete bound, as in
+  `0<x && delay >= 1e-3: check the queue`.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -212,6 +211,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 03:44: Read both sides of a paired comparison before offering a document copy. (authoring-run/c5175ef4-210d-43d0-b760-5a13278c8573 - cc7bb3f1ea75703cf0cc4d6266f41afad2151fc1)
 
 - 2026-12-29 02:38: Read the entire bound inside a grouped comparison. (authoring-run/63209f77-6b54-43b2-a0b9-ff9d850c1dee - b5c65be0081f38f654c5d1ba837907d053e1652d)
 
