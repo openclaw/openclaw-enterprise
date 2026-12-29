@@ -2107,11 +2107,16 @@ export const gatewayImportPreviews = occSchema.table(
     archiveDigest: text("archive_digest").notNull(),
     imageDigest: text("image_digest").notNull(),
     inventoryDigest: text("inventory_digest").notNull(),
+    destinationBindingDigest: text("destination_binding_digest"),
   },
   (table) => [
     primaryKey({
       columns: [table.installationId, table.namespaceId, table.actorId, table.previewId],
     }),
+    check(
+      "gateway_import_preview_destination_binding",
+      sql`${table.destinationBindingDigest} IS NOT NULL AND ${table.destinationBindingDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
     check(
       "gateway_import_preview_shape",
       sql`

@@ -33,13 +33,16 @@ import {
   assertInjectedMigrationRollback,
   discardRetiredGatewaySourcesAcrossCutover,
 } from "../helpers/credential-source-owner-upgrade.ts";
+import { seedLegacyGatewayImport } from "../helpers/gateway-import-preview-upgrade.ts";
 import { assertOAuthTemplateUpgrade } from "../helpers/oauth-template-upgrade.ts";
 import {
   adminEmail,
   adminPassword,
   createConfiguration,
+  createConfiguredAgent,
   request,
   startController,
+  updateConfiguration,
 } from "../helpers/postgres-platform-state.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { withPool } from "../helpers/postgres-database.mjs";
@@ -262,6 +265,7 @@ test(
         ["prepared_github_attempts", "prepared_github_attempts_expired_check"],
         ["oauth_connection_template_versions", "oauth_template_callback_shape"],
         ["installation_agent_system_prompt", "installation_prompt_size"],
+        ["gateway_import_previews", "gateway_import_preview_destination_binding"],
         ["agent_revisions", "agent_revisions_admitted_snapshot"],
         ["agent_revisions", "agent_revisions_credential_deployment"],
         ["agent_revisions", "agent_revisions_deployment_network_grants_valid"],
@@ -295,6 +299,7 @@ test(
         const stored = checks.rows.find((row) => row.stored);
         // Keep immutable history while enforcing current settings and selectors on all new writes.
         const retainedUnsupportedSnapshots = [
+          "gateway_import_preview_destination_binding",
           "agent_revisions_admitted_snapshot",
           "agent_revisions_credential_deployment",
           "agent_revisions_deployment_network_grants_valid",
@@ -1944,6 +1949,7 @@ test(
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
       [163, "preGatewayImportPreviews"],
+      [164, "preGatewayImportDestinationBinding"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2099,6 +2105,113 @@ test(
       subtests.push(subtest);
     }
     await Promise.all(subtests);
+  },
+);
+
+test(
+  "Gateway import upgrades preserve editable Agents and admitted jobs but invalidate unspent previews",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    for (const lineage of ["canonical", "provider"]) {
+      for (const [prefix, history] of [
+        [163, "preGatewayImportPreviews"],
+        [164, "preGatewayImportDestinationBinding"],
+      ]) {
+        await context.test(`${lineage} from ${prefix} receipts`, async (child) => {
+          const db = await historyDatabase(child, fixture, "gateway_preview", { prefix, lineage });
+          const before = await historyReceipts(db.migrator);
+          assert.equal(before.length, prefix);
+
+          // Keep the signed-in session and its Configuration Driver store across migration.
+          // The inner context stops the controller before the outer context drops the database.
+          await child.test("Signed-in Agent and Configuration", async (http) => {
+            const api = await startController(http, { databaseUrl: db.applicationUrl });
+            const namespace = `ns_${randomUUID()}`;
+            await db.app.query(
+              "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'Existing tenant','ready',now())",
+              [namespace],
+            );
+            const { agent, configuration } = await createConfiguredAgent(
+              api,
+              namespace,
+              "Existing Agent",
+            );
+            // The preview table did not exist at count 163.
+            const legacy =
+              prefix === 164 ? await seedLegacyGatewayImport(db.app, namespace) : undefined;
+            assert.deepEqual(await runHistoryMigration(db, "production", "--require-current"), {
+              ok: false,
+              code: "MIGRATION_HISTORY_PENDING",
+            });
+            assert.deepEqual(await runHistoryCommand(db, "production"), { ok: true, history });
+            await assertCompletedHistory(db, before);
+            assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
+              ok: true,
+              history: "completed",
+            });
+
+            const base = `/namespaces/${namespace}`;
+            // Neither an existing Agent nor an old unspent preview authorizes a new import.
+            const refused = await request(api, "POST", `${base}/agents/provision`, {
+              kind: "gatewayImport",
+              requestId: `req_${randomUUID()}`,
+              previewId: legacy?.previewId ?? agent.id,
+              inventoryDigest: legacy?.inventoryDigest ?? "a".repeat(64),
+              optionIds: [],
+              development: true,
+            });
+            assert.equal(refused.status, 409, JSON.stringify(refused));
+            assert.equal(refused.error?.code, "RESOURCE_CONFLICT");
+            assert.match(
+              refused.error?.message ?? "",
+              /confirmed Gateway import preview is unavailable/,
+            );
+            if (legacy) {
+              await legacy.verify();
+              if (lineage === "canonical") {
+                // A full restore must load the consumed legacy row but still reject new unbound rows.
+                const archive = await dumpHistoryArchive(fixture, db);
+                const restored = await restoreHistoryArchive(http, fixture, archive);
+                assert.deepEqual(
+                  await runHistoryCommand(restored, "production", "--require-current"),
+                  { ok: true, history: "completed" },
+                );
+                await legacy.verify(restored.app);
+              }
+            } else {
+              assert.deepEqual(
+                (
+                  await db.app.query(
+                    "SELECT work_id FROM occ.agent_provisioning_work WHERE namespace_id=$1",
+                    [namespace],
+                  )
+                ).rows,
+                [],
+              );
+            }
+
+            const existing = await request(api, "GET", `${base}/agents/${agent.id}`);
+            assert.equal(existing.status, 200);
+            assert.deepEqual(existing.data, agent);
+            const configPath = `${base}/configurations/${configuration.id}`;
+            const saved = await request(api, "GET", configPath);
+            assert.equal(saved.status, 200);
+            assert.deepEqual(saved.data, configuration);
+            const values = { ...configuration.values, tools: ["lookup", "search"] };
+            const updated = await updateConfiguration(api, namespace, configuration.id, values);
+            assert.deepEqual(updated, {
+              ...configuration,
+              generation: configuration.generation + 1,
+              values,
+            });
+            const reloaded = await request(api, "GET", configPath);
+            assert.equal(reloaded.status, 200);
+            assert.deepEqual(reloaded.data, updated);
+          });
+        });
+      }
+    }
   },
 );
 
@@ -4011,6 +4124,7 @@ test(
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
       [163, "preGatewayImportPreviews"],
+      [164, "preGatewayImportDestinationBinding"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -7077,6 +7191,7 @@ test(
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
       [163, "preGatewayImportPreviews"],
+      [164, "preGatewayImportDestinationBinding"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7335,6 +7450,7 @@ test(
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
       [163, "preGatewayImportPreviews"],
+      [164, "preGatewayImportDestinationBinding"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -8196,6 +8312,7 @@ test(
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
       [163, "preGatewayImportPreviews"],
+      [164, "preGatewayImportDestinationBinding"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8276,6 +8393,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [164, "ALTER TABLE"],
                 [163, "ALTER TABLE"],
                 [162, "CREATE FUNCTION"],
                 [161, "ALTER TABLE"],
@@ -8452,6 +8570,13 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preGatewayImportDestinationBinding") {
+          // Fail after invalidating old previews, when the new write constraint is installed.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_constraint WHERE conrelid='occ.gateway_import_previews'::regclass
+            AND conname='gateway_import_preview_destination_binding'
+          ) THEN RETURN; END IF;`;
         } else if (history === "preGatewayImportPreviews") {
           // Abort after the final constraint, so the preview table and its grants roll back too.
           rollbackEvent = "ddl_command_end";

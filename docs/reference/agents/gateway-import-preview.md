@@ -36,7 +36,10 @@ a count of excluded session metadata fields, and excluded row counts by store.
 Agent and shared counts are required. An absent optional store has no count;
 zero means it was present with no excluded rows. Neither table names nor source
 values belong in the response. Apply names the original preview; it does not
-accept replacement counts or a review digest.
+accept replacement counts or a review digest. If the selected Sandbox, Compute
+or Source binding changed after review, obtain a new preview and submit it
+with a new request ID. An exact replay of a committed request returns its
+existing job without reopening the preview.
 
 Before upload, OCC requires durable preview storage. Use PostgreSQL, not in-memory
 state. The selected Compute Driver must support Gateway managed mode because

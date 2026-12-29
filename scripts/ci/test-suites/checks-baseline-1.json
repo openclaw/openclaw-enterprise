@@ -1962,6 +1962,7 @@
     {
       "path": "tests/integration/gateway-import-upload-limit.test.ts",
       "expectedTests": [
+        "Gateway destination commitments round-trip the reviewed Source and Sandbox",
         "Gateway import admits its gzip ceiling to the authorized pre-upload check",
         "Gateway import reports an unusable destination before upload",
         "Gateway import Fetch requires the HTTP listener without reading the backup"

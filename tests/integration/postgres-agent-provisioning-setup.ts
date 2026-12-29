@@ -16,6 +16,11 @@ import type {
   ComputeDriver,
   ProvisionAgentBody,
 } from "../../packages/contracts/src/index.ts";
+import {
+  gatewayImportDestinationBinding,
+  gatewayImportDestinationDigest,
+  requireGatewayImportSource,
+} from "../../packages/occ/src/gateway-import-destination.ts";
 import type {
   AgentProvisioningRecord,
   PostgresPlatformState,
@@ -165,6 +170,27 @@ export async function createModelSource(
   );
   assert.equal(created.status, 201, JSON.stringify(created.body));
   return created.data.id;
+}
+
+/** Freeze the same metadata as the producer for an API-enrolled Source. Never read its value. */
+export async function importDestinationDigest(
+  fixture: Fixture,
+  namespaceId: string,
+  sourceId: string,
+) {
+  const source = required(
+    await fixture.state.read((view) =>
+      view.credentialSources.findCredentialSource(namespaceId, sourceId),
+    ),
+  );
+  assert.equal(source.state, "ready");
+  return gatewayImportDestinationDigest(
+    gatewayImportDestinationBinding(
+      namespaceId,
+      requireGatewayImportSource(source),
+      required(fixture.sandboxDriver),
+    ),
+  );
 }
 
 export function provisioningBody(

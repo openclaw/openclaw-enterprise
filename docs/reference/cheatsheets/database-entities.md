@@ -749,6 +749,7 @@ Stores one actor’s single-use Gateway import preview, not the archive.
 - `installation_id`, `namespace_id`, `actor_id`, `preview_id`
 - `expires_at`, `staging_retained_until`, `consumed_at`
 - `name`, `configuration`, `source_id`, `model_provider_id`
+- `destination_binding_digest` (reviewed Sandbox identity and Source binding)
 - `compute_id`, `compute_implementation`, `restore_id`
 - `archive_digest`, `image_digest`, `inventory_digest`
 

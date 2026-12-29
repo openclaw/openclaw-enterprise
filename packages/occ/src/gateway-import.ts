@@ -29,6 +29,7 @@ export interface FrozenGatewayImportPreview extends GatewayImportPreviewKey {
   readonly sourceId: string;
   readonly modelProviderId?: string;
   readonly compute: Readonly<Pick<ComputeDriver, "id" | "implementation">>;
+  readonly destinationBindingDigest: string;
   readonly restoreId: string;
   readonly imageDigest: string;
   readonly archiveDigest: string;

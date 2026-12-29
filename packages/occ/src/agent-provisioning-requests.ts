@@ -1,4 +1,9 @@
 import { importConfigurationEffect } from "./import-configuration-effect.ts";
+import {
+  gatewayImportDestinationBinding,
+  gatewayImportDestinationDigest,
+  requireGatewayImportSource,
+} from "./gateway-import-destination.ts";
 import { createGatewayImportProducer } from "./gateway-import-producer.ts";
 import {
   requireCredentialDelivery,
@@ -24,6 +29,7 @@ import {
   type Agent,
   type AgentNetworkProxy,
   type ComputeDriver,
+  type CredentialSource,
   type AuditEvent,
   type BackendRef,
   type HarnessAuthBinding,
@@ -192,6 +198,21 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     ) => Readonly<OpenClawConfigurationDocument>;
   };
 
+  function requireReviewedDestination(
+    preview: FrozenGatewayImportPreview,
+    authorizedSource: Readonly<CredentialSource>,
+  ) {
+    const source = requireGatewayImportSource(authorizedSource);
+    const sandbox = sandboxPolicy.sandboxDriver();
+    const binding =
+      sandbox && gatewayImportDestinationBinding(preview.namespaceId, source, sandbox);
+    if (!binding || gatewayImportDestinationDigest(binding) !== preview.destinationBindingDigest) {
+      throw new ResourceStateConflictError(
+        "The reviewed Gateway import destination changed. Obtain a new preview and submit it with a new request ID.",
+      );
+    }
+  }
+
   async function replayProvisioning(
     state: PlatformUnitOfWork,
     principalId: string,
@@ -263,17 +284,18 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       if (!preview) {
         throw new ResourceStateConflictError(GATEWAY_IMPORT_PREVIEW_UNAVAILABLE);
       }
-      if (preview.inventoryDigest !== body.inventoryDigest) {
-        throw new ResourceStateConflictError(
-          "No current confirmed Gateway import matches this request.",
-        );
-      }
-      await harnessOperations.authorizeModelSource(
+      const source = await harnessOperations.authorizeModelSource(
         state,
         principalId,
         namespaceId,
         preview.sourceId,
       );
+      requireReviewedDestination(preview, source);
+      if (preview.inventoryDigest !== body.inventoryDigest) {
+        throw new ResourceStateConflictError(
+          "No current confirmed Gateway import matches this request.",
+        );
+      }
       return { preview };
     }
     const lookup = await transactions.transact(
@@ -623,7 +645,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       // Provisioning creates the Agent before it has tool sources. Bind the account
       // on the saved Agent after the initial install.
       await validatePluginCredentialSources(driver, plugins, [], undefined, undefined, releases);
-      await authorizeProvisioningSources(
+      const modelSource = await authorizeProvisioningSources(
         state,
         principalId,
         namespace.id,
@@ -693,6 +715,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           gatewayImport.preview,
           runtimeCredentials.runtimeCredentialComputeDriver("provision"),
         );
+        requireReviewedDestination(gatewayImport.preview, modelSource);
         const consumed = await state.provisioning.consumeGatewayImportPreview(
           gatewayImport.preview,
         );

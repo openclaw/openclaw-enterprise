@@ -124,8 +124,8 @@ export async function openShellDelivery(
   context: TestContext,
   userNamespaces: boolean,
   gatewayClient?: OpenShellGatewayClient,
+  installation = buildSandboxInstallation(),
 ) {
-  const installation = buildSandboxInstallation();
   Object.assign(installation.drivers, {
     token_service: { id: "occ", configuration: {} },
     credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },

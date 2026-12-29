@@ -687,6 +687,10 @@
     {
       "path": "tests/integration/postgres-agent-provisioning-import-recovery.test.ts",
       "expectedTests": [
+        "a newly selected Sandbox cannot read or apply the reviewed Gateway preview",
+        "Gateway Apply refuses a compatible Sandbox selected while file selection is in flight",
+        "refused Gateway selection rechecks the Source purpose changed during review",
+        "Gateway Apply spends the preview only if Source metadata still matches after selection",
         "Gateway import refuses an unsupported Configuration recovery owner before consuming its preview",
         "a refused Gateway import selection leaves the preview available for corrected choices",
         "Apply requires a new preview when the confirmation expired before lookup",

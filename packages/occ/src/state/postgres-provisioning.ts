@@ -298,9 +298,10 @@ export function postgresProvisioning(
   ): Promise<FrozenGatewayImportPreview | undefined> {
     const where = `installation_id = $1 AND namespace_id = $2 AND actor_id = $3
       AND preview_id = $4 AND consumed_at IS NULL AND expires_at > clock_timestamp()
-      AND staging_retained_until > clock_timestamp()`;
+      AND staging_retained_until > clock_timestamp() AND destination_binding_digest IS NOT NULL`;
     const fields = `expires_at, staging_retained_until, name, configuration, source_id, model_provider_id,
-      compute_id, compute_implementation, restore_id, archive_digest, image_digest, inventory_digest`;
+      compute_id, compute_implementation, restore_id, archive_digest, image_digest, inventory_digest,
+      destination_binding_digest`;
     const rows = decodeQueryRows(
       await client.query(
         consume
@@ -330,6 +331,7 @@ export function postgresProvisioning(
       archiveDigest: text(row, "archive_digest"),
       imageDigest: text(row, "image_digest"),
       inventoryDigest: text(row, "inventory_digest"),
+      destinationBindingDigest: text(row, "destination_binding_digest"),
     };
   }
 
@@ -464,8 +466,9 @@ export function postgresProvisioning(
       await client.query(
         `INSERT INTO occ.gateway_import_previews (installation_id, namespace_id, actor_id, preview_id,
           expires_at, staging_retained_until, name, configuration, source_id, model_provider_id,
-          compute_id, compute_implementation, restore_id, archive_digest, image_digest, inventory_digest)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16)`,
+          compute_id, compute_implementation, restore_id, archive_digest, image_digest, inventory_digest,
+          destination_binding_digest)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
         [
           preview.installationId,
           preview.namespaceId,
@@ -483,6 +486,7 @@ export function postgresProvisioning(
           preview.archiveDigest,
           preview.imageDigest,
           preview.inventoryDigest,
+          preview.destinationBindingDigest,
         ],
       );
     },

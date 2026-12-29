@@ -9,8 +9,9 @@ import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
 } from "../../packages/contracts/src/api/resources.ts";
+import type { ComputeImportPreview } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
-import { PostgresWorkQueue } from "../../packages/occ/src/index.ts";
+import { OpenClawController, PostgresWorkQueue } from "../../packages/occ/src/index.ts";
 import { signInToControllerApp } from "../helpers/auth-session.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { controllerIAMConfiguration } from "../helpers/default-users-iam.ts";
@@ -21,6 +22,7 @@ import { createHarnessConfiguration } from "../helpers/harness-configuration.ts"
 import {
   createFixture,
   createModelSource,
+  importDestinationDigest,
   provisioningError,
   provisioningBody,
   readPendingEffect,
@@ -32,6 +34,7 @@ import {
 import { openShellDelivery } from "./postgres-agent-provisioning-dependency-cases.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 import { importStorage } from "./postgres-agent-provisioning-import-storage.ts";
+import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 interface ImportFixtureOptions {
@@ -109,6 +112,7 @@ async function prepareImport(
     namespaceId: ns,
     actorId,
     sourceId,
+    destinationBindingDigest: await importDestinationDigest(fixture, ns, sourceId),
     previewId: "preview:" + randomUUID(),
     restoreId: randomUUID(),
     expiresAt: deadlines.expires.toISOString(),
@@ -231,6 +235,258 @@ async function admitted(t: TestContext, options: ImportFixtureOptions = {}) {
   };
 }
 const options = { ...requiresPostgres, timeout: 60_000 };
+
+async function replacementSandbox(t: TestContext) {
+  const installation = buildSandboxInstallation();
+  const id = "alternate-openshell-sandbox";
+  installation.drivers.sandbox.id = id;
+  required(installation.backend[0]).drivers.sandbox = id;
+  return openShellDelivery(t, true, undefined, installation);
+}
+
+// These cases start at the verified-metadata handoff. They exercise authenticated
+// routes and PostgreSQL, not archive processing or physical staging.
+test(
+  "a newly selected Sandbox cannot read or apply the reviewed Gateway preview",
+  options,
+  async (t) => {
+    const reviewed = await prepareImport(t, { retentionSeconds: 120 });
+    const openShell = await replacementSandbox(t);
+    const alternateId = required(openShell.sandboxDriver).id;
+    const compute = createRuntimeComputeDriver(openShell);
+    const privateCall = t.mock.fn(async (): Promise<never> => {
+      throw new Error("This peer has no staging");
+    });
+    const previewPeer: ComputeImportPreview = {
+      read: privateCall,
+      reserve: privateCall,
+      stage: privateCall,
+      discard: privateCall,
+    };
+    Object.assign(compute, { importPreview: previewPeer });
+    compute.selectInitialStateWorkspace = privateCall;
+    compute.verifyInitialStateReceipts = privateCall;
+
+    // A second API opens the same database with another real Sandbox registration.
+    // The actor, Compute registration and Source have not changed.
+    const next = await createFixture(t, {
+      openShell,
+      computeDriver: compute,
+      configurationDriver: reviewed.backend.driver,
+    });
+    const { ns, preview, body, provision } = reviewed;
+    assert.equal(required(next.sandboxDriver).id, alternateId);
+    assert.notEqual(required(reviewed.fixture.sandboxDriver).id, alternateId);
+    const path = `/namespaces/${ns}/agents/import-preview/${preview.previewId}`;
+    const get = await next.request("GET", path);
+    assertApiError(get, 409, "RESOURCE_CONFLICT");
+    assert.equal(
+      privateCall.mock.callCount(),
+      0,
+      "changed Sandbox must not reach private evidence",
+    );
+    assert.equal(provisioningError(get).details?.[0]?.message, "changed");
+    const apply = await next.request("POST", provision, { body });
+    assertApiError(apply, 409, "RESOURCE_CONFLICT");
+    assert.match(provisioningError(apply).message, /destination changed/i);
+    assert.equal(privateCall.mock.callCount(), 0);
+    assert.deepEqual(
+      await next.state.read((s) => s.provisioning.findGatewayImportPreview(preview)),
+      preview,
+    );
+    assert.deepEqual(await storedProvisioningCounts(next.pool, ns), { jobs: 0, agents: 0 });
+  },
+);
+
+test(
+  "Gateway Apply refuses a compatible Sandbox selected while file selection is in flight",
+  options,
+  async (t) => {
+    const { fixture, compute, ns, preview, body, provision } = await prepareImport(t, {
+      retentionSeconds: 120,
+    });
+    const alternate = await replacementSandbox(t);
+    const entered = callbackGate("file selection to start");
+    const release = Promise.withResolvers<void>();
+    const select = required(compute.selectInitialStateWorkspace).bind(compute);
+    compute.selectInitialStateWorkspace = async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return select(...args);
+    };
+    // Observe the receiver of the real route call, not its implementation or result.
+    // Change the live registry on that API, not the Sandbox ID in a stored row.
+    const calls = t.mock.method(OpenClawController.prototype, "provisionAgent");
+    const pending = fixture.request("POST", provision, { body });
+    try {
+      await entered.reached();
+      const api = required(calls.mock.calls[0]).this;
+      assert.ok(api instanceof OpenClawController);
+      assert.equal(api.selectedDriver("sandbox").id, required(fixture.sandboxDriver).id);
+      api.installDriver(required(alternate.sandboxRegistration), ["sandbox"]);
+      assert.equal(api.selectedDriver("sandbox").id, required(alternate.sandboxDriver).id);
+      assert.notEqual(api.selectedDriver("sandbox").id, required(fixture.sandboxDriver).id);
+    } finally {
+      release.resolve();
+      const result = await pending;
+      if (result.status === 202) {
+        fixture.cancelQueuedWorkAtTeardown(
+          fixture.readResponse(AgentProvisioningResponse, result).data.provisioning.workId,
+          "Sandbox binding case complete",
+        );
+      }
+    }
+    const refused = await pending;
+    assertApiError(refused, 409, "RESOURCE_CONFLICT");
+    assert.match(provisioningError(refused).message, /destination changed/i);
+    assert.deepEqual(
+      await fixture.state.read((s) => s.provisioning.findGatewayImportPreview(preview)),
+      preview,
+    );
+    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 0, agents: 0 });
+  },
+);
+
+test(
+  "refused Gateway selection rechecks the Source purpose changed during review",
+  options,
+  async (t) => {
+    const { fixture, compute, ns, sourceId, preview, body, provision } = await prepareImport(t, {
+      retentionSeconds: 120,
+    });
+    const selects = callbackGate("the reviewed preview to enter selection");
+    const release = Promise.withResolvers<void>();
+    const refusalOnly = t.mock.fn(async (): Promise<never> => {
+      selects.resolve();
+      await release.promise;
+      throw new Error("This peer has no staging");
+    });
+    compute.selectInitialStateWorkspace = refusalOnly;
+    const path = `/namespaces/${ns}/credential-sources/${sourceId}`;
+    const pending = fixture.request("POST", provision, { body });
+    try {
+      await selects.reached();
+      // The owner changes the purpose through the API. The same ready static Source
+      // is still present; this is not expiry, deletion or loss of the actor's grant.
+      const updated = await fixture.request("PATCH", path, {
+        body: { config: { provider_preset: "codex-pat" } },
+      });
+      assert.equal(updated.status, 200, JSON.stringify(updated.body));
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    const assertChangedSource = (result: Awaited<typeof pending>) => {
+      assertApiError(result, 409, "RESOURCE_CONFLICT");
+      assert.match(
+        provisioningError(result).message,
+        /ready static Source with the OpenAI provider preset/,
+      );
+    };
+    assertChangedSource(await pending);
+    // An Apply after the change must stop before entering private selection.
+    assertChangedSource(await fixture.request("POST", provision, { body }));
+    assert.equal(refusalOnly.mock.callCount(), 1);
+    assert.deepEqual(
+      await fixture.state.read((s) => s.provisioning.findGatewayImportPreview(preview)),
+      preview,
+    );
+    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 0, agents: 0 });
+  },
+);
+
+test(
+  "Gateway Apply spends the preview only if Source metadata still matches after selection",
+  options,
+  async (t) => {
+    const { fixture, compute, ns, sourceId, preview, body, provision } = await prepareImport(t, {
+      retentionSeconds: 120,
+    });
+    const select = required(compute.selectInitialStateWorkspace).bind(compute);
+    const entered = callbackGate("selection of the reviewed destination");
+    const release = Promise.withResolvers<void>();
+    let selections = 0;
+    compute.selectInitialStateWorkspace = async (...args) => {
+      selections++;
+      entered.resolve();
+      await release.promise;
+      return select(...args);
+    };
+    const current = required(
+      await fixture.state.read((s) => s.credentialSources.findCredentialSource(ns, sourceId)),
+    );
+    assert.ok(current.type === "static");
+    assert.equal(current.config.provider_preset, "openai");
+
+    // Exercise the Source repository's opaque, nonsecret configuration contract.
+    // This is an owner metadata write, not an HTTP lifecycle setting for the native TokenService.
+    const setMetadata = async (config: Readonly<Record<string, string>>) => {
+      const saved = required(
+        await fixture.state.transact((s) =>
+          s.credentialSources.updateCredentialSourceConfig(ns, sourceId, config),
+        ),
+      );
+      assert.ok(saved.type === "static");
+      assert.equal(saved.state, "ready");
+      assert.deepEqual(saved.config, config);
+    };
+    const apply = async () => {
+      const response = await fixture.request("POST", provision, { body });
+      if (response.status === 202) {
+        const accepted = fixture.readResponse(AgentProvisioningResponse, response);
+        fixture.cancelQueuedWorkAtTeardown(
+          accepted.data.provisioning.workId,
+          "Binding case complete",
+        );
+      }
+      return response;
+    };
+    const pending = apply();
+    try {
+      await entered.reached();
+      await setMetadata({ ...current.config, owner_revision: "2" });
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    const refused = (response: Awaited<typeof pending>) => {
+      assertApiError(response, 409, "RESOURCE_CONFLICT");
+      assert.match(provisioningError(response).message, /destination changed/i);
+    };
+    const first = await pending;
+    if (first.status === 202) {
+      // A pre-fix acceptance counts only if PostgreSQL actually spent the preview and queued its job.
+      const work = fixture.readResponse(AgentProvisioningResponse, first).data.provisioning;
+      assert.ok(await fixture.state.read((s) => s.provisioning.findByWorkId(work.workId)));
+      assert.equal(
+        await fixture.state.read((s) => s.provisioning.findGatewayImportPreview(preview)),
+        undefined,
+      );
+      assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 1, agents: 0 });
+    }
+    assert.equal(first.status, 409, "a changed Source binding must not be consumed");
+    refused(first);
+    refused(await apply());
+    assert.equal(selections, 1, "the second Apply must not enter private selection");
+    assert.deepEqual(
+      await fixture.state.read((s) => s.provisioning.findGatewayImportPreview(preview)),
+      preview,
+    );
+    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 0, agents: 0 });
+
+    // The same actor, Source, Sandbox, request and choices still work when the reviewed
+    // metadata matches exactly. Only this admission may queue work or consume the row.
+    await setMetadata(current.config);
+    const accepted = await apply();
+    assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
+    assert.equal(
+      await fixture.state.read((s) => s.provisioning.findGatewayImportPreview(preview)),
+      undefined,
+    );
+    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 1, agents: 0 });
+    assert.equal(selections, 2);
+  },
+);
 
 test(
   "Gateway import refuses an unsupported Configuration recovery owner before consuming its preview",

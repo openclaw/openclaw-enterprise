@@ -434,6 +434,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 163 && completedCount > 163) {
     return "preGatewayImportPreviews";
   }
+  if (count === 164 && completedCount > 164) {
+    return "preGatewayImportDestinationBinding";
+  }
   if (count === completedCount) {
     return "completed";
   }

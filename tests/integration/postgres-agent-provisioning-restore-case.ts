@@ -16,6 +16,7 @@ import { callbackGate, waitFor, within } from "../helpers/wait-for.ts";
 import {
   claimProvisioningWork,
   handedOff,
+  importDestinationDigest,
   provisioningError,
   readPendingEffect,
   required,
@@ -50,6 +51,7 @@ export async function exerciseGatewayImportHandoff(
       name: `Restored ${randomUUID().slice(0, 8)}`,
       configuration: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-5") },
       sourceId,
+      destinationBindingDigest: await importDestinationDigest(fixture, namespaceId, sourceId),
       compute: owner,
       restoreId: randomUUID(),
       archiveDigest: "a".repeat(64),

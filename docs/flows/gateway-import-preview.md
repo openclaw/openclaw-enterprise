@@ -1,7 +1,7 @@
 ---
 created: "2026-12-28"
 updated: "2026-12-29"
-last_updated_session: authoring-run/d6e8ae4b-d187-42db-9446-081418f0a9d5
+last_updated_session: "authoring-run/910a1a1b-cc53-43f7-8994-122ecc4d8b62"
 ---
 
 # Gateway import preview flow
@@ -82,7 +82,8 @@ It validates `sourceReview` before returning Compute's commitment and exclusion
 counts. Table names, source values and the underlying history stay private.
 Only allowed preferences can enter the destination Configuration.
 
-The final transaction rechecks the binding and writes the preview through
+The final transaction rechecks the verified target and saves a digest of its Sandbox
+identity and Source binding with the other preview pins through
 `packages/occ/src/state/postgres-provisioning.ts:insertGatewayImportPreview`.
 PostgreSQL stages the mutation audit on the same unit of work. Only an
 acknowledged commit queues it for delivery as a success. Neither the preview
@@ -96,8 +97,9 @@ preview. Compute still owns expiry and retries unresolved cleanup after a crash.
 
 `packages/occ/src/gateway-import-producer.ts:getGatewayImportPreview` finds the
 unused preview by Installation, Namespace, actor and preview ID. It reauthorizes
-the frozen Source, reads immutable evidence from the selected Compute Driver,
-and rechecks the preview, expiry and binding before disclosure. Compute owns
+the Source and compares the [destination binding](../../packages/occ/src/gateway-import-destination.ts)
+and Compute identity with the stored pins before reading private evidence. It
+rechecks the preview, expiry and binding before disclosure. Compute owns
 the immutable omission evidence; PostgreSQL does not store the review or its
 source data. GET does not renew the reservation. [Provisioning](agent-provisioning.md) owns later Apply.
 
@@ -120,6 +122,8 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 07:21: Identify the destination binding frozen with the preview and checked on GET. (authoring-run/910a1a1b-cc53-43f7-8994-122ecc4d8b62 - 4a825400ead747c3da7f14a4baf7150952751ffb)
 
 - 2026-12-29 05:38: Trace Fetch refusal before reservation and the HTTP listener remedy. (authoring-run/d6e8ae4b-d187-42db-9446-081418f0a9d5 - 33434f9e6f)
 

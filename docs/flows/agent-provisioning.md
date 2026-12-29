@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-29"
-last_updated_session: "authoring-run/c1276a2f-cf6a-4f2d-b069-84ea1fef9fd1"
+last_updated_session: "authoring-run/910a1a1b-cc53-43f7-8994-122ecc4d8b62"
 ---
 
 # Agent provisioning flow
@@ -78,19 +78,21 @@ workspace, execution mode and Harness authentication. It rejects cross-Namespace
 references and missing or `runtime` authentication. A taken Agent name returns
 `409`.
 
-Before Channel calls and writes, `validateProvisioningModel` checks current routes. The API and [worker](../../apps/controller/src/worker.ts) share Box's whole-Agent route callback, `agentModelGrant`. Template edits can block queued work, not status. Replay rechecks grants.
+Before Channel calls or writes, `validateProvisioningModel` checks routing. API and [worker](../../apps/controller/src/worker.ts) use Box’s `agentModelGrant` for the whole Agent. Template edits can block work, not status. Replay rechecks grants.
 [Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
 rechecks the saved Agent before delivery.
 
 Configuration checks precede Channel validation. Each Slack app or bot token needs a ready static [Gateway Source](../reference/drivers/kubernetes-compute/gateway-credentials.md) and the caller's exact `operate` permission. After TokenService resolves it, OCC rechecks provisioning authority, Source ownership and delivery support. The Slack Driver checks roles and authenticates bot tokens. Credential versions remain unpinned; queued work does not revalidate Slack credentials.
 
-Before queueing, OCC validates Namespace repository selections. Like Agent creation, admission and retry return `409` for undeliverable bindings, including Sandbox repositories ([Compute admission](../reference/drivers/compute-admission.md)). For initial workspace files, Compute delegates to the selected Sandbox's required `validateWorkspaceSetup` or refuses unsupported placement before staging. Deployment checks Harness topology.
+OCC checks Namespace repository selections. Admission and retry refuse undeliverable bindings, including Sandbox repositories, with `409` ([Compute admission](../reference/drivers/compute-admission.md)). Before staging workspace files, Compute calls the selected Sandbox’s `validateWorkspaceSetup` or refuses unsupported placement. Deployment checks Harness topology.
 
-OCC stores the request and fingerprint in `agent_provisioning_work`, then queues `controller_work` with `work_kind = 'provisioning'`. For the same actor, Namespace and request ID, identical inputs return existing work; changed inputs conflict.
+OCC saves the request and fingerprint in `agent_provisioning_work` and queues `controller_work` of kind `provisioning`. Within an actor and Namespace, identical requests replay; changed inputs conflict.
 
-Gateway import checks for committed work under the Namespace lock before selection and again if Compute refuses. Only a current matching preview permits corrected choices. [PostgreSQL](../../packages/occ/src/state/postgres-provisioning.ts) checks consumption, preview expiry and staging retention on lookup and again when admission spends the preview. If unavailable, Apply requires a new preview and request ID. Bundled Compute Drivers cannot supply protected selection.
+Gateway import checks committed work under the Namespace lock before selection and on Compute refusal. Exact replay needs no staging. New Apply compares the authorized Source binding and selected Sandbox and Compute before sending choices. Correct choices only on a live, matching preview.
 
-`202`: `data.provisioning` gives the work ID and status URL. Public progress includes result IDs and safe errors, never input values or backend credentials.
+At [consumption](../../packages/occ/src/state/postgres-provisioning.ts), OCC compares the locked Source and current Drivers again. PostgreSQL checks both deadlines and commits consumption with the job. Preview loss or destination drift requires a new preview and request ID. Bundled Compute cannot supply protected selection.
+
+`202`: `data.provisioning` contains the work ID and status URL. Progress excludes input values and backend credentials.
 
 ### 3. The worker creates resources and credentials
 
@@ -191,6 +193,8 @@ Requests have no delete API; Agent deletion removes its requests. Agent-less req
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 07:21: Trace destination checks before selection and consumption. (authoring-run/910a1a1b-cc53-43f7-8994-122ecc4d8b62 - 4a825400ead747c3da7f14a4baf7150952751ffb)
 
 - 2026-12-29 06:41: Distinguish expired Apply from correctable choices and trace terminal deadline reads. (authoring-run/c1276a2f-cf6a-4f2d-b069-84ea1fef9fd1 - 25bbfd8c2c40da64cb5f601c45cf77b8046d0d0f)
 

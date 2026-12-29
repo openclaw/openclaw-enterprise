@@ -15,6 +15,7 @@ import {
   createFixture,
   createModelSource,
   handedOff,
+  importDestinationDigest,
   required,
   type FixtureOptions,
 } from "./postgres-agent-provisioning-setup.ts";
@@ -55,13 +56,15 @@ export async function exerciseClaimedGatewayRepair(
   });
   const { id: namespaceId } = await fixture.bootstrapNamespace();
   storage.bind(namespaceId);
+  const sourceId = await createModelSource(fixture, namespaceId, "openai");
   const preview: FrozenGatewayImportPreview = {
     installationId: required(
       await fixture.state.read((view) => view.installations.getInstallation()),
     ).id,
     actorId: await fixture.administratorPrincipalId(),
     namespaceId,
-    sourceId: await createModelSource(fixture, namespaceId, "openai"),
+    sourceId,
+    destinationBindingDigest: await importDestinationDigest(fixture, namespaceId, sourceId),
     compute: { id: compute.id, implementation: compute.implementation },
     previewId: `preview:${randomUUID()}`,
     restoreId: randomUUID(),

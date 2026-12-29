@@ -14,6 +14,7 @@ import { waitFor, within } from "../helpers/wait-for.ts";
 import {
   createFixture,
   createModelSource,
+  importDestinationDigest,
   readPendingEffect,
   required,
   type FixtureOptions,
@@ -83,6 +84,7 @@ export async function exerciseSettledConfigurationExpiry(
     installationId: installation.id,
     actorId,
     sourceId,
+    destinationBindingDigest: await importDestinationDigest(fixture, namespaceId, sourceId),
     name: "Settled import",
     previewId: `preview:${randomUUID()}`,
     restoreId: randomUUID(),

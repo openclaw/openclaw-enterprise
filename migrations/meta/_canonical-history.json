@@ -1313,6 +1313,14 @@
       "tag": "0166_gateway_import_previews",
       "breakpoints": true,
       "sha256": "c79f7dcc37e1e8106f3731d0e3a982d9a515b5f13b77e0c8d93512e0014a0f5c"
+    },
+    {
+      "idx": 167,
+      "version": "7",
+      "when": 1787000000167,
+      "tag": "0167_gateway_import_destination_binding",
+      "breakpoints": true,
+      "sha256": "e9e7b681a7b51c9d3e6a10624aa2f6211ace7ac232b3715b94761e31d41c8a32"
     }
   ],
   "initialSchemaStates": {
@@ -2340,7 +2348,8 @@
     "preAgentSystemPrompt": "ea487c76f01190bb5fdf7ad640643ade679a52e92fe5e29b8715674b917ee3aa",
     "preRepositoryMetadataReads": "0918fc6f3869dff37aa1bf0b3616887110cb77d9d473af7be6426d68ef0d3f28",
     "preGatewayImportPreviews": "4a35399b6925a03d331bafa961b395976dd3d764ddde169cd800a8b6164a04d4",
-    "completed": "ae35f67f6f0c9e2521d3fa9b8ba0ffbd0c6f899c856e42927ec10c7d7f7da1af"
+    "preGatewayImportDestinationBinding": "ae35f67f6f0c9e2521d3fa9b8ba0ffbd0c6f899c856e42927ec10c7d7f7da1af",
+    "completed": null
   },
   "ledgerCatalogs": {
     "initialized": "62946da6b1fc2b06df09e97dda4cf1831f170a2f3d5ff35a9f107af206c425dc",
