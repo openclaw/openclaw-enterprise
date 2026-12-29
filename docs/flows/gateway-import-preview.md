@@ -82,7 +82,8 @@ It validates `sourceReview` before returning Compute's commitment and exclusion
 counts. Table names, source values and the underlying history stay private.
 Only allowed preferences can enter the destination Configuration.
 
-The final transaction rechecks the binding and writes the preview through
+The final transaction rechecks the verified target and saves a digest of its Sandbox
+identity and Source binding with the other preview pins through
 `packages/occ/src/state/postgres-provisioning.ts:insertGatewayImportPreview`.
 PostgreSQL stages the mutation audit on the same unit of work. Its affected resource
 is the Namespace, with the preview ID in the event details. Its authorization
@@ -97,9 +98,14 @@ preview. Compute still owns expiry and retries unresolved cleanup after a crash.
 ### 3. Read or refuse without changing custody
 
 `packages/occ/src/gateway-import-producer.ts:getGatewayImportPreview` finds the
-unused preview by Installation, Namespace, actor and preview ID. It reauthorizes
-the frozen Source, reads immutable evidence from the selected Compute Driver,
-and rechecks the preview, expiry and binding before disclosure. Compute owns
+unused preview by Installation, Namespace, actor and preview ID. The repository
+excludes previews without a destination digest from both lookup and consumption.
+It keeps their original restore pins, spent status and deadlines for Compute: an
+unspent preview expires at `expires_at`; spent staging uses the original
+`staging_retained_until` deadline. Neither deadline grants access. OCC reauthorizes
+the Source and compares the [destination binding](../../packages/occ/src/gateway-import-destination.ts)
+and Compute identity with the stored pins before reading private evidence. It
+rechecks the preview, expiry and binding before disclosure. Compute owns
 the immutable omission evidence; PostgreSQL does not store the review or its
 source data. GET does not renew the reservation. [Provisioning](agent-provisioning.md) owns later Apply.
 
@@ -124,6 +130,10 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 ## Changelog
 
 - 2026-12-29 17:59: Distinguish the preview mutation target from its authorization. (authoring-run/671baefa-1a77-461f-a4b2-b05f5068ee8c - 4bd98ee506)
+
+- 2026-12-29 07:44: Distinguish preview admission from the evidence retained for staging retirement. (authoring-run/08f5146c-adbe-435b-a665-14ed7e3b939b - 24200fcb8f29a4d9a84fdef097e4ac83f795a7bc)
+
+- 2026-12-29 07:21: Identify the destination binding frozen with the preview and checked on GET. (authoring-run/910a1a1b-cc53-43f7-8994-122ecc4d8b62 - 4a825400ead747c3da7f14a4baf7150952751ffb)
 
 - 2026-12-29 05:38: Trace Fetch refusal before reservation and the HTTP listener remedy. (authoring-run/d6e8ae4b-d187-42db-9446-081418f0a9d5 - 33434f9e6f)
 

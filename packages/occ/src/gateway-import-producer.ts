@@ -5,7 +5,6 @@ import {
   GatewayImportReport,
   GatewayImportSourceReview,
   GatewayImportTarget,
-  SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   isGatewayConfigurationRecovery,
   isName,
   validateConfiguration,
@@ -43,6 +42,11 @@ import {
   supportsGatewayImportSelection,
   type FrozenGatewayImportPreview,
 } from "./gateway-import.ts";
+import {
+  gatewayImportDestinationBinding,
+  gatewayImportDestinationDigest,
+  requireGatewayImportSource,
+} from "./gateway-import-destination.ts";
 import { freezeGatewayImportPreview } from "./gateway-import-freeze.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
@@ -312,21 +316,9 @@ export function createGatewayImportProducer(
     if (ns.status !== "ready") {
       throw new NamespaceNotReadyError();
     }
-    const source = await d.harness.authorizeModelSource(
-      state,
-      actorId,
-      namespaceId,
-      target.sourceId,
+    const source = requireGatewayImportSource(
+      await d.harness.authorizeModelSource(state, actorId, namespaceId, target.sourceId),
     );
-    if (
-      source.type !== "static" ||
-      source.connectionTemplateId !== undefined ||
-      source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] !== "openai"
-    ) {
-      throw new ResourceStateConflictError(
-        "Gateway import requires a ready static Source with the OpenAI provider preset.",
-      );
-    }
     await refuseTakenAgentName(state, namespaceId, target.name);
     const compute = computeDriver();
     const sandbox = d.sandboxPolicy.sandboxDriver();
@@ -391,16 +383,7 @@ export function createGatewayImportProducer(
       target: {
         ...owner,
         ...target,
-        sandbox: { id: sandbox.id, implementation: sandbox.implementation },
-        sourceBindingDigest: hash({
-          sourceId: source.id,
-          namespaceId,
-          type: source.type,
-          createdAt: source.createdAt,
-          tokenServiceInstanceId: source.tokenServiceInstanceId,
-          config: source.config,
-          backendRef: source.backendRef,
-        }),
+        ...gatewayImportDestinationBinding(namespaceId, source, sandbox),
       },
     };
   }
@@ -598,6 +581,7 @@ export function createGatewayImportProducer(
           sourceId: data.sourceId,
           configuration: { ...config },
           compute: { id: compute.id, implementation: compute.implementation },
+          destinationBindingDigest: gatewayImportDestinationDigest(target),
           expiresAt: data.expiresAt,
           stagingRetainedUntil: reservation.stagingRetainedUntil,
           restoreId: reservation.restoreId,
@@ -640,6 +624,7 @@ export function createGatewayImportProducer(
       );
       const { target, compute } = requireAvailable(destination);
       if (
+        preview.destinationBindingDigest !== gatewayImportDestinationDigest(target) ||
         preview.compute.id !== compute.id ||
         preview.compute.implementation !== compute.implementation
       ) {

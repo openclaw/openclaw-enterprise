@@ -744,11 +744,12 @@ Queues and tracks Namespace and Agent lifecycle changes, provisioning and deploy
 
 ### `gateway_import_previews`
 
-Stores one actor’s single-use Gateway import preview, not the archive.
+Single-use, actor-scoped preview pins, not archives. Unbound rows support retirement only.
 
 - `installation_id`, `namespace_id`, `actor_id`, `preview_id`
 - `expires_at`, `staging_retained_until`, `consumed_at`
 - `name`, `configuration`, `source_id`, `model_provider_id`
+- `destination_binding_digest` (reviewed Sandbox identity and Source binding)
 - `compute_id`, `compute_implementation`, `restore_id`
 - `archive_digest`, `image_digest`, `inventory_digest`
 

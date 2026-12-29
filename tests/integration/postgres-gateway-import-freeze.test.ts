@@ -13,7 +13,13 @@ import { withBoundedTeardown } from "../helpers/bounded-teardown.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
-import { createFixture, createModelSource, required } from "./postgres-agent-provisioning-setup.ts";
+import { openShellDelivery } from "./postgres-agent-provisioning-dependency-cases.ts";
+import {
+  createFixture,
+  createModelSource,
+  importDestinationDigest,
+  required,
+} from "./postgres-agent-provisioning-setup.ts";
 
 test(
   "Gateway import releases staging only when the final preview definitely did not commit",
@@ -23,9 +29,10 @@ test(
     const t = withBoundedTeardown(context);
     const proxy = await commitAckProxy(databaseUrl);
     t.after(() => proxy.close());
-    const fixture = await createFixture(t);
+    const fixture = await createFixture(t, { openShell: await openShellDelivery(t, true) });
     const { id: namespaceId } = await fixture.bootstrapNamespace();
     const sourceId = await createModelSource(fixture, namespaceId, "openai");
+    const destinationBindingDigest = await importDestinationDigest(fixture, namespaceId, sourceId);
     const actorId = await fixture.administratorPrincipalId();
     const installation = required(await fixture.state.loadInstallation());
     const pool = new pg.Pool({ connectionString: proxy.url, max: 1 });
@@ -42,6 +49,7 @@ test(
         namespaceId,
         actorId,
         sourceId,
+        destinationBindingDigest,
         previewId: randomUUID(),
         restoreId: randomUUID(),
         name: "Freeze check",

@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { request } from "node:http";
 import test, { type TestContext } from "node:test";
 
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
+import {
+  gatewayImportDestinationBinding,
+  gatewayImportDestinationDigest,
+  requireGatewayImportSource,
+} from "../../packages/occ/src/gateway-import-destination.ts";
 import { responseError } from "../conformance/occ-api-security-fixture.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { registerAndSelectDrivers } from "../helpers/development.ts";
 import { previewBeforeUpload } from "../helpers/gateway-import-preview.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { modelAdmission } from "./sandbox-driver-installation-fixture.ts";
 import {
   createInjectedControllerFixture,
   createProvisioningCapableComputeDriver,
@@ -18,9 +24,11 @@ import {
   type FixtureRequest,
 } from "./occ-api-injected-fixture.ts";
 
-async function previewFixture(t: TestContext, namespaceName: string) {
+type PreviewOptions = Pick<Parameters<typeof createInjectedControllerFixture>[0], "modelOptions">;
+
+async function previewFixture(t: TestContext, namespaceName: string, options: PreviewOptions = {}) {
   const fixture = await createInjectedControllerFixture(
-    { computeDriver: createProvisioningCapableComputeDriver() },
+    { ...options, computeDriver: createProvisioningCapableComputeDriver() },
     {
       wrapPlatformState: (state) => state,
       invokeApplication(factory, { backendSummaries, ...options }) {
@@ -50,6 +58,44 @@ async function previewFixture(t: TestContext, namespaceName: string) {
   }
   return { fixture, namespace, source, listener };
 }
+
+test("Gateway destination commitments round-trip the reviewed Source and Sandbox", async (t) => {
+  const model = await modelAdmission(t);
+  const { fixture, namespace, source } = await previewFixture(t, "preview-binding", {
+    modelOptions: model.options,
+  });
+  const controller = fixture.controller;
+  assert.ok(controller && fixture.platformState);
+  model.install(controller);
+  const sandbox = controller.selectedDriver("sandbox");
+  const stored = await fixture.platformState.read((state) =>
+    state.credentialSources.findCredentialSource(namespace.id, source.id),
+  );
+  assert.ok(stored?.state === "ready");
+  const binding = gatewayImportDestinationBinding(
+    namespace.id,
+    requireGatewayImportSource(stored),
+    sandbox,
+  );
+  const { id, implementation } = sandbox;
+  assert.deepEqual(binding.sandbox, { id, implementation });
+  assert.match(binding.sourceBindingDigest, /^[a-f0-9]{64}$/);
+
+  // Independent portable encoding: UTF-8 JSON, sorted keys, no Compute reservation
+  // fields or Driver methods. A consumer can verify the same commitment after transport.
+  const encoded = JSON.stringify({
+    sandbox: { id, implementation },
+    sourceBindingDigest: binding.sourceBindingDigest,
+  });
+  const expected = createHash("sha256").update(encoded, "utf8").digest("hex");
+  const transported = JSON.stringify({
+    sourceBindingDigest: binding.sourceBindingDigest,
+    sandbox: { implementation, id },
+  });
+  const received: typeof binding = JSON.parse(transported);
+  assert.equal(gatewayImportDestinationDigest(binding), expected);
+  assert.equal(gatewayImportDestinationDigest(received), expected);
+});
 
 test(
   "Gateway import admits its gzip ceiling to the authorized pre-upload check",
