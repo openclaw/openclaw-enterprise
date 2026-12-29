@@ -1344,7 +1344,9 @@ async function retiredSourceBeforeWrite(t: TestContext, operation: "status" | "r
       "The Agent provisioning request ID has a different plan.",
     );
   }
-  assertApiError(await f.retry(), 409, "RESOURCE_CONFLICT");
+  const retry = await f.retry();
+  assertApiError(retry, 409, "RESOURCE_CONFLICT");
+  assert.equal(provisioningError(retry).message, required(before.error).message);
   assert.deepEqual(await f.job(), terminal);
   assert.deepEqual(await storedProvisioningCounts(f.fixture.pool, f.ns), { jobs: 1, agents: 0 });
   assert.equal(f.calls("POST").length, 0);
@@ -1452,6 +1454,8 @@ async function expiredTransportWithoutCapability(
         provisioningError(changed).message,
         "The Agent provisioning request ID has a different plan.",
       );
+      // Retry must refuse the same expired import even before this method is restored.
+      const retry = await f.retry();
       assert.deepEqual(await f.job(), after);
       assert.deepEqual(
         ["POST", "PUT", "DELETE"].map((verb) => f.calls(verb).length),
@@ -1461,6 +1465,16 @@ async function expiredTransportWithoutCapability(
         jobs: 1,
         agents: 1,
       });
+      if (retry.status === 503) {
+        assertApiError(retry, 503, "DEPENDENCY_UNAVAILABLE");
+        assert.equal(
+          provisioningError(retry).message,
+          "A required platform dependency is unavailable.",
+        );
+      }
+      assert.equal(retry.status, 409, "terminal retry must report expiry without " + method);
+      assertApiError(retry, 409, "RESOURCE_CONFLICT");
+      assert.equal(provisioningError(retry).message, required(saved.error).message);
     }
   } finally {
     Object.defineProperty(f.compute, method, capability);

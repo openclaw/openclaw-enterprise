@@ -807,6 +807,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         record,
         work: observed,
         gatewayRestoreExpired,
+        cleanupEffect,
       } = await exactProvisioningWork(state, principalId, namespace.id, workId, "retry");
       const agent =
         record.agentId === undefined
@@ -835,10 +836,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           "Provisioning cannot retry after cancellation or deployment handoff.",
         );
       }
-      const cleanupEffect =
-        gatewayRestoreExpired || record.progress.importCleanupOnly === true
-          ? importConfigurationEffect(record)
-          : undefined;
       const cleanupOnly = cleanupEffect !== undefined;
       if (gatewayRestoreExpired && !cleanupOnly) {
         throw gatewayImportRetryExpired(record.agentId);
@@ -1293,14 +1290,16 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           : "Only the initiating actor can read provisioning status.",
       );
     }
-    // Retry repeats the full check, native support, plugin policy, the Compute plan and Harness
-    // authentication checks included, after its lifecycle checks.
-    // Exact replay reads the same terminal result as GET. A different failure does not
-    // become an expiry result just because staging has since expired.
+    const cleanupEffect =
+      found.gatewayRestoreExpired || found.record.progress.importCleanupOnly === true
+        ? importConfigurationEffect(found.record)
+        : undefined;
+    // Without a recoverable Configuration effect, retry can only refuse a terminal expiry.
+    // Authorize that result like GET. A later deadline does not change an unrelated failure.
     const { importDeadlineReached, error } = found.record.progress;
     const savedError = asRecord(error);
     const terminalExpiryRead =
-      operation !== "retry" &&
+      cleanupEffect === undefined &&
       found.gatewayRestoreExpired === true &&
       found.record.status === "failed" &&
       found.work?.state === "failed_permanent" &&
@@ -1314,12 +1313,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     await authorizeProvisioningRecord(state, principalId, found.record, {
       ...(readOperation === "replay" ? { replayOnly: true } : { statusRead: readOperation }),
       terminalExpiryRead,
-      cleanupOnly: Boolean(
-        (found.gatewayRestoreExpired || found.record.progress.importCleanupOnly === true) &&
-        importConfigurationEffect(found.record),
-      ),
+      cleanupOnly: cleanupEffect !== undefined,
     });
-    return found;
+    return { ...found, cleanupEffect };
   }
 
   async function assertProvisioningSourcesExist(

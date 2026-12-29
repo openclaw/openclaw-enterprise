@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-29"
-last_updated_session: "authoring-run/9c7f6b70-442f-4bc6-bec1-98fac81f9b34"
+last_updated_session: "authoring-run/25c9e288-1263-4211-93b9-ff8d325c22da"
 ---
 
 # Agent provisioning flow
@@ -135,7 +135,7 @@ Success before tab handoff opens Configuration. Leaving stops polling, not provi
 
 Admission, status and retry return the stored client `requestId`, not HTTP `meta.requestId`. `apps/controller/src/console/agents/provisioning-job.mts:provisioningJob` parses replies for `apps/controller/src/console/agents/create.mts:submitProvisioningAttempt`. Missing or changed client IDs preserve the request and confirmed job. Malformed present `agentId` or `revisionId` makes even `failed` uncertain: Create keeps the request and job URL, disables Create and offers `/retry` without a recovery link. If retry refuses an unknown outcome, resend the original request ID.
 
-`packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` rejects forward retry after lifecycle changes, handoff or import expiry. During backoff, the initiator can authorize cleanup of a confirmed reservation without resetting attempts or making work due. Duplicate requests keep the grant. If a worker holds an unapproved reservation claim, wait for that attempt to finish. Then retry. Exhausted work can requeue only for inspection and cleanup. Otherwise consult the original status or retry guidance. To start over, use a new preview and request ID. Delete a retained Agent before reusing its name, or choose another name.
+`packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` rejects forward retry after lifecycle changes, handoff or import expiry. During backoff, the initiator can authorize cleanup of a confirmed reservation without resetting attempts or making work due. Duplicate requests keep the grant. If a worker holds the claim, retry after the attempt finishes. An expired import can requeue only for Configuration inspection or cleanup. Otherwise, retry returns `409` with the [expiry instructions](../reference/agents.md#supported-operations).
 
 With valid IDs but a missing, empty or non-string failure message, `ProvisioningFailure` shows “Provisioning did not complete.” and keeps the code and applicable [version recovery link](../reference/console/create-and-deploy.md#create-an-agent). After Stop, deploy when ready.
 
@@ -171,8 +171,8 @@ Requests have no delete API; Agent deletion removes its requests. Agent-less req
 - `tests/integration/postgres-agent-provisioning-import.test.ts` checks cleanup after a lost reply and after receipt but before OCC records the Configuration.
 - Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). Before handoff, POST an empty body to its `/retry` URL. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
 - Configuration compensation rechecks the initiator, Namespace, transactional IAM, selected Driver and live claim. It reads no staging or Sources.
-- Status skips repository, Plugin, image, Compute and Harness admission checks. For Source-backed jobs, it checks the ready Namespace Source, TokenService owner, selected Sandbox and exact caller and existing Agent grants. Retry revalidates the plan, including Agent repositories before lifecycle checks, even for readable jobs.
-- After Source retirement, the initiator can still read or replay cleanup-only imports or imports that expired before the first write. Pre-write expiry requires caller grants on saved Source references, not live Sources. For terminal expiry, GET and exact replay use the saved deadline marker. Without it, OCC matches the saved refusal code and exact expiry guidance for jobs with or without an Agent. Both reads check Driver identities and current grants, including a retained Agent's Source grant. Neither needs Compute credential methods or requeues work. Deleted Sources or ServiceAccounts on other failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry within the recovery rules above. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
+- Status skips repository, Plugin, image, Compute and Harness admission checks. For Source-backed jobs, it checks the ready Namespace Source, TokenService owner, selected Sandbox and exact caller and existing Agent grants. Forward retry revalidates the plan, including Agent repositories before lifecycle checks.
+- After Source retirement, the initiator can read or replay cleanup-only imports. For terminal expiry, GET, exact replay and retry without a recoverable Configuration effect use the saved deadline marker. Without it, OCC matches the saved rejection code and exact expiry guidance for that Agent state. These paths check Driver identities and current grants, not Compute credential methods. Before the first write, they check grants on the saved Source references even after retirement. With a retained Agent, OCC checks its Source grant. Retry checks lifecycle before returning expiry; it does not requeue the job. Deleted Sources or ServiceAccounts on other failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry within the recovery rules above. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
 - Inspect `worker.completed`, `worker.error`, the `agent_provisioning` work metric and PostgreSQL job state (`occ.controller_work`, `occ.agent_provisioning_work`).
 - `tests/integration/postgres-agent-provisioning.test.ts` covers persisted admission, deduplication, safe retry, retained outputs and authorization.
 - Console tests cover channel Source selection, reuse after failure and deployment navigation. The Kubernetes fixture proves Driver handoff, not native enrollment, model execution or Slack replies.
@@ -191,6 +191,8 @@ Requests have no delete API; Agent deletion removes its requests. Agent-less req
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 05:02: Trace retry refusal after terminal import expiry. (authoring-run/25c9e288-1263-4211-93b9-ff8d325c22da - b1bdf31886970b740324ff54ec125190578d5029)
 
 - 2026-12-29 03:41: Describe terminal reads for jobs without a deadline marker. (authoring-run/9c7f6b70-442f-4bc6-bec1-98fac81f9b34 - 062c04430b8b20db9601cc73c2db4f3c8fe10d99)
 
