@@ -228,6 +228,9 @@ const PRESET_BODY_LIMIT = 6 * PRESET_JSON_MAX_BYTES + 8 * 1024;
 // bindings, each a 253-character name and a reference: under 32 KiB), all written with
 // six-byte JSON escapes. Like Preset writes, these routes check the grant before the body.
 const CONFIGURATION_BODY_LIMIT = 6 * (1024 * 1024 + 32 * 1024);
+// Compressed Gateway archives have a separate transport budget from ordinary JSON.
+// Protected Compute custody can further reduce each reservation's quota.
+const GATEWAY_IMPORT_BODY_LIMIT = 64 * 1024 * 1024;
 const PLUGIN_RELEASE_BODY_LIMIT = 4 * Math.ceil((16 * 1024 * 1024) / 3) + 1024;
 // Path parameters such as IAM Role and AccessBinding IDs hold up to 200 characters (code
 // points). The router compares a parameter's decoded UTF-16 length, so 200 characters need
@@ -245,6 +248,8 @@ function routeBodyLimit(
     return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
   }
   switch (operation.operationId) {
+    case "createGatewayImportPreview":
+      return maxBodyBytes ?? GATEWAY_IMPORT_BODY_LIMIT;
     case "chatWithAgent":
       return AGENT_CHAT_BODY_LIMIT;
     case "putAgentWorkspaceFile":

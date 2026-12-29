@@ -1,7 +1,7 @@
 ---
 created: "2026-12-28"
 updated: "2026-12-29"
-last_updated_session: authoring-run/499aab65-ce3e-4132-88dc-6f8319e2fb77
+last_updated_session: authoring-run/5a952629-fa45-40c9-9f6a-aae29de0bc5e
 ---
 
 # Gateway import preview flow
@@ -41,7 +41,8 @@ graph TD
 
 `apps/controller/src/index.ts:createFastifyApp` rejects a declared length above
 the selected HTTP limit with `413` before route admission, without reading the
-archive. The Fetch adapter keeps the preview body unread and preserves ordinary
+archive. This route uses the explicit application limit or defaults to 64 MiB
+of compressed data. The Fetch adapter keeps the preview body unread and preserves ordinary
 request framing on other routes.
 
 `packages/occ/src/gateway-import-producer.ts:authorizeTarget` holds the caller's
@@ -99,6 +100,8 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 02:23: Distinguish the gzip transport default from ordinary JSON and the protected reservation quota. (authoring-run/5a952629-fa45-40c9-9f6a-aae29de0bc5e - 19ba529c30)
 
 - 2026-12-29 02:06: Trace preview transport limits, Apply preflight and cancellation of stalled uploads. (authoring-run/499aab65-ce3e-4132-88dc-6f8319e2fb77 - e888f763be)
 

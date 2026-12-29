@@ -13,9 +13,10 @@ after OCC authorizes the target and Compute reserves protected staging. A plain
 forward this informational response without buffering the request; otherwise
 a compatible client must time out without sending the archive.
 
-The upload uses the [controller request-body limit](../settings/programmatic.md)
-(64 KiB by default). A larger protected staging reservation does not raise this
-limit. A smaller reservation further limits the upload.
+This gzip POST defaults to 64 MiB of compressed bytes. An explicit
+[`ControllerAppOptions.maxBodyBytes`](../settings/programmatic.md) replaces the
+route default. Compute can further reduce the upload limit for a reservation.
+Other routes keep their own limits.
 
 A `201` contains `data.previewId`, the owner and target, expiry, image, archive
 and inventory digests, redacted decisions, and private file metadata with opaque
