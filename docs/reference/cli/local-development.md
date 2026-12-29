@@ -66,6 +66,11 @@ When `scripts/dev-up` fails on the Docker profile, `occ dev up` exits with the
 script's status (`2` for a usage or configuration error) and prints nothing
 beyond the script's own message.
 
+With Kubernetes Compute and a Compose control plane, `occ dev down` and startup
+rollback keep the state directory if project containers, volumes or networks
+remain or the engine cannot list them. [Retry cleanup](../../guides/deploy/local-kubernetes-development.md#stop-and-clean-up)
+before you restart.
+
 The Go Local Setup commands write `[occ-dev-timing]` records to the progress output for
 image builds, pulls, exports/imports, cluster creation, Compose startup, Helm
 installation, and Kubernetes readiness waits. Each record contains a fixed stage,

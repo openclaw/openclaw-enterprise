@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-21 18:33
-last_updated_session: authoring-run/620f6371-b8b3-4fa7-84f3-b9126766a562
+updated: 2026-12-26 21:10
+last_updated_session: authoring-run/4a750eeb-e19d-4547-b568-f103bb2327e6
 ---
 
 # Compose development startup
@@ -269,20 +269,18 @@ headless/unsupported hosts or opener errors warn without failing startup.
 `internal/occdev/up.go:Up`, `internal/occdev/state.go`,
 `internal/occdev/state_unix.go`, `internal/occdev/state_other.go`.
 
-`pinEndpoint` keeps `DOCKER_HOST` over `DOCKER_CONTEXT` (resolving context only
-when `DOCKER_HOST` is empty) or resolves/verifies Podman's API socket, setting
-`DOCKER_HOST` and `DOCKER_SOCK`. State pins endpoint, project, and cluster.
-Default state is `<temp>/openclaw-development` in a checkout and
-`${XDG_STATE_HOME}/openclaw-enterprise/dev` (or
-`$HOME/.local/state/openclaw-enterprise/dev`) standalone. `stateDirectory`,
-`ensureStandaloneStateParent`, and `checkExistingStateAncestors` (with
-`state_unix.go`/`state_other.go`) reject `:`/`@` on creation (existing paths
-stay valid for cleanup), require canonical symlink-free paths and `0700` user
-ownership, create missing standalone parents at `0700`, and verify every
-standalone ancestor up to `/` is user- or root-owned and not
-group/world-writable unless sticky (rechecked by `check`/`down`).
+`pinEndpoint` prefers `DOCKER_HOST` over `DOCKER_CONTEXT` or verifies Podman's
+API socket (`DOCKER_HOST`, `DOCKER_SOCK`). State pins endpoint, project and
+cluster. Defaults: `<temp>/openclaw-development` (checkout) or
+`${XDG_STATE_HOME}/openclaw-enterprise/dev` (standalone; fallback
+`$HOME/.local/state/openclaw-enterprise/dev`).
+`stateDirectory`, `ensureStandaloneStateParent` and `checkExistingStateAncestors`
+require canonical symlink-free paths and user-owned state (`0700`). New paths
+reject `:`/`@`; cleanup accepts existing ones. Missing standalone parents use
+`0700`. Standalone ancestors through `/` must be user- or root-owned and not
+group/world-writable unless sticky; `check`/`down` revalidate them.
 
-Startup refuses existing resources. `compose_config.go:resolveCompose` resolves
+`ensureAbsent` rejects existing resources. `compose_config.go:resolveCompose` resolves
 inheritance, env files, interpolation, and absolute paths. `Up` strips
 `x-openclaw-bootstrap-password`, claims exclusive `0700` state, runs
 `bootstrap.go:prepareBootstrapCredentials`, and writes the Compose snapshot.
@@ -384,14 +382,16 @@ uses `OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS`. On chmod/write/close error,
 `exclusiveWrite` deletes only new files (including partial external keys) and
 reports removal errors.
 
-Shutdown validates marker, state, and snapshot before stopping API/worker and
-removing owned resources via the recorded engine (temporary kubeconfigs preserve
-k3d contexts). Podman retries direct removal by exact project labels and
-verifies container/volume/network absence without cascades or image pruning.
-Shutdown (5m) and rollback (2m) verify k3d image volume absence before
-discarding state; errors keep state, and retry commands preserve the state dir
-despite `TMPDIR` changes. Success removes state and owned key (keeping external
-`--key-output`); rollback removes newly exported keys.
+`Down` validates marker, state and snapshot. Cleanup stops Compose reconcilers
+before cluster deletion; temporary kubeconfigs preserve k3d contexts.
+Even after Docker Compose `down --volumes` exits zero, `removeComposeResources`
+checks the recorded engine for leftover containers, volumes and networks by
+exact project label. Podman retries direct removal without cascades or pruning.
+
+Shutdown (5m) checks for the k3d image volume; rollback (2m) checks after a
+cluster creation attempt. Leftovers or errors retain state. Retry commands pin
+its path despite `TMPDIR` changes. Success removes state and owned keys, keeping
+external `--key-output` files. Rollback removes newly exported keys.
 
 ### 15. Start and remove the optional Keycloak profile
 
@@ -438,6 +438,7 @@ stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-26 21:10: Verify Compose cleanup. (authoring-run/4a750eeb-e19d-4547-b568-f103bb2327e6 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 - 2026-12-21 18:33: Trace the proxy readiness probe. (authoring-run/620f6371-b8b3-4fa7-84f3-b9126766a562 - 0fb6b373190798684ee404ee114b565d235d9e66)
 - 2026-12-10 23:34: Use hosted Codex discovery. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 06:22: Document Podman retry. (authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0 - 11485e834358a1bc5ad38cbe04ba43767c847898)

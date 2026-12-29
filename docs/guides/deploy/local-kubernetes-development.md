@@ -406,10 +406,10 @@ sudo env PATH=/usr/local/bin:/usr/bin:/bin OCC_DEVELOPMENT_CONTAINER_ENGINE=podm
   OCC_DEVELOPMENT_STATE_DIRECTORY=/var/lib/openclaw-development ./scripts/dev-down
 ```
 
-For Docker or a rootful Podman machine, run the printed cleanup command.
+For Docker or a rootful Podman machine, run the printed command.
 
-Cleanup uses the recorded endpoint and cluster name, retaining state on failure
-so retries never delete an unrelated cluster.
+Cleanup reuses the recorded endpoint and cluster name. Keep state on failure.
+Restore access or resolve busy Compose resources with their owners, then retry.
 
 ## Limits
 

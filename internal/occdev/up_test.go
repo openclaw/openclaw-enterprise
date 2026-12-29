@@ -169,6 +169,46 @@ func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVo
 	}
 }
 
+func TestComposeRollbackKeepsStateForBusyNetwork(t *testing.T) {
+	// The first Compose up can leave a network even before k3d starts.
+	// The project is empty at preflight; down reports success despite the busy network.
+	commands := composeAPIPortCollisionFixture(t, "", "4000", "3000", map[string]string{
+		"docker": `
+"compose "*" config --quiet"|"compose "*" stop controller worker-kubernetes") ;;
+"compose "*" up --no-start postgres") exit 41 ;;
+"compose "*" down --volumes") : > "$OCC_TEST_REPOSITORY/down" ;;
+"network ls --quiet --filter label=com.docker.compose.project=hybrid-retry")
+  if [ -f "$OCC_TEST_REPOSITORY/down" ] && [ "$BUSY_NETWORK" = 1 ]; then echo 0123456789ab; fi ;;
+"volume ls --filter label=k3d.cluster=occ-dev-retry --format {{.Name}}") ;;
+`,
+	})
+	t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
+	t.Setenv("OCC_DEVELOPMENT_COMPOSE_PROJECT", "hybrid-retry")
+	t.Setenv("OCC_DEVELOPMENT_KUBERNETES_CLUSTER", "occ-dev-retry")
+	t.Setenv("OCC_KUBERNETES_RUNTIME_IMAGE", "runtime@"+profileTestDigest)
+	t.Setenv("OCC_DEVELOPMENT_KEEP_ON_FAILURE", "")
+	t.Setenv("BUSY_NETWORK", "1")
+	directory := os.Getenv("OCC_DEVELOPMENT_STATE_DIRECTORY")
+	opts := Options{Repository: os.Getenv("OCC_TEST_REPOSITORY")}
+	err := Up(t.Context(), opts)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 41 || !strings.Contains(err.Error(), "rollback incomplete; preserving "+directory) ||
+		!strings.Contains(err.Error(), "Compose project hybrid-retry still has networks") {
+		t.Fatalf("want startup failure and incomplete rollback, got %v; commands: %v", err, commands())
+	}
+	if _, err := readState(directory); err != nil {
+		t.Fatalf("lost rollback state: %v", err)
+	}
+
+	t.Setenv("BUSY_NETWORK", "")
+	if err := Down(t.Context(), opts); err != nil {
+		t.Fatalf("retry: %v; commands: %v", err, commands())
+	}
+	if _, err := os.Stat(directory); !os.IsNotExist(err) {
+		t.Fatalf("state remains after retry: %v", err)
+	}
+}
+
 func TestComposeKubernetesPreflightDoesNotRequireNode(t *testing.T) {
 	for _, tc := range []struct {
 		name string

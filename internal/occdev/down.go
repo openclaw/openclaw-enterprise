@@ -299,14 +299,30 @@ func (r *runner) stopComposeReconcilers(ctx context.Context, s *developmentState
 	return errors.Join(failures...)
 }
 
-// Podman Compose does not propagate every removal failure. Use engine calls
-// against exact project labels, including partial startups, and verify absence
-// before allowing the caller to discard recovery state. Never prune images or
-// unrelated resources, or require the original Compose inputs during cleanup.
 func (r *runner) removeComposeResources(ctx context.Context, s *developmentState) error {
 	if r.engine != "podman" {
-		return r.compose(ctx, s, "down", "--volumes")
+		if err := r.compose(ctx, s, "down", "--volumes"); err != nil {
+			return err
+		}
+		// Docker Compose can warn about busy volumes or networks and exit zero.
+		// Check the project labels that block startup, but leave removal to Compose.
+		for _, kind := range []string{"container", "volume", "network"} {
+			remaining, err := r.composeResources(ctx, s, kind)
+			if err != nil {
+				return fmt.Errorf("cannot confirm %s removal for Compose project %s: %w; "+
+					"check access to the recorded Docker endpoint %s, then retry occ dev down with the same state directory",
+					kind, s.ComposeProject, err, s.DockerHost)
+			}
+			if len(remaining) != 0 {
+				return fmt.Errorf("Compose project %s still has %ss; "+
+					"check what is using them on the recorded Docker endpoint %s, then retry occ dev down with the same state directory",
+					s.ComposeProject, kind, s.DockerHost)
+			}
+		}
+		return nil
 	}
+	// Podman Compose does not propagate every removal failure. Remove and
+	// verify by exact project labels without requiring the original provider.
 	var failures []error
 	failures = append(failures, r.removeComposeContainers(ctx, s))
 	for _, kind := range []string{"volume", "network"} {
@@ -351,12 +367,16 @@ func (r *runner) removeComposeContainers(ctx context.Context, s *developmentStat
 }
 
 func (r *runner) composeResources(ctx context.Context, s *developmentState, kind string) ([]string, error) {
+	args := []string{kind, "ls", "--quiet"}
+	switch {
+	case kind == "container" && r.engine == "docker":
+		// Match ensureAbsent's Docker query, including stopped containers.
+		args = []string{"ps", "--all", "--quiet"}
+	case kind == "container":
+		args = append(args, "--all")
+	}
 	var names []string
 	for _, prefix := range []string{"com.docker.compose", "io.podman.compose"} {
-		args := []string{kind, "ls", "--quiet"}
-		if kind == "container" {
-			args = append(args, "--all")
-		}
 		data, err := r.output(ctx, r.engine, append(args, "--filter", "label="+prefix+".project="+s.ComposeProject)...)
 		if err != nil {
 			return nil, err
