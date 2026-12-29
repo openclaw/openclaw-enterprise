@@ -182,10 +182,10 @@ Use the selected runtime’s verifier. Cache misses require the running loopback
 Skopeo, scratch for verified blobs and the uncompressed Docker archive, and engine space
 for loaded layers.
 
-A Python 3 POSIX terminal compares synthetic enrollment input with loopback registration,
-never stored credentials. Preview requires the server routes: absent preview 409,
-grant-free review 403, neither with a receipt. After consent, stock Compute must refuse
-upload (409 `unavailable`) without changing archive, files, Agents or Sources.
+PTY enrollment uses synthetic input. Absent previews return 409/403 without receipts.
+Wrong consent sends no POST; fresh consent after 31 seconds sends one. A calibrated
+loopback observer relays stock OCC’s 100/409 and requires zero body bytes through
+EOF. The archive and inventory stay unchanged.
 An ephemeral k3d Pod verifies the mixed backup (PostgreSQL shared state, SQLite Agent
 data) before refusal, without host mounts, Services or service account tokens.
 

@@ -106,31 +106,145 @@ finally:
     os.close(slave)
 `;
 
-// The preview CLI speaks directly to the owned OCC loopback port. Only its
-// terminal is observed. No fixture server sees headers, archive bytes or keys.
+// The preview observer accepts only the fixture's exact POST. It sends headers
+// to stock OCC, never the backup, and relays OCC's own informational/final replies.
 const stockPreviewRefusal = String.raw`
-import os, pty, re, select, subprocess, sys, termios, time
+import http.client, os, pty, re, select, socket, subprocess, sys, termios, time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 digest, occ, *args = sys.argv[1:]
 def value(flag):
     return args[args.index(flag) + 1]
 
+# Resolve both the upstream and the request target before binding a listener.
+# No incoming URI or Host header supplies either destination.
+origin = re.fullmatch(r"http://127[.]0[.]0[.]1:([0-9]+)", value("--url"))
+port = int(origin.group(1))
+namespace = value("--namespace")
+if not re.fullmatch(r"ns_[0-9a-f-]+", namespace):
+    sys.exit(23)
+path = "/namespaces/" + namespace + "/agents/import-preview"
+post = b"POST " + path.encode("ascii") + b" HTTP/1.1\r\n"
 size = os.stat(value("--archive")).st_size
-notice = (
-    f'Upload the complete verified backup ({size} bytes, SHA-256 {digest}), '
-    f'including any archived secrets, to "{value("--url")}", Namespace {value("--namespace")}, '
-    f'name "{value("--name")}", model {value("--model")}, Source {value("--source-id")}. '
-    'No Agent will be created.\r\n'
-).encode()
-prompt = re.compile(re.escape(notice) + rb"Type (UPLOAD [0-9a-f]{16}) to transfer this backup, or press Enter to cancel: $")
 
-def review(approve, previous=None):
+def listener():
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    server.settimeout(30)
+    return server
+
+def relay(client, headers):
+    fields = {}
+    for name in ("x-api-key", "x-occ-import-metadata", "Expect", "Content-Length", "Content-Type"):
+        values = headers.get_all(name, [])
+        if len(values) != 1:
+            raise ValueError()
+        fields[name] = values[0]
+    if (fields["Expect"].lower() != "100-continue" or fields["Content-Length"] != str(size)
+        or fields["Content-Type"] != "application/gzip" or headers.get("Transfer-Encoding")):
+        raise ValueError()
+    fields["Connection"] = "close"
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=30)) as upstream:
+        upstream.request("POST", path, headers=fields)
+        with upstream.sock.makefile("rb") as peer:
+            # Forward an actual automatic 100, not a locally generated one.
+            # This refusal-only fixture must never transmit a staging grant.
+            continued = False
+            while True:
+                line = peer.readline(8192)
+                status = line.split(b" ", 2)[:2]
+                if status not in ([b"HTTP/1.1", b"100"], [b"HTTP/1.1", b"409"]):
+                    raise ValueError()
+                head = bytearray(line)
+                while line != b"\r\n":
+                    line = peer.readline(8192)
+                    if not line.endswith(b"\r\n") or len(head) + len(line) > 65536:
+                        raise ValueError()
+                    head.extend(line)
+                if status[1] == b"100":
+                    if continued:
+                        sys.exit(25)
+                    continued = True
+                elif not continued:
+                    sys.exit(25)
+                client.sendall(head)
+                if status[1] == b"409":
+                    break
+                # If OCC coalesced the 100 and 409, give an eager sender a
+                # chance to act on the real 100. This poll is NOT a byte count.
+                select.select([client], [], [], 1.5)
+            while chunk := peer.read1(65536):
+                client.sendall(chunk)
+
+def observe(server, exchange):
+    client, _ = server.accept()
+    with client, client.makefile("rb") as incoming:
+        client.settimeout(5)
+        if incoming.readline(8192) != post:
+            raise ValueError()
+        headers = http.client.parse_headers(incoming)
+        if exchange is not None:
+            exchange(client, headers)
+        # Half-close the response only. Use the SAME buffered reader through
+        # peer EOF: it can already hold body bytes, or more can arrive after
+        # the final response. A reset or drain timeout cannot certify zero.
+        client.shutdown(socket.SHUT_WR)
+        count = 0
+        deadline = time.monotonic() + 5
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            client.settimeout(remaining)
+            chunk = incoming.read1(65536)
+            if not chunk:
+                return count
+            count += len(chunk)
+
+def calibrate():
+    # A separate loopback producer exercises both sides of the response race.
+    # There is no upstream, HTTP decision, credential, or archive in this phase.
+    with listener() as server, ThreadPoolExecutor(1) as pool:
+        def send():
+            with socket.create_connection(server.getsockname(), timeout=5) as client:
+                client.sendall(post + b"Content-Length: 2\r\n\r\n\0")
+                if client.recv(1) != b"":
+                    raise ValueError()
+                client.sendall(b"\0")
+        producer = pool.submit(send)
+        count = observe(server, None)
+        producer.result()
+        if count != 2:
+            raise ValueError()
+
+def no_connections(server):
+    # Leave the listener open through process exit: unsolicited or duplicate
+    # connections stay queued. No phase reuses the preceding phase's listener.
+    if select.select([server], [], [], 0)[0]:
+        raise ValueError()
+
+def review(server, approve, previous=None):
+    target = "http://127.0.0.1:" + str(server.getsockname()[1])
+    command = args.copy()
+    command[command.index("--url") + 1] = target
+    notice = (
+        f'Upload the complete verified backup ({size} bytes, SHA-256 {digest}), '
+        f'including any archived secrets, to "{target}", Namespace {value("--namespace")}, '
+        f'name "{value("--name")}", model {value("--model")}, Source {value("--source-id")}. '
+        'No Agent will be created.\r\n'
+    ).encode()
+    prompt = re.compile(re.escape(notice) + rb"Type (UPLOAD [0-9a-f]{16}) to transfer this backup, or press Enter to cancel: $")
     master, slave = pty.openpty()
     original = termios.tcgetattr(slave)
-    proc = subprocess.Popen([occ, *args], stdin=slave, stderr=slave, stdout=subprocess.PIPE)
+    proc = subprocess.Popen([occ, *command], stdin=slave, stderr=slave, stdout=subprocess.PIPE)
     seen = bytearray()
     def read(wait):
-        if not select.select([master], [], [], wait)[0]:
+        ready = select.select([master, server], [], [], wait)[0]
+        if server in ready:
+            sys.exit(26)
+        if master not in ready:
             return False
         seen.extend(os.read(master, 8192))
         if len(seen) > 16384:
@@ -140,7 +254,7 @@ def review(approve, previous=None):
         deadline = time.monotonic() + 120
         while not (shown := prompt.search(seen)):
             if proc.poll() is not None or time.monotonic() >= deadline:
-                raise ValueError()
+                sys.exit(27)
             read(0.1)
         response = shown.group(1)
         if response == previous:
@@ -155,19 +269,30 @@ def review(approve, previous=None):
                 pass
             else:
                 raise ValueError()
+            no_connections(server)
             os.write(master, response + b"\r")
+            if observe(server, relay) != 0:
+                sys.exit(24)
             expected = b"Error: OCC refused Gateway import: unavailable (HTTP 409); ask the Installation operator to verify protected staging and restore support in the selected Drivers, then create a new preview.\n"
         else:
             # Decline after review. The right verb with the wrong code must not authorize transfer.
             wrong = response[:-1] + (b"1" if response.endswith(b"0") else b"0")
             os.write(master, wrong + b"\r")
             expected = b"Error: Gateway import canceled\n"
+            # Watch the socket while the declined CLI exits, not only afterwards.
+            while proc.poll() is None:
+                if time.monotonic() >= deadline or select.select([server], [], [], 0.05)[0]:
+                    sys.exit(22)
         stdout, _ = proc.communicate(timeout=90)
         while read(0):
             pass
-        if (proc.returncode != 1 or stdout or termios.tcgetattr(slave) != original or
-            not seen.replace(b"\r", b"").endswith(expected)):
-            raise ValueError()
+        if proc.returncode != 1 or stdout:
+            sys.exit(28)
+        if termios.tcgetattr(slave) != original:
+            sys.exit(29)
+        if not seen.replace(b"\r", b"").endswith(expected):
+            sys.exit(30)
+        no_connections(server)
         return response
     finally:
         if proc.poll() is None:
@@ -176,8 +301,20 @@ def review(approve, previous=None):
         os.close(master)
         os.close(slave)
 
-declined = review(False)
-review(True, declined)
+try:
+    calibrate()
+except Exception:
+    sys.exit(21)
+try:
+    with listener() as server:
+        declined = review(server, False)
+except Exception:
+    sys.exit(22)
+try:
+    with listener() as server:
+        review(server, True, declined)
+except Exception:
+    sys.exit(23)
 `;
 
 // Forward the one enrollment to the real OCC. Hash only the synthetic field
@@ -538,12 +675,12 @@ export async function verifyGatewayImportSource({
     assert.equal(JSON.stringify(draft).includes("sk-proj-"), false);
     assert.deepEqual(await inventory(), [before[0], [...before[1], id].sort()]);
 
-    // Stock Compute has no protected custody. Exercise the actual upload command
-    // with the registered Source, not the enrollment observer or a proxy.
+    // Observe only the exact preview POST, with the registered Source and stock OCC.
     const filesBefore = (await readdir(root)).sort();
     const backupDigest = createHash("sha256")
       .update(await readFile(archive))
       .digest("hex");
+    let terminalFailure;
     try {
       await execute(
         "python3",
@@ -566,8 +703,24 @@ export async function verifyGatewayImportSource({
         ],
         { cwd, env },
       );
-    } catch {
-      throw new Error("Consented preview did not receive stock OCC's protected-custody refusal");
+    } catch (error) {
+      // execFile failures contain the command and private streams; keep only the phase.
+      terminalFailure =
+        {
+          21: "transport calibration",
+          22: "wrong-code preview",
+          23: "consented stock refusal",
+          24: "preview body observed",
+          25: "stock informational response",
+          26: "unexpected preview connection",
+          27: "upload consent prompt",
+          28: "terminal exit or stdout",
+          29: "terminal restoration",
+          30: "terminal refusal text",
+        }[error.code] ?? "preview fixture";
+    }
+    if (terminalFailure) {
+      throw new Error("Gateway preview check failed: " + terminalFailure);
     }
     assert.deepEqual((await readdir(root)).sort(), filesBefore);
     assert.equal(
@@ -602,4 +755,6 @@ export async function verifyGatewayImportSource({
     return true;
   });
   assert.deepEqual(await inventory(), before);
+  console.info("Wire: inert calibration counted two octets across half-close");
+  console.info("Wire: canceled 0 POST; fresh 1 POST, genuine 100 and 409, 0 octets through EOF");
 }
