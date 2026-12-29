@@ -96,7 +96,7 @@ export function gatewayImportHandlers(
         },
         signal,
         (previewId) =>
-          mutationEvent({ kind: "agent", id: namespaceId, namespaceId }, { previewId }),
+          mutationEvent({ kind: "namespace", id: namespaceId, namespaceId }, { previewId }),
         length === undefined ? undefined : Number(length),
         request.routeOptions.bodyLimit,
       );
