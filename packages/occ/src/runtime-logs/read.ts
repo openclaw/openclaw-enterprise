@@ -395,7 +395,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const dedupResume =
     sameStream && !replacedDuringRead && baseline?.lastTime != null ? baseline : undefined;
   let eligible = completeLines.map((line, index) => ({ line, index }));
-  const windowHash = containerPrefixHash(codec, completeLines, completeLines.length);
+  // Page fitting can try multiple cuts. Only retained checkpoints need this digest.
+  let windowHash: string | undefined;
   const evidence = runtimeLogEvidence(completeLines);
   const untimedPrefix = completeLines.every(({ time }) => time === null);
   // A line longer than the byte limit fills the page alone; its leading time is intact.
@@ -713,13 +714,15 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
             (chunk.lines.length < query.tailLines && !chunk.truncated));
       }
       lastTime = last.time;
-      for (const line of delivered) {
-        if (line.time !== null && compareRuntimeLogTime(line.time, lastTime!) === 0) {
-          lastHashes.push(codec.lineHash(line.raw));
-          if (frontierCount !== undefined) {
-            frontierCount += 1;
-          }
-        }
+      // Count every occurrence, but hash only the suffix the cursor can carry.
+      const frontier = delivered.filter(
+        (line) => line.time !== null && compareRuntimeLogTime(line.time, lastTime!) === 0,
+      );
+      if (frontierCount != null) {
+        frontierCount += frontier.length;
+      }
+      for (const line of frontier.slice(-RUNTIME_LOG_MAX_FRONTIER_HASHES)) {
+        lastHashes.push(codec.lineHash(line.raw));
       }
     }
     // Recovery may return older rows from a fresh window. Preserve masking, but
@@ -749,7 +752,11 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               tailLines: query.tailLines,
               count: consumed,
               seen: completeLines.length,
-              hash: windowHash,
+              hash: (windowHash ??= containerPrefixHash(
+                codec,
+                completeLines,
+                completeLines.length,
+              )),
               truncated: chunk.truncated,
               baseTime: dedupResume?.lastTime ?? null,
               baseHashes: dedupResume?.lastHashes.slice(-RUNTIME_LOG_MAX_FRONTIER_HASHES) ?? [],
