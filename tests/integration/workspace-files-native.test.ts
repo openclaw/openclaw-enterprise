@@ -44,13 +44,28 @@ function networkSubnet(output: string): string {
   assert.ok(Array.isArray(networks));
   const network: unknown = networks[0];
   assert.ok(isRecord(network));
-  assert.ok(isRecord(network.IPAM));
-  assert.ok(Array.isArray(network.IPAM.Config));
-  const subnet: unknown = network.IPAM.Config[0];
+  const subnet: unknown =
+    isRecord(network.IPAM) && Array.isArray(network.IPAM.Config)
+      ? network.IPAM.Config[0]
+      : Array.isArray(network.subnets)
+        ? network.subnets[0]
+        : undefined;
   assert.ok(isRecord(subnet));
-  assert.ok(typeof subnet.Subnet === "string");
-  return subnet.Subnet;
+  const value = subnet.Subnet ?? subnet.subnet;
+  assert.ok(typeof value === "string");
+  return value;
 }
+
+test("native workspace proof reads Docker and Podman network subnets", () => {
+  assert.equal(
+    networkSubnet(JSON.stringify([{ IPAM: { Config: [{ Subnet: "172.30.0.0/16" }] } }])),
+    "172.30.0.0/16",
+  );
+  assert.equal(
+    networkSubnet(JSON.stringify([{ subnets: [{ subnet: "10.89.7.0/24" }] }])),
+    "10.89.7.0/24",
+  );
+});
 
 function envoyConfiguration() {
   return {
