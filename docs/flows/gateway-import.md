@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/fbf22b2c-0a22-4d1f-9171-565eae3e2245
+last_updated_session: authoring-run/18502b08-8f3c-4c5c-8742-f8d6193e458c
 ---
 
 # Gateway backup check flow
@@ -152,7 +152,10 @@ a document suffix is not a file candidate.
 [document candidates](../guides/cli.md#review-workspace-files-locally).
 The CLI checks text and destination collisions, then reports relative paths,
 sizes and digests. Other files contribute only to the omission count.
-Cleanup precedes output. Review does not select or restore any file.
+Local check, settings preview and workspace review check cancellation after
+scratch removal. A pending cancellation prevents a successful report or draft
+validation; an earlier error is preserved, and failed removal takes precedence.
+Review does not select or restore any file.
 
 - Review accepts up to 16,384 archive entries and 4 MiB of path names. Each
   printable ASCII path can have up to 1,024 bytes, 32 components and 255 bytes
@@ -181,13 +184,15 @@ Cleanup precedes output. Review does not select or restore any file.
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
   stars still continues a product. A note must close before another `<`.
-  In a pipe table, the header and divider must have the same width. Inside
-  a blockquote, the header, divider and rows must also have the same quote
-  depth. A cell separator or a new marked row ends the comparison's cell.
-  An unmarked line can continue the comparison. An escaped pipe is literal.
-  Review keeps `||` as an operator if the row
-  fits the divider width; otherwise, adjacent pipes can mark empty cells.
-  Review still checks the entire document for tags.
+  A pipe table needs a matching header and divider, and the same quote depth
+  throughout. Cell separators and new marked rows end a comparison's cell;
+  unmarked lines can continue it. Escaped pipes are literal. Review keeps the
+  opening `||` after `<name`. To match the divider width, it splits other
+  pairs independently. It prefers borders, then breaks after an operator or
+  argument separator, before a field containing `<`, or before a field that
+  is not a complete arithmetic bound, in that order. It keeps OR inside groups and across continued rows when possible.
+  Equal choices split from the right. If no choices fit, only unpaired pipes
+  delimit cells. Tag checks still use the whole document.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -203,6 +208,16 @@ Cleanup precedes output. Review does not select or restore any file.
   file at `memory/notes/week 1.md` would cause a conflict.
 
 ## Debugging and Verification
+
+With the stock verifier on `PATH`, run the portable cancellation check against
+a full stock SQLite backup:
+
+```sh
+go test -tags=stockbackup ./internal/occcli -run '^TestImportSnapshotStockCancellation$' -count=1 -args -stock-backup "$archive"
+```
+
+Supply an absolute archive path. The test cancels after successful inspection
+and checks that staging is empty. It does not interrupt a filesystem removal.
 
 - Inspect `occ installation get -o json` if the target lacks Dedicated support.
 - On `404 NOT_FOUND` with `--source-id`, check the Namespace, Source ID and
@@ -223,6 +238,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 18:58: Resolve mixed pipe runs by width and test cancellation with the stock verifier. (authoring-run/18502b08-8f3c-4c5c-8742-f8d6193e458c - e8c3e90a)
 
 - 2026-12-29 13:10: Distinguish empty cells and logical OR in plain and quoted tables. (authoring-run/fbf22b2c-0a22-4d1f-9171-565eae3e2245 - d0eb245fe0f658e6c52aef32962c5371fbf2854a)
 

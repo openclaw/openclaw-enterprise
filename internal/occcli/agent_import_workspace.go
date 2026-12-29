@@ -546,10 +546,17 @@ func reviewDetachedText(data []byte, depth int, hasText bool) bool {
 	return false
 }
 
+type reviewExpressionMode bool
+
+const (
+	reviewPairedTail reviewExpressionMode = false
+	reviewWholeBound reviewExpressionMode = true
+)
+
 // Read just the tokens that distinguish a paired comparison from a start
 // tag. The cursor moves forward, never past another '<'. Parentheses need
 // only a depth counter, not a recursive expression parser.
-func reviewPairedTail(data []byte) bool {
+func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 	const space = " \t\n\f\r"
 	// Keep the gap after each token: spaces can separate a note, while a
 	// Markdown list starts on a new line. Failed matches leave it untouched.
@@ -574,9 +581,6 @@ func reviewPairedTail(data []byte) bool {
 		}
 		advance(size)
 		return true
-	}
-	if !take("&&") && !take("||") {
-		return false
 	}
 	skipSign := func() bool { return take("+") || take("-") }
 	// Only leading groups on the left can wrap the entire comparison.
@@ -651,7 +655,7 @@ func reviewPairedTail(data []byte) bool {
 				case left && len(data) > 0 && data[0] == '>':
 					return depth == 0
 				case take("("): // Argument list after a complete term.
-					possibleProse = !left && horizontal && (!grouped || possibleProse)
+					possibleProse = mode == reviewPairedTail && !left && horizontal && (!grouped || possibleProse)
 					if !take(")") {
 						depth++
 						continue operand
@@ -682,13 +686,17 @@ func reviewPairedTail(data []byte) bool {
 					bullet := !left && !grouped && size == 1 && strings.ContainsRune("-+*", rune(data[0])) &&
 						bytes.ContainsAny(gap, "\r\n")
 					advance(size)
-					possibleProse = bullet && len(gap) != 0 && !bytes.ContainsAny(gap, "\r\n\f")
+					possibleProse = mode == reviewPairedTail && bullet && len(gap) != 0 && !bytes.ContainsAny(gap, "\r\n\f")
 					continue operand
 				}
 			}
 		}
 	}
-	return readSide(reviewMiddleName, true) && (take(">=") || take(">")) && readSide(reviewBoundName, false)
+	if mode == reviewWholeBound {
+		return readSide(reviewBoundName, false) && len(data) == 0
+	}
+	return (take("&&") || take("||")) && readSide(reviewMiddleName, true) &&
+		(take(">=") || take(">")) && readSide(reviewBoundName, false)
 }
 
 type reviewCell struct{ start, end int }
@@ -731,19 +739,35 @@ func (row reviewTableRow) dividerWidth() int {
 	return width
 }
 
-// A double pipe can be an operator or two delimiters around an empty cell.
-// Use the divider width to distinguish them. A comparison's opening OR is
-// not optional. Prefer OR inside groups when adjacent pipes elsewhere fit.
+// A pair can be OR or two cell separators. Singles are fixed; a separator
+// at either border does not add a column. Thus each optional pair adds one
+// or two columns, and the counts alone determine whether a width is possible.
 func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([]int, int) {
 	text := row.text
 	if len(text) == 0 {
 		return nil, 0
 	}
-	// Prefer operators, then separators at edges, between fields, and
-	// finally inside groups. Each pipe is visited a constant number of times.
-	const edge, field, group, continuation = 1, 2, 3, 4
-	var shapes [5][]int
-	last, depth := 0, 0
+	const edge, missingTerm, newField, notBound, field, group, continuation = 0, 1, 2, 3, 4, 5, 6
+	var pairs [continuation + 1][]int
+	var remaining [3]int
+	cuts := make([]bool, len(text))
+	columns := 1
+	cost := func(at int) int {
+		n := 2
+		if at == 0 {
+			n--
+		}
+		if at+2 == len(text) {
+			n--
+		}
+		return n
+	}
+	type run struct {
+		start, end int
+		grouped    bool
+	}
+	var runs []run
+	depth := 0
 	for i := 0; i < len(text); {
 		if text[i] == '\\' {
 			i += 2
@@ -767,49 +791,96 @@ func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([
 		for i < len(text) && text[i] == '|' {
 			i++
 		}
-		kind := field
-		if start == 0 && openCell {
-			kind = continuation // prefer remaining in the preceding comparison
-		} else if start == 0 || i == len(text) {
-			kind = edge
-		} else if depth > 0 {
-			kind = group
-		}
+		runs = append(runs, run{start, i, depth > 0})
 		if (i-start)%2 != 0 {
-			depth = 0 // every interpretation has a delimiter
-		}
-		if i-start >= 2 && (start == 0 && continuesName || reviewBeforeOr.Match(text[last:start])) {
-			start += 2 // the required logical connector after <name
-		}
-		for mode := range shapes {
-			from := start
-			if mode < kind {
-				from = i - (i-start)%2 // pairs are ORs; an odd final pipe is a delimiter
-			}
-			for j := from; j < i; j++ {
-				shapes[mode] = append(shapes[mode], row.content+j)
-			}
-		}
-		last = i
-	}
-	columns := func(pipes []int) int {
-		n := len(pipes) + 1
-		if len(pipes) != 0 {
-			if pipes[0] == row.content {
-				n--
-			}
-			if pipes[len(pipes)-1] == row.content+len(text)-1 {
-				n--
-			}
-		}
-		return n
-	}
-	for _, pipes := range shapes {
-		if columns(pipes) == width {
-			return pipes, width
+			depth = 0 // Every interpretation has a delimiter here.
 		}
 	}
-	return shapes[0], columns(shapes[0])
+	// Right-to-left gives each top-level pair its whole following field,
+	// including ORs inside groups, without rescanning overlapping fields.
+	nextField := len(text)
+	for j := len(runs) - 1; j >= 0; j-- {
+		r := runs[j]
+		start, i := r.start, r.end
+		last := 0
+		if j > 0 {
+			last = runs[j-1].end
+		}
+		first := start
+		before := bytes.TrimRight(text[last:start], " \t")
+		if i-first >= 2 && (start == 0 && continuesName || reviewBeforeOr.Match(before)) {
+			first += 2 // The opening connector after <name cannot be a boundary.
+		}
+		if i-first >= 2 {
+			kind := field
+			switch {
+			case start == 0 && openCell:
+				kind = continuation
+			case start == 0 || i == len(text):
+				kind = edge
+			case r.grouped:
+				kind = group
+			default:
+				after := text[i:nextField]
+				prev, _ := utf8.DecodeLastRune(before)
+				switch {
+				case reviewOperator(prev) || prev == ',' || prev == '(':
+					kind = missingTerm
+				case bytes.ContainsRune(after, '<'):
+					kind = newField
+				case !reviewExpression(after, reviewWholeBound):
+					kind = notBound
+				}
+			}
+			for j := i - (i-first)%2 - 2; j >= first; j -= 2 {
+				pairs[kind] = append(pairs[kind], j)
+				remaining[cost(j)]++
+			}
+		}
+		if (i-first)%2 != 0 {
+			at := i - 1
+			cuts[at] = true
+			columns++
+			if at == 0 {
+				columns--
+			}
+			if at+1 == len(text) {
+				columns--
+			}
+		}
+		if !r.grouped || (i-start)%2 != 0 {
+			nextField = start
+		}
+	}
+	fits := func(n int) bool {
+		return n >= 0 && n <= remaining[1]+2*remaining[2] && (remaining[1] != 0 || n%2 == 0)
+	}
+	need := width - columns
+	if fits(need) {
+		// Preserve the longest left prefix on a tie. Taking a pair must
+		// leave an achievable width; do not speculate and reparse the row.
+		for _, tier := range pairs {
+			for _, at := range tier {
+				if need == 0 {
+					break
+				}
+				n := cost(at)
+				remaining[n]--
+				if n > 0 && fits(need-n) {
+					cuts[at], cuts[at+1] = true, true
+					need -= n
+				}
+			}
+		}
+		columns = width
+	}
+	var pipes []int
+	for at, cut := range cuts {
+		if cut {
+			pipes = append(pipes, row.content+at)
+		}
+	}
+	return pipes, columns
 }
 
 // Only the comparison view treats quote prefixes in a confirmed table as
@@ -931,7 +1002,7 @@ func hasReviewMarkup(data []byte) bool {
 			}
 			left, _ := utf8.DecodeLastRune(bytes.TrimRight(expression[begin:start], " \t\n\f\r"))
 			operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
-			if !operand || !reviewPairedTail(expression[i:end]) {
+			if !operand || !reviewExpression(expression[i:end], reviewPairedTail) {
 				if seen == nil {
 					seen = make([]bool, len(data)+1)
 				}

@@ -79,6 +79,10 @@ func TestWorkspaceReviewHTMLAttributes(t *testing.T) {
 }
 
 func TestWorkspaceReviewPairedComparisons(t *testing.T) {
+	const three = "| Rule | Spare | Note |\n| --- | --- | --- |\n"
+	const quoted = ">> Rule | Spare | Note\r\n> > --- | --- | ---\r\n"
+	const four = "A | B | C | D\n--- | --- | --- | ---\n"
+	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
 		"| Latency |\n| --- |\n| 0<x && y>10 |",
@@ -99,6 +103,15 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		">> | Limit |\r\n> > | ---: |\r\n>> | 0<x\r\n> > || y>10 |", // The connector stays inside this quote.
 		"Rule | Spare | Notes\n--- | --- | ---\n0<x && y>(mask || fallback)||(wait for disk)",
 		"| Limit | Notes |\n| --- | --- |\n| 0<x && y>10\n|| mask * 2 ||", // Continue OR but close with an empty cell.
+		three + "| 0<x && y>10 || fallback || (wait for disk) |",
+		three + "| (wait for disk) || 0<x && y>10 || fallback |",
+		three + "| 0<x && y>10 || (wait for disk) || (mask || paused) |",
+		quoted + ">> 0<x || y>=10 || mask || standby || (retry the queue)",
+		// Four columns need one border pair and one internal pair, not both borders.
+		four + "|| (wait for disk) || 0<x && y>10 || fallback ||",
+		five + "| 0<x && y>10 || fallback |||| (wait for disk) |",
+		// Both comparisons retain their own ORs; two other pairs delimit empty cells.
+		five + "| 0<x && y>10 || fallback || (wait for disk) || 1<a || b>max(1,2) || standby |",
 		"Outside the window: now<start||now>end.",
 		"Warn when depth<minimum\n|| height>maximum.",
 		"Apply both limits: 0<x && y>=10.",
@@ -183,9 +196,15 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
-		"0<x && y>10 |",                         // Outside a table the pipe still needs an operand.
-		"| Limit |\n| --- |\n| 0<x && y>10 ||",  // Logical OR is not a cell boundary.
-		"| Limit |\n| --- |\n| 0<x && y>10 |||", // A dangling OR before the outer pipe.
+		"0<x && y>10 |",                            // Outside a table the pipe still needs an operand.
+		"| Limit |\n| --- |\n| 0<x && y>10 ||",     // Logical OR is not a cell boundary.
+		"| Limit |\n| --- |\n| 0<x && y>10 |||",    // A dangling OR before the outer pipe.
+		three + "| 0<x && y>10 || fallback *||2 |", // The last cell cannot supply the missing factor.
+		three + "| 0<x && y>10 *||2 || (wait for disk) |",
+		three + "| queued || 0<x && y>10 || 1e+ |",
+		three + "| 0<x && y>10 || max(2,) || (wait for disk) |",
+		three + "| 0<x && y>10 || fallback || <x && ready>10 |", // No left operand in the new cell.
+		quoted + "> > 0<x && y>10 || fallback || (wait for disk)\r\n>> <details open>",
 		"Rule | Spare | Notes\n--- | --- | ---\n0<x && y>10 *||2",
 		"Rule | Spare | Notes\n--- | --- | ---\n0<x && y>max(2,||4)",
 		"| State | Limit |\n| --- | --- |\n| ready\n|| <x && y>10 |", // The empty first cell starts a new row.

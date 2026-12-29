@@ -93,7 +93,19 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 	return version, config, nil
 }
 
-func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiveIndex, inspect func(string, gatewayArchiveHeader, []byte) error) (version string, err error) {
+func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiveIndex, inspect func(string, gatewayArchiveHeader, []byte) error) (string, error) {
+	version, err := inspectImportSnapshot(ctx, archive, index, inspect)
+	// A local report is publishable only after cleanup and while preparation is
+	// still live. A verifier, projection, or removal error keeps its own remedy.
+	if err == nil {
+		if canceled := ctx.Err(); canceled != nil {
+			return "", canceled
+		}
+	}
+	return version, err
+}
+
+func inspectImportSnapshot(ctx context.Context, archive string, index *reviewArchiveIndex, inspect func(string, gatewayArchiveHeader, []byte) error) (version string, err error) {
 	// A relative TMPDIR is relative to OCC, not to the verifier's private cwd.
 	tempRoot, err := filepath.Abs(os.TempDir())
 	if err != nil {
