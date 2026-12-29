@@ -145,7 +145,7 @@ export async function preflightOpenShellOwnerBrowser(root: string, cluster: stri
     await preflightTrustingBrowser(chromium, root, ownerBrowserRouting(cluster).hosts);
   } catch (error) {
     throw new Error(
-      "OpenShell browser preflight failed before dev-up. Check certutil, sandbox support for " +
+      "OpenShell browser preflight failed. Check certutil, sandbox support for " +
         "OCC_TEST_BROWSER_EXECUTABLE, and use a short TMPDIR for Chromium sockets.",
       { cause: error },
     );

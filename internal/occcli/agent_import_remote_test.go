@@ -139,7 +139,7 @@ func TestGatewayImportPrivateFileBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{alias, filepath.Join(linkdir, "existing")} {
-		if f, err := openImportArchive(p); err == nil {
+		if f, err := openImportArchive(p, true); err == nil {
 			f.Close()
 			t.Fatal("archive followed link")
 		}

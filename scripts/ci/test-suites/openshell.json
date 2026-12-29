@@ -179,6 +179,7 @@
       "path": "tests/integration/dev-up-openshell-k3d-real.test.mjs",
       "ownership": {
         "cases": {
+          "Gateway import checks a relative backup path and cleans up after cancellation": "agent/recover",
           "Gateway import checks full and config-only backups without creating resources": "agent/recover",
           "Gateway import refuses verified mixed PostgreSQL and SQLite backups before preparation": "agent/recover",
           "Gateway Source enrollment checks access, consent and replay": "credentials/manage-source",
@@ -201,6 +202,7 @@
       "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"],
       "expectedTests": [
         "dev-up installs the pinned OpenShell profile in its owned k3d cluster",
+        "Gateway import checks a relative backup path and cleans up after cancellation",
         "Gateway import checks full and config-only backups without creating resources",
         "Gateway import refuses verified mixed PostgreSQL and SQLite backups before preparation",
         "Gateway Source enrollment checks access, consent and replay",

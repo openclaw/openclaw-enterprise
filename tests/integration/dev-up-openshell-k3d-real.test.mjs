@@ -484,7 +484,6 @@ after(releaseKubernetesProfile);
 
 async function startKubernetesProfile() {
   assertStockOpenShellImages();
-  assertOpenShellOwnerModelSelection(process.env);
   await access(occ);
   // LocalSetup requires a canonical parent; macOS temporary roots may be symlinks.
   const root = await mkdtemp(join(await realpath(tmpdir()), "oce-dev-up-openshell-real-"));
@@ -539,7 +538,6 @@ async function startKubernetesProfile() {
     await rm(root, { recursive: true, force: true });
   };
 
-  await preflightOpenShellOwnerBrowser(root, cluster);
   const result = await startDevelopment(environment);
   assert.match(result.stdout, /Sandbox Driver: openshell/);
   assert.match(result.stdout, /OpenClaw Enterprise development stack is ready/);
@@ -671,6 +669,81 @@ async function startKubernetesProfile() {
     inventory,
   };
 }
+
+test(
+  "Gateway import checks a relative backup path and cleans up after cancellation",
+  {
+    skip: selected
+      ? false
+      : "Set OCC_TEST_DEV_UP_OPENSHELL_REAL=1 to run the real development profile.",
+    timeout: 1_200_000,
+  },
+  async () => {
+    const { root, state, namespaceList, apiPort, inventory, verifierPath } =
+      await kubernetesProfile();
+    const before = await inventory();
+    const path = await verifierPath();
+    const directory = await mkdtemp(join(root, "backup-check-"));
+    const home = await mkdtemp(join(directory, "standalone-"));
+    const cwd = await mkdtemp(join(directory, "operator-"));
+    const scratch = await mkdtemp(join(cwd, "scratch-"));
+    const source = { cwd: home, env: { PATH: path, HOME: home, OPENCLAW_HOME: home } };
+    const archive = join(directory, "backup.tar.gz");
+    await execute("openclaw", ["setup", "--baseline"], source);
+    await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
+
+    // Resolve ".." after following the directory link, not from the operator's cwd.
+    await symlink(home, join(cwd, "source"));
+    const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
+    const check = (PATH) =>
+      execute(
+        occ,
+        ["agent", "import", "--check", "--archive", "source/../backup.tar.gz", "-o", "json"],
+        {
+          cwd,
+          env: {
+            PATH,
+            TMPDIR: basename(scratch),
+            OCC_NAMESPACE: namespaceId,
+            OCC_URL: `http://127.0.0.1:${apiPort}`,
+            OCC_SERVICE_KEY_FILE: state.keyPath,
+          },
+        },
+      );
+    const result = await check(path);
+    const report = JSON.parse(result.stdout);
+    assert.equal(result.stderr, "");
+    assert.equal(report.archiveVerified, true);
+    assert.equal(report.imported, false);
+    assert.equal(report.namespaceId, namespaceId);
+    assert.equal((await readdir(scratch)).length, 0);
+
+    // Deliver the interrupt only after the real verifier succeeds, while OCC
+    // still owns its scratch. The sleep bounds a missed interrupt, not its timing.
+    const bin = await mkdtemp(join(directory, "interrupt-"));
+    await writeFile(
+      join(bin, "openclaw"),
+      `#!/bin/sh
+set -eu
+PATH=\${PATH#*:}
+export PATH
+openclaw "$@"
+kill -INT "$PPID"
+exec sleep 10
+`,
+      { mode: 0o700, flag: "wx" },
+    );
+    await assert.rejects(
+      check(bin + ":" + path),
+      (error) =>
+        error.code === 1 &&
+        error.stdout === "" &&
+        error.stderr === "Error: backup verification: context canceled\n",
+    );
+    assert.equal((await readdir(scratch)).length, 0);
+    assert.deepEqual(await inventory(), before);
+  },
+);
 
 test(
   "Gateway import checks full and config-only backups without creating resources",
@@ -1119,6 +1192,7 @@ test(
     timeout: 1_200_000,
   },
   async (t) => {
+    assertOpenShellOwnerModelSelection(process.env);
     const {
       root,
       stateDirectory,
@@ -1133,6 +1207,7 @@ test(
       namespace,
       inventory,
     } = await kubernetesProfile();
+    await preflightOpenShellOwnerBrowser(root, cluster);
     // The controller can disappear after Local Setup has reported success. Exercise
     // first-agent's real preflight before any credential or Agent write, then restore
     // only this test-owned Deployment and continue the normal managed workflow.
