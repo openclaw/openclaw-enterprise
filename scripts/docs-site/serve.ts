@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { open, readFile, realpath, stat } from "node:fs/promises";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { extname, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
@@ -14,14 +14,7 @@ const port = Number(values.port);
 if (!/^\d+$/.test(values.port) || !Number.isInteger(port) || port < 0 || port > 65535) {
   throw new Error("Invalid preview port");
 }
-const clients = new Set<ServerResponse>();
-const preview = values.watch
-  ? await createPreviewBuild((state) => {
-      for (const client of clients) {
-        client.write(`data: ${JSON.stringify(state)}\n\n`);
-      }
-    })
-  : undefined;
+const preview = values.watch ? await createPreviewBuild() : undefined;
 const staticRoot = preview ? undefined : await realpath(resolve("dist/docs"));
 const refreshScript = (revision: string) =>
   `<script type="module" src="/__docs_preview/client.mjs" data-docs-preview="${revision}"></script>`;
@@ -69,17 +62,6 @@ const server = createServer(async (request, response) => {
   if (preview && pathname === "/__docs_preview/state") {
     response.writeHead(200, { "Content-Type": mime[".json"] });
     response.end(request.method === "HEAD" ? undefined : JSON.stringify(preview.state()));
-    return;
-  }
-  if (preview && pathname === "/__docs_preview/events") {
-    response.writeHead(200, { "Content-Type": "text/event-stream", Connection: "keep-alive" });
-    if (request.method === "HEAD") {
-      response.end();
-      return;
-    }
-    clients.add(response);
-    response.write(`data: ${JSON.stringify(preview.state())}\n\n`);
-    response.on("close", () => clients.delete(response));
     return;
   }
   if (preview && pathname === "/__docs_preview/client.mjs") {
@@ -191,9 +173,6 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       return;
     }
     closing = true;
-    for (const client of clients) {
-      client.end();
-    }
     server.close();
     server.closeAllConnections();
     await preview?.close();

@@ -1,7 +1,7 @@
 ---
 created: "2026-12-28"
-updated: "2026-12-28"
-last_updated_session: "authoring-run/cd0769ed-7430-4efe-b31c-25bb7c1b6b04"
+updated: "2026-12-29"
+last_updated_session: "authoring-run/408a9f74-3efd-43b4-9cc8-23ee7a1e81df"
 ---
 
 # How local documentation tabs refresh
@@ -15,7 +15,7 @@ latest build independently. Closing one tab does not stop updates in the others.
 
 - With the [preview dependencies](../local-preview.md#start-the-preview) installed,
   `docs:dev` runs `serve.ts --watch` from the repository root (`package.json:51`).
-- `scripts/docs-site/serve.ts:18` starts the watcher. Without `--watch`, the
+- `scripts/docs-site/serve.ts:17` starts the watcher. Without `--watch`, the
   loopback server serves static files without the refresh client.
 
 ## Flow
@@ -53,11 +53,11 @@ changes the error, not the published revision.
 
 ### 2. Read the latest state
 
-`scripts/docs-site/serve.ts:136` adds the page revision and client script to
+`scripts/docs-site/serve.ts:118` adds the page revision and client script to
 watch pages. The waiting page has an empty revision. A missing page gets the
 current revision so it can recover after an edit. Each GET to
 `/__docs_preview/state` returns the watcher's current revision and error as
-uncached JSON (`scripts/docs-site/serve.ts:69`). A tab opened after a failure
+uncached JSON (`scripts/docs-site/serve.ts:62`). A tab opened after a failure
 shows the error on its first check.
 
 ### 3. Reload or retry
@@ -77,9 +77,9 @@ revision leaves existing pages in place until the new session publishes.
 
 ### 4. Stop the preview
 
-On SIGINT or SIGTERM, `scripts/docs-site/serve.ts:188` ends event streams,
-closes the server and connections, and asks the watcher to stop its build
-processes and remove temporary output. Open tabs keep retrying.
+On SIGINT or SIGTERM, `scripts/docs-site/serve.ts:170` stops accepting requests
+and closes existing connections. The watcher stops its build processes and
+removes temporary output. Open tabs keep retrying.
 
 ## Debugging and Verification
 
@@ -99,5 +99,6 @@ reports a disconnect, check the server address and the terminal for errors.
 
 ## Changelog
 
+- 2026-12-29 00:01: Remove the event stream from the preview lifecycle. (authoring-run/408a9f74-3efd-43b4-9cc8-23ee7a1e81df - bcbc7a8fa1b8f5ba7c344185c4e970d69ff8e702)
 - 2026-12-28 02:17: Trace how a tab follows later builds after a canceled reload. (authoring-run/cd0769ed-7430-4efe-b31c-25bb7c1b6b04 - cf2b233a746aefdea7cdd4b7c956d5a9442d5ee1)
 - 2026-12-28 01:44: Trace watch builds, short state reads, and recovery across tabs. (authoring-run/e9706cd9-e7ed-4383-a6e4-60b40f79c8c1 - 826c58775ee6ce27229cd377b94cef0a8155577f)

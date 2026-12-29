@@ -98,7 +98,6 @@ In watch mode, `serve.ts` strips types from `preview-client.mts` and serves it a
 `/__docs_preview/client.mjs`. Each tab reads the current revision and error from
 `/__docs_preview/state`. Each response ends so the browser can reuse the
 connection for navigation or search.
-The event stream at `/__docs_preview/events` remains available to other clients.
 The static server and standalone build do not load the refresh client.
 See [how preview tabs refresh](../../docs/flows/docs-preview.md).
 
