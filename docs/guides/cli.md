@@ -130,7 +130,8 @@ occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIV
 
 Check the destination, Source and SHA-256. Type the displayed `UPLOAD` phrase,
 including its fresh code, to send the **entire backup, including secrets**.
-Stock Compute refuses before transfer; do not bypass it. Preview creates no Agent.
+Without a preview route, no upload can proceed. With the route installed, stock Compute
+refuses before transfer. Do not bypass either boundary. Preview creates no Agent.
 
 Use `--apply PREVIEW_ID --receipt NEW_FILE` for your unexpired preview at the
 same destination. Add `--development` only for development provisioning. Review

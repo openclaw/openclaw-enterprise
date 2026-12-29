@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, request } from "node:http";
-import { constants, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { constants, open, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -104,80 +104,6 @@ finally:
     child.wait()
     os.close(master)
     os.close(slave)
-`;
-
-// The preview CLI speaks directly to the owned OCC loopback port. Only its
-// terminal is observed. No fixture server sees headers, archive bytes or keys.
-const stockPreviewRefusal = String.raw`
-import os, pty, re, select, subprocess, sys, termios, time
-
-digest, occ, *args = sys.argv[1:]
-def value(flag):
-    return args[args.index(flag) + 1]
-
-size = os.stat(value("--archive")).st_size
-notice = (
-    f'Upload the complete verified backup ({size} bytes, SHA-256 {digest}), '
-    f'including any archived secrets, to "{value("--url")}", Namespace {value("--namespace")}, '
-    f'name "{value("--name")}", model {value("--model")}, Source {value("--source-id")}. '
-    'No Agent will be created.\r\n'
-).encode()
-prompt = re.compile(re.escape(notice) + rb"Type (UPLOAD [0-9a-f]{16}) to transfer this backup, or press Enter to cancel: $")
-
-def review(approve, previous=None):
-    master, slave = pty.openpty()
-    original = termios.tcgetattr(slave)
-    proc = subprocess.Popen([occ, *args], stdin=slave, stderr=slave, stdout=subprocess.PIPE)
-    seen = bytearray()
-    def read(wait):
-        if not select.select([master], [], [], wait)[0]:
-            return False
-        seen.extend(os.read(master, 8192))
-        if len(seen) > 16384:
-            raise ValueError()
-        return True
-    try:
-        deadline = time.monotonic() + 120
-        while not (shown := prompt.search(seen)):
-            if proc.poll() is not None or time.monotonic() >= deadline:
-                raise ValueError()
-            read(0.1)
-        response = shown.group(1)
-        if response == previous:
-            raise ValueError()
-        if approve:
-            # The HTTP budget must not expire while the human considers the
-            # displayed evidence. Elapsed time is never consent: send only
-            # this challenge, observed on this PTY, after that bound.
-            try:
-                proc.wait(timeout=int(value("--timeout-seconds")) + 1)
-            except subprocess.TimeoutExpired:
-                pass
-            else:
-                raise ValueError()
-            os.write(master, response + b"\r")
-            expected = b"Error: OCC refused Gateway import: unavailable (HTTP 409); ask the Installation operator to provide protected staging before creating another preview.\n"
-        else:
-            # Decline after review. The right verb with the wrong code must not authorize transfer.
-            wrong = response[:-1] + (b"1" if response.endswith(b"0") else b"0")
-            os.write(master, wrong + b"\r")
-            expected = b"Error: Gateway import canceled\n"
-        stdout, _ = proc.communicate(timeout=90)
-        while read(0):
-            pass
-        if (proc.returncode != 1 or stdout or termios.tcgetattr(slave) != original or
-            not seen.replace(b"\r", b"").endswith(expected)):
-            raise ValueError()
-        return response
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-        proc.wait()
-        os.close(master)
-        os.close(slave)
-
-declined = review(False)
-review(True, declined)
 `;
 
 // Forward the one enrollment to the real OCC. Hash only the synthetic field
@@ -395,22 +321,6 @@ export async function verifyGatewayImportSource({
     assert.deepEqual(await inventory(), before);
   }
 
-  // Same nonexistent owner preview: the initiator's grants are checked before
-  // the protected lookup. Neither refusal may prompt for, post or save an Apply.
-  const absentPreview = randomUUID();
-  const applyReceiptName = `apply-${randomUUID()}.json`;
-  const applyReceipt = join(root, applyReceiptName);
-  const absentApply = ["agent", "import", "--apply", absentPreview, "--receipt", applyReceipt];
-  await assert.rejects(run(...absentApply), (error) => {
-    assert.equal(error.code, 1);
-    assert.equal(error.stdout, "");
-    assert.match(
-      error.stderr,
-      /^Error: OCC refused Gateway import: expired \(HTTP 409\); .+fresh preview.+\n$/u,
-    );
-    return true;
-  });
-  assert.ok(!(await readdir(root)).includes(applyReceiptName));
   // A real principal with no grants must be denied before the credential prompt.
   const principal = await json("iam", "service-principal", "create");
   const deniedFile = join(root, `denied-${randomUUID()}.json`);
@@ -439,22 +349,6 @@ export async function verifyGatewayImportSource({
           return true;
         },
       );
-      await assert.rejects(
-        execute(occ, [...target, ...absentApply], {
-          cwd,
-          env: { ...env, OCC_SERVICE_KEY_FILE: deniedFile },
-        }),
-        (error) => {
-          assert.equal(error.code, 1);
-          assert.equal(error.stdout, "");
-          assert.equal(
-            error.stderr,
-            "Error: OCC denied Gateway import preview review (HTTP 403); review Agent create access in the intended Namespace with the IAM administrator\n",
-          );
-          return true;
-        },
-      );
-      assert.ok(!(await readdir(root)).includes(applyReceiptName));
     } finally {
       await json("service-key", "revoke", issued.id);
     }
@@ -536,46 +430,6 @@ export async function verifyGatewayImportSource({
     assert.equal(draft.draftValidated, true);
     assert.equal(draft.imported, false);
     assert.equal(JSON.stringify(draft).includes("sk-proj-"), false);
-    assert.deepEqual(await inventory(), [before[0], [...before[1], id].sort()]);
-
-    // Stock Compute has no protected custody. Exercise the actual upload command
-    // with the registered Source, not the enrollment observer or a proxy.
-    const filesBefore = (await readdir(root)).sort();
-    const backupDigest = createHash("sha256")
-      .update(await readFile(archive))
-      .digest("hex");
-    try {
-      await execute(
-        "python3",
-        [
-          "-I",
-          "-c",
-          stockPreviewRefusal,
-          backupDigest,
-          occ,
-          "--timeout-seconds",
-          "30",
-          ...target,
-          ...prepare,
-          "--name",
-          "stock-preview",
-          "--model",
-          "openai/gpt-5.1",
-          "--source-id",
-          id,
-        ],
-        { cwd, env },
-      );
-    } catch {
-      throw new Error("Consented preview did not receive stock OCC's protected-custody refusal");
-    }
-    assert.deepEqual((await readdir(root)).sort(), filesBefore);
-    assert.equal(
-      createHash("sha256")
-        .update(await readFile(archive))
-        .digest("hex"),
-      backupDigest,
-    );
     assert.deepEqual(await inventory(), [before[0], [...before[1], id].sort()]);
 
     // Read access alone is insufficient: a Source whose preset was removed

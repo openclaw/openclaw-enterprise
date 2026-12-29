@@ -19,16 +19,36 @@ const (
 	importAuthRequired                   = "A valid session cookie or service API key is required: the credential sent is missing, invalid, expired, or revoked. Sign in again, or use a current service API key."
 )
 
-// Only these fixed dispositions are public; a Driver's message is never a remedy.
-var importPreviewRemedy = map[string]string{
-	"unavailable":        "ask the Installation operator to provide protected staging before creating another preview.",
-	"capacity":           "ask the Installation operator to restore protected capacity, then create a new preview.",
-	"quota":              "check the protected upload and staging limits with the operator before submitting a full verified backup.",
-	"expired":            "create a fresh preview with the intended Namespace and initiating identity, then review its choices again.",
-	"changed":            "verify the destination, image and Source, then create and review a fresh preview.",
-	"unsupported_layout": "use a supported standalone full SQLite backup; keep the original archive intact.",
-	"invalid_archive":    "verify the original privately with openclaw backup verify, or create a new full backup with openclaw backup create --verify.",
-	"incomplete_history": "keep the original backup; ask the operator which histories the destination can preserve before retrying.",
+// OCC uses the same unavailable detail for distinct destination prerequisites.
+// Match only its fixed public messages; never present backend text as advice.
+func importPreviewDisposition(message string) (reason, remedy string) {
+	const storage = "Gateway import requires durable preview storage."
+	const managed = "Agent setting gatewayManagedMode is not supported by the selected Compute Driver."
+	switch message {
+	case storage, storage + " Use a PostgreSQL-backed Installation.":
+		return "unavailable", "use a PostgreSQL-backed Installation for durable preview storage, then create a new preview."
+	case managed, managed + " Select a Compute Driver that supports Gateway managed mode.":
+		return "unavailable", "ask the Installation operator to select a Compute Driver that supports Gateway managed mode, then create a new preview."
+	case "Gateway import is unavailable. Ask the Installation operator to verify protected staging and restore support, then create a new preview.":
+		return "unavailable", "ask the Installation operator to verify protected staging and restore support in the selected Drivers, then create a new preview."
+	case "Protected Gateway import staging is unavailable.":
+		return "unavailable", "ask the Installation operator to provide protected staging before creating another preview."
+	case "The destination does not have the required protected capacity.":
+		return "capacity", "ask the Installation operator to restore protected capacity, then create a new preview."
+	case "The backup exceeds a protected staging limit.":
+		return "quota", "check the protected upload and staging limits with the operator before submitting a full verified backup."
+	case "The Gateway import preview is expired or unavailable.", "No current Gateway import preview is available. Create a new preview for this destination before applying.":
+		return "expired", "create a fresh preview with the intended Namespace and initiating identity, then review its choices again."
+	case "The selected destination or verified Gateway import changed. Create a new preview.":
+		return "changed", "verify the destination, image and Source, then create and review a fresh preview."
+	case "The backup layout is not supported for Gateway import.":
+		return "unsupported_layout", "use a supported standalone full SQLite backup; keep the original archive intact."
+	case "Compute could not verify the backup.":
+		return "invalid_archive", "verify the original privately with openclaw backup verify, or create a new full backup with openclaw backup create --verify."
+	case "Compute could not account for the complete session history.":
+		return "incomplete_history", "keep the original backup; ask the operator which histories the destination can preserve before retrying."
+	}
+	return "", ""
 }
 
 var importPackageVersion = regexp.MustCompile(`^\d{4}\.\d{1,2}\.\d{1,2}(?:-\d{1,6}|-(?:alpha|beta|rc)\.\d{1,6})?$`)
@@ -46,11 +66,11 @@ func importConflictRemedy(api *occclient.APIError) string {
 	}
 	reason := fields["/importPreview"]
 	if len(fields) == 1 {
-		if remedy, ok := importPreviewRemedy[reason]; ok {
-			return "OCC refused Gateway import: " + reason + " (HTTP 409); " + remedy
+		if publicReason, remedy := importPreviewDisposition(api.Message); remedy != "" && reason == publicReason {
+			return "OCC refused Gateway import: " + publicReason + " (HTTP 409); " + remedy
 		}
 	}
-	if len(fields) == 3 && reason == "version_mismatch" {
+	if len(fields) == 3 && reason == "version_mismatch" && api.Message == "The backup and target OpenClaw package versions differ. Select a matching image or upgrade a separate source copy and create a new verified backup." {
 		source, target := fields["/sourceVersion"], fields["/targetVersion"]
 		if source != target && importPackageVersion.MatchString(source) && importPackageVersion.MatchString(target) {
 			return fmt.Sprintf("backup version %s differs from target %s; select a matching image or upgrade a separate source copy and create a new verified backup", source, target)
@@ -139,6 +159,10 @@ func gatewayOperationError(op importOperation, ns string, err error) error {
 		}
 		if advice := importAccessRemedy(op, ns, api); advice != "" {
 			return fmt.Errorf("OCC denied %s (HTTP %d); %s", op, api.Status, advice)
+		}
+		if op == importPreviewRequest && api.Status == http.StatusBadRequest && api.Code == "INVALID_REQUEST" && len(api.Details) == 0 &&
+			api.Message == "This transport cannot deliver HTTP 103 Early Hints. Send the backup to the controller HTTP listener and wait for the reserved hint before uploading." {
+			return errors.New("OCC refused Gateway import preview (HTTP 400); use the controller HTTP listener so the CLI can wait for the reserved HTTP 103 Early Hints response before uploading")
 		}
 		if api.Status == http.StatusConflict && api.Code == "RESOURCE_CONFLICT" {
 			if op != importApplyRequest {

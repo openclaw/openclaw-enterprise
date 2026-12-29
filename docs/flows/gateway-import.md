@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/74ceefa7-507f-4ee7-b3f3-6150dffb8b27
+last_updated_session: authoring-run/56afd4fe-7bac-4668-bbc4-a221d4d4955a
 ---
 
 # Gateway backup check flow
@@ -185,11 +185,11 @@ validates the key with the provider or compares runtime image versions.
 
 ### 6. Consent to preview, Apply or resume
 
-Upload verifies a private copy within a separate preparation deadline. After displaying the target and digest, the CLI requests a fresh `UPLOAD` phrase. Only HTTP 103 with exactly one `x-occ-import-ready: reserved` releases bytes in `internal/occclient/gateway_import.go:gatewayImportHTTP`; automatic 100 and timeouts do not. Stock Compute refuses before reservation.
+Upload verifies a private copy under a preparation deadline. After checking the target and digest, the operator answers a fresh `UPLOAD` challenge. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes in `internal/occclient/gateway_import.go:gatewayImportHTTP`, never automatic 100 or timeout.
 
-Apply checks the owned preview inventory and displays the source-review digest and omission counts. Enter omits a file. Each bootstrap activation requires the matching archive, quoted instruction bytes and a fresh `ACTIVATE` phrase. A separate `APPLY` phrase follows final selections. Review uses command cancellation and preview expiry, not the HTTP timeout. After terminal restoration, the CLI saves the private origin- and key-bound receipt before POST with a fresh request timeout.
+Apply validates the owned inventory and displays the source-review digest and omission counts. Enter omits. Each bootstrap activation requires the matching archive, quoted instructions and a fresh `ACTIVATE` challenge. Final selections require a separate `APPLY`. Review honors command cancellation and preview expiry, not the HTTP timeout. After terminal restoration, the CLI saves the private origin- and key-bound receipt before POST with a fresh timeout.
 
-Resume replays exactly the saved request. After an uncertain response, keep the receipt. For confirmed failed work, `internal/occcli/agent_import_receipt.go:sendGatewayReceipt` directs the initiator to the status route for the validated Namespace and work ID, not a URL from the response.
+Resume replays the saved request. Keep the receipt after an uncertain response. For confirmed failed work, `internal/occcli/agent_import_receipt.go:sendGatewayReceipt` derives the initiator’s status route from validated Namespace and work IDs, never a returned URL.
 
 ## Debugging and Verification
 
@@ -197,8 +197,10 @@ Resume replays exactly the saved request. After an uncertain response, keep the 
 - For `404 NOT_FOUND` with `--source-id`, check Namespace, Source ID and operate access. OCC hides the distinction between missing and inaccessible Sources.
 - Run `openclaw backup verify` privately; do not publish raw diagnostics. Success proves
   neither workspace completeness nor session usability.
-- Use the [OpenShell integration](../testing/openshell.md) for a real verifier and plain
-  k3d for refusal before local file access.
+- The [OpenShell Source case](../testing/openshell.md) verifies enrollment independently of preview.
+  Qualify preview refusals with the server route installed. A fixed OCC response can
+  distinguish missing durable storage, unsupported managed mode and unavailable protected
+  staging or restore. Unrecognized backend text is not a remedy.
 
 ## Related docs
 
@@ -210,6 +212,8 @@ Resume replays exactly the saved request. After an uncertain response, keep the 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 05:57: Separate Source qualification from protected preview and distinguish destination prerequisites. (authoring-run/56afd4fe-7bac-4668-bbc4-a221d4d4955a - e3d4ca1b009e485931bded8b028961c725d0d894)
 
 - 2026-12-29 04:21: Combine transfer consent with two-sided workspace review. (authoring-run/74ceefa7-507f-4ee7-b3f3-6150dffb8b27 - e143d90e561ec8ec296a8399d2ec96bd00ab9c8a)
 

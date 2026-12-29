@@ -279,24 +279,91 @@ func TestGatewayImportArchiveWaitsForReservation(t *testing.T) {
 	}
 }
 
-// Exercise the public disposition vocabulary, not a simulated successful import.
-// An ambiguous reply must never supply a permission, release, path or retry direction.
-func TestGatewayImportRecoveryDiagnostics(t *testing.T) {
-	for reason, step := range map[string]string{
-		"unavailable": "protected staging", "capacity": "protected capacity", "quota": "staging limits",
-		"expired": "fresh preview", "changed": "verify the destination", "invalid_archive": "openclaw backup verify",
-		"unsupported_layout": "full SQLite backup", "incomplete_history": "preserve",
+// Exercise the public producer and listener dispositions, not a simulated successful import.
+func TestGatewayImportPreviewRefusalDiagnostics(t *testing.T) {
+	const storage = "Gateway import requires durable preview storage."
+	const managed = "Agent setting gatewayManagedMode is not supported by the selected Compute Driver."
+	const protected = "Gateway import is unavailable. Ask the Installation operator to verify protected staging and restore support, then create a new preview."
+	const transport = "This transport cannot deliver HTTP 103 Early Hints. Send the backup to the controller HTTP listener and wait for the reserved hint before uploading."
+	const versions = "The backup and target OpenClaw package versions differ. Select a matching image or upgrade a separate source copy and create a new verified backup."
+
+	detail := func(path, value string) occclient.ConfigurationErrorDetail {
+		return occclient.ConfigurationErrorDetail{Code: "INVALID_VALUE", Path: path, Message: value}
+	}
+	conflict := func(message string, details ...occclient.ConfigurationErrorDetail) *occclient.APIError {
+		return &occclient.APIError{Status: 409, Code: "RESOURCE_CONFLICT", Message: message, Details: details}
+	}
+
+	for _, tc := range []struct{ reason, message, action string }{
+		{"unavailable", storage, "PostgreSQL-backed Installation"},
+		{"unavailable", storage + " Use a PostgreSQL-backed Installation.", "PostgreSQL-backed Installation"},
+		{"unavailable", managed, "select a Compute Driver that supports Gateway managed mode"},
+		{"unavailable", managed + " Select a Compute Driver that supports Gateway managed mode.", "select a Compute Driver that supports Gateway managed mode"},
+		{"unavailable", protected, "verify protected staging and restore support"},
+		{"unavailable", "Protected Gateway import staging is unavailable.", "provide protected staging"},
+		{"capacity", "The destination does not have the required protected capacity.", "restore protected capacity"},
+		{"quota", "The backup exceeds a protected staging limit.", "staging limits"},
+		{"expired", "The Gateway import preview is expired or unavailable.", "fresh preview"},
+		{"expired", "No current Gateway import preview is available. Create a new preview for this destination before applying.", "fresh preview"},
+		{"changed", "The selected destination or verified Gateway import changed. Create a new preview.", "verify the destination"},
+		{"invalid_archive", "Compute could not verify the backup.", "openclaw backup verify"},
+		{"unsupported_layout", "The backup layout is not supported for Gateway import.", "full SQLite backup"},
+		{"incomplete_history", "Compute could not account for the complete session history.", "preserve"},
 	} {
-		api := &occclient.APIError{Status: 409, Code: "RESOURCE_CONFLICT", Message: "private-detail", Details: []occclient.ConfigurationErrorDetail{{Code: "INVALID_VALUE", Path: "/importPreview", Message: reason}}}
+		api := conflict(tc.message, detail("/importPreview", tc.reason))
 		got := gatewayOperationError(importPreviewRequest, testNamespaceID, api).Error()
-		if !strings.Contains(got, step) || strings.Contains(got, "private-detail") {
-			t.Errorf("%s missing safe recovery", reason)
-		}
-		api.Details = append(api.Details, api.Details[0])
-		if !strings.Contains(gatewayOperationError(importPreviewRequest, testNamespaceID, api).Error(), "not confirmed") {
-			t.Errorf("%s accepted ambiguous details", reason)
+		if !strings.HasPrefix(got, "OCC refused Gateway import: "+tc.reason+" (HTTP 409); ") || !strings.Contains(got, tc.action) {
+			t.Errorf("%q: missing %q recovery: %s", tc.message, tc.action, got)
 		}
 	}
+
+	unavailable := detail("/importPreview", "unavailable")
+	mismatch := detail("/importPreview", "version_mismatch")
+	source := detail("/sourceVersion", "2026.9.1-rc.3")
+	target := detail("/targetVersion", "2026.9.2")
+	api := conflict(versions, target, mismatch, source)
+	got := gatewayOperationError(importReadRequest, testNamespaceID, api).Error()
+	if !strings.Contains(got, "backup version 2026.9.1-rc.3 differs from target 2026.9.2") {
+		t.Errorf("lost validated version guidance: %s", got)
+	}
+
+	listener := &occclient.APIError{Status: 400, Code: "INVALID_REQUEST", Message: transport}
+	got = gatewayOperationError(importPreviewRequest, testNamespaceID, listener).Error()
+	if !strings.Contains(got, "(HTTP 400); use the controller HTTP listener") || !strings.Contains(got, "reserved HTTP 103") {
+		t.Errorf("missing listener guidance: %s", got)
+	}
+
+	// One matching string is not evidence for a prerequisite, version or transport diagnosis.
+	const hidden = "private-detail"
+	for _, tc := range []struct {
+		op   importOperation
+		api  *occclient.APIError
+		want string
+	}{
+		{importPreviewRequest, conflict(storage+hidden, unavailable), "Gateway import preview not confirmed"},
+		{importPreviewRequest, conflict(protected, detail("/importPreview", "capacity")), "Gateway import preview not confirmed"},
+		{importPreviewRequest, conflict(managed, unavailable, unavailable), "Gateway import preview not confirmed"},
+		{importPreviewRequest, conflict(storage, detail("/other", "unavailable")), "Gateway import preview not confirmed"},
+		{importPreviewRequest, conflict(storage, occclient.ConfigurationErrorDetail{Path: "/importPreview", Code: "INVALID_REQUEST", Message: "unavailable"}), "Gateway import preview not confirmed"},
+		{importPreviewRequest, &occclient.APIError{Status: 409, Code: "INVALID_REQUEST", Message: storage, Details: []occclient.ConfigurationErrorDetail{unavailable}}, "Gateway import preview not confirmed"},
+		{importReadRequest, conflict(versions+hidden, mismatch, source, target), "owned Gateway preview not confirmed"},
+		{importReadRequest, conflict(versions, mismatch, target, target), "owned Gateway preview not confirmed"},
+		{importReadRequest, conflict(versions, mismatch, source, detail("/targetVersion", hidden)), "owned Gateway preview not confirmed"},
+		{importPreviewRequest, &occclient.APIError{Status: 400, Code: "INVALID_REQUEST", Message: transport + hidden}, "Gateway import preview not confirmed"},
+		{importPreviewRequest, &occclient.APIError{Status: 400, Code: "INVALID_REQUEST", Message: transport, Details: []occclient.ConfigurationErrorDetail{unavailable}}, "Gateway import preview not confirmed"},
+		{importPreviewRequest, conflict(transport), "Gateway import preview not confirmed"},
+		{importReadRequest, listener, "owned Gateway preview not confirmed"},
+		{importApplyRequest, listener, "provisioning outcome not confirmed"},
+		{importApplyRequest, conflict(storage, unavailable), "provisioning outcome not confirmed"},
+	} {
+		got := gatewayOperationError(tc.op, testNamespaceID, tc.api).Error()
+		if !strings.HasPrefix(got, fmt.Sprintf("%s (HTTP %d);", tc.want, tc.api.Status)) || strings.Contains(got, hidden) {
+			t.Errorf("%s: expected safe fallback for %+v: %s", tc.op, tc.api, got)
+		}
+	}
+}
+
+func TestGatewayImportRecoveryDiagnostics(t *testing.T) {
 	const hidden = "private-detail"
 	unconfirmed := []error{errors.New(hidden), &occclient.APIError{Status: 503, Code: "DEPENDENCY_UNAVAILABLE", Message: hidden},
 		&occclient.APIError{Status: 403, Code: "FORBIDDEN", Message: genericRefusal + hidden},
