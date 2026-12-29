@@ -688,6 +688,11 @@
       "path": "tests/integration/postgres-agent-provisioning-import-recovery.test.ts",
       "expectedTests": [
         "Gateway import refuses an unsupported Configuration recovery owner before consuming its preview",
+        "a refused Gateway import selection leaves the preview available for corrected choices",
+        "Apply requires a new preview when the confirmation expired before lookup",
+        "Apply requires a new preview when staging expires during a refused selection",
+        "Apply requires a new preview when confirmation expires after successful selection",
+        "a refused in-flight selection replays the exact import committed by another Apply",
         "expired import releases only the original definitely unsent Configuration create",
         "expired import recovers only the original delayed Configuration after exhaustion",
         "expired import retries interrupted Configuration compensation with its original receipt",
@@ -708,8 +713,11 @@
         "expired import records its exact confirmed transport without resending or handing off",
         "initiator reads an import expired before its first write after Source retirement",
         "initiator replays an import expired before its first write after Source retirement",
+        "an earlier Compute refusal does not become a terminal expiry read when staging expires",
         "expired import keeps its pending transport when Compute cannot resolve provisioning support",
-        "expired import keeps its pending transport when Compute has no status method"
+        "expired import keeps its pending transport when Compute has no status method",
+        "initiator reads and replays terminal transport expiry while Compute provisioning is absent",
+        "initiator reads and replays terminal transport expiry while Compute status is absent"
       ],
       "ownership": {
         "scenario": "agent/first-start"
