@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/887bc13a-15da-4c09-a4a0-0d2837f5ebfa
+last_updated_session: authoring-run/b70ef148-3c7c-4451-93aa-af5462a9dd25
 ---
 
 # Gateway backup check flow
@@ -174,11 +174,13 @@ Cleanup precedes output. Review does not select or restore any file.
   can contain arithmetic, calls or nested parentheses: `0<x && (elapsed + 2 > timeout)`
   and `0<x && max(base, drift) >= budget + 2` both qualify. Review reads
   both sides without evaluating them. A missing term or closing parenthesis
-  does not qualify. Punctuation can end a complete bound. Review distinguishes a spaced
-  call such as `max (base - 1, drift)` from a note such as
-  `(see queue notes (section 2))`. On the next line, `- 2 * factor`
-  continues the calculation; `- > Retry once` starts a list item.
-  Review still checks the rest of the document for tags.
+  does not qualify. After a complete right-hand side, a space can introduce
+  a note on the same line, or a new line can start a list with `- `, `+ ` or
+  `* `. A spaced call such as `max (base - 1, drift)` and a list line such
+  as `- 2 * factor` still count as arithmetic. In a note or list item that
+  starts with a word, review treats `Check *disk*` as prose rather than
+  multiplication with a missing factor. A note must close before another
+  `<`. Review checks the rest of the document for tags.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -214,6 +216,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 07:40: Distinguish marked words in notes and list items from arithmetic. (authoring-run/b70ef148-3c7c-4451-93aa-af5462a9dd25 - 82bcb952ca7cdc6690ea89282a2161891c729732)
 
 - 2026-12-29 06:43: Distinguish expression continuations from nested notes and quoted list items. (authoring-run/887bc13a-15da-4c09-a4a0-0d2837f5ebfa - 23e0e26bef2143eb9d59ce9e2b6e375d19cc4af5)
 

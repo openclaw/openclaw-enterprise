@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
+
+import markdownMatrix from "../fixtures/gateway-workspace-markdown-matrix.json" with { type: "json" };
 
 const execute = promisify(execFile);
 const terminal96 = "a".repeat(96);
@@ -177,6 +179,37 @@ export const workspaceCompleteExpected = {
     "memory/zzzzzzzzzz-unclosed.txt",
   ],
 };
+
+// Decisions are authored in the matrix, never inferred from scanner output.
+// The paired runner also checks every archived byte commitment, including omissions.
+function matrixExpected(previous) {
+  const copy = [];
+  const omit = [];
+  const metadata = [];
+  for (const row of markdownMatrix) {
+    assert.match(row.id, /^[a-z][a-z0-9-]+$/);
+    const name = "docs/" + row.id + ".md";
+    const verdict = previous ? (row.parent ?? row.expect) : row.expect;
+    assert.ok(verdict === "copy" || verdict === "omit");
+    if (verdict === "copy") {
+      copy.push([name, "imported/" + row.id + ".md"]);
+    } else {
+      omit.push(name);
+    }
+    metadata.push([
+      name,
+      Buffer.byteLength(row.text),
+      createHash("sha256").update(row.text).digest("hex"),
+    ]);
+  }
+  assert.deepEqual(
+    metadata.map(([name]) => name),
+    [...new Set(metadata.map(([name]) => name))].sort(),
+  );
+  return { activate: [], copy, omit, metadata };
+}
+export const workspaceMatrixExpected = matrixExpected(false);
+export const workspaceMatrixParentExpected = matrixExpected(true);
 
 function corpus(marker) {
   const files = new Map();
@@ -670,6 +703,29 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       isDeepStrictEqual(
         JSON.parse(completeResult.stdout),
         expectedReport(completeFiles, workspaceCompleteExpected),
+      ),
+    );
+
+    // The complete archive remains the fixed 83-file checkpoint. Start a
+    // disjoint corpus with the same stock DBs/config; never revise its bytes.
+    stage = "matrix setup";
+    await rename(workspace, join(home, "completed-workspace"));
+    await mkdir(join(workspace, "docs"), { recursive: true, mode: 0o700 });
+    const matrixFiles = new Map();
+    for (const row of markdownMatrix) {
+      const name = "docs/" + row.id + ".md";
+      matrixFiles.set(name, { body: row.text, mode: 0o600 });
+      await writeFile(join(workspace, name), row.text, { flag: "wx", mode: 0o600 });
+    }
+    stage = "matrix capture";
+    const matrix = await capture(source, home, "conformance-matrix.tar.gz", original);
+    stage = "matrix review";
+    const actual = await review(home, matrix);
+    assert.equal(actual.stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(actual.stdout),
+        expectedReport(matrixFiles, workspaceMatrixExpected),
       ),
     );
   } catch {

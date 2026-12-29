@@ -1,0 +1,231 @@
+[
+  {
+    "id": "aside-nested",
+    "text": "0<x && elapsed > timeout (see queue notes (section 2)).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "aside-plain",
+    "text": "0<x && elapsed > timeout (see queue notes).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "aside-quoted",
+    "text": "0<x && elapsed > timeout (\"queue notes\" before retry).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "aside-strong",
+    "text": "0<x && elapsed > timeout (Check **disk**).\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "aside-unclosed",
+    "text": "0<x && elapsed > timeout (see queue notes (section 2).\n",
+    "expect": "omit"
+  },
+  {
+    "id": "bullet-combined",
+    "text": "0<x && elapsed > timeout\n+ Check *__disk__*.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-crlf",
+    "text": "0<x && elapsed > timeout\r\n\t+ Check *disk*; then retry.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-first",
+    "text": "0<x && elapsed > timeout\n- *Disk* or **queue**.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "bullet-inline",
+    "text": "0<x && elapsed > timeout\n- Check *disk*\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-link-emphasis",
+    "text": "0<x && elapsed > timeout\n- Check *[disk](notes.md)*.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-link",
+    "text": "0<x && elapsed > timeout\n- Check [disk](notes.md) and _queue_.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "bullet-mixed",
+    "text": "0<x && elapsed > timeout\n* Check **disk**, then *queue*.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-quote",
+    "text": "0<x && elapsed > timeout\n+ > Check **disk**.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "bullet-quoted-line",
+    "text": "0<x && elapsed > timeout\n- > Retry once\n",
+    "expect": "copy"
+  },
+  {
+    "id": "bullet-strong",
+    "text": "0<x && elapsed > timeout\n+ Check **disk**.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-triple",
+    "text": "0<x && elapsed > timeout\n  * Check ***disk***!\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-underscore",
+    "text": "0<x && elapsed > timeout\n- Check __disk__ and _queue_.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "bullet-word",
+    "text": "0<x && elapsed > timeout\n- Retry the queue now.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "call-gap",
+    "text": "0<x && elapsed > timeout\n- max (base - 1, drift) *\n",
+    "expect": "omit"
+  },
+  {
+    "id": "call-missing",
+    "text": "0<x && elapsed > max (base,) (see queue notes).\n",
+    "expect": "omit"
+  },
+  {
+    "id": "call",
+    "text": "0<x && elapsed > timeout\n- max (base - 1, drift) * 2.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "compound",
+    "text": "low<sample || rate >= max (base, drift) * 2 (during peak hours).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "dangling-adjacent-word",
+    "text": "0<x && elapsed > timeout\n- factor *disk +\n",
+    "expect": "omit"
+  },
+  {
+    "id": "dangling-before-list",
+    "text": "0<x && elapsed > timeout +\n- **Action:** Retry\n",
+    "expect": "omit"
+  },
+  {
+    "id": "dangling-identifier",
+    "text": "0<x && elapsed > timeout\n- _offset +\n",
+    "expect": "omit"
+  },
+  {
+    "id": "dangling-number",
+    "text": "0<x && elapsed > timeout\n- 2 *\n",
+    "expect": "omit"
+  },
+  {
+    "id": "detached-multispan",
+    "text": "0<x && elapsed > timeout (Check *disk*, then **queue**).\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "group-missing",
+    "text": "0<x && elapsed > timeout\n+ (2 * ).\n",
+    "expect": "omit"
+  },
+  {
+    "id": "group-open",
+    "text": "0<x && (elapsed > timeout\n- Check *disk*)\n",
+    "expect": "omit"
+  },
+  {
+    "id": "group",
+    "text": "0<x && elapsed > timeout\n+ (2 * factor).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "invalid-number",
+    "text": "0<x && elapsed > timeout\n- .25E-.\n",
+    "expect": "omit"
+  },
+  {
+    "id": "malformed-strong",
+    "text": "0<x && elapsed > timeout\n- factor **\n",
+    "expect": "omit"
+  },
+  {
+    "id": "markup-after-aside",
+    "text": "0<x && elapsed > timeout (Check **disk**). Later: <details open>.\n",
+    "expect": "omit"
+  },
+  {
+    "id": "markup-after-bullet",
+    "text": "0<x && elapsed > timeout\n- Check *disk*, then <details open>.\n",
+    "expect": "omit"
+  },
+  {
+    "id": "markup-before",
+    "text": "<details open>\n0<x && elapsed > timeout\n- Check *disk*\n",
+    "expect": "omit"
+  },
+  {
+    "id": "markup-in-aside",
+    "text": "0<x && elapsed > timeout (see notes in <details open>).\n",
+    "expect": "omit"
+  },
+  {
+    "id": "math-spaced",
+    "text": "0<x && elapsed > timeout\n- factor * disk / (2 + drift).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "new-markup",
+    "text": "0<x && elapsed > timeout\n- **Retry** the service: <input @change=\"refresh\">\n",
+    "expect": "omit"
+  },
+  {
+    "id": "no-left-operand",
+    "text": "<x && elapsed > timeout\n- Check *disk*\n",
+    "expect": "omit"
+  },
+  {
+    "id": "numeric",
+    "text": "0<x && elapsed > timeout\n- 2 * factor.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "ordered",
+    "text": "0<x && elapsed > timeout\n1. Check **disk**.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "plain",
+    "text": "0<x && elapsed > timeout. Check *disk* before retrying.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "punctuation",
+    "text": "0<x && elapsed > timeout\n- Check status: (*disk*), then queue.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "quote-first",
+    "text": "0<x && elapsed > timeout\n- “Check disk,” then retry.\n",
+    "expect": "copy"
+  }
+]
