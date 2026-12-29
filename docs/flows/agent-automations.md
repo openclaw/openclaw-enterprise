@@ -73,11 +73,11 @@ the key's Namespace scope and rejects a missing or mismatched identity.
 The relay requires a verified key ID for a service key and passes the admitted
 caller kind to `packages/occ/src/controller.ts:getAgentAutomationRevision`.
 In `packages/occ/src/agent-queries.ts:authorizeAgentAccess`, OCC checks
-`administer` for a service caller and `operate` for both callers before reading
-the Agent or its revision. A service caller missing either grant receives an
-authorization denial even when the Agent does not exist. After authorization,
-OCC selects the running revision, asks Compute for the private Gateway route,
-and loads the shared Gateway key.
+`manage_automations` for a service caller and `operate` for both callers before
+reading the Agent or its revision. A service caller missing either grant
+receives an authorization denial even when the Agent does not exist. After
+authorization, OCC selects the running revision, asks Compute for the private
+Gateway route, and loads the shared Gateway key.
 
 ### 3. The Gateway client calls native cron
 
@@ -119,7 +119,7 @@ The native Control UI reads the same job from the Gateway for administrators.
 ## Debugging and Verification
 
 - For HTTP 403, check the key scope and the denied action in the audit event.
-  Service callers need both `administer` and `operate` on the same Agent.
+  Service callers need both `manage_automations` and `operate` on the same Agent.
 - The [native Gateway test](../../tests/integration/workspace-files-native.test.ts)
   exercises paused jobs and run history through both authentication paths.
 - An HTTP 409 on a mutation means the job revision changed. Read the job again.
