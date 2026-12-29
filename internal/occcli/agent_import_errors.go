@@ -175,8 +175,12 @@ func gatewayOperationError(op importOperation, ns string, err error) error {
 					switch api.Message {
 					case "The Agent provisioning request ID has a different plan.":
 						return errors.New("OCC refused receipt replay (HTTP 409); reconcile the original provisioning request with the operator; do not start another Apply")
-					case "No current confirmed Gateway import matches this request.", "The confirmed Gateway import changed or expired.", "Compute refused this Gateway import selection.":
-						return errors.New("OCC refused the saved Gateway import selection (HTTP 409); check the original request before obtaining and reviewing a fresh preview")
+					case "The confirmed Gateway import preview is unavailable. Obtain a new preview and submit it with a new request ID.":
+						return errors.New("OCC refused Gateway import provisioning (HTTP 409): the confirmed preview is unavailable; create and review a fresh preview, then use --apply with a new receipt file for a new request ID")
+					case "Compute refused this Gateway import selection. Reopen the current preview and submit the choices it offers.":
+						return errors.New("OCC refused the Gateway import choices (HTTP 409); reopen the same current preview with --apply, review the choices it offers, and save the corrected selection in a new receipt file; do not replay the rejected choices with --resume")
+					case "No current confirmed Gateway import matches this request.":
+						return errors.New("OCC refused the Gateway import inventory digest (HTTP 409); do not reuse the mismatched digest or edit the receipt; as the initiating identity, verify the current preview and its inventory in the original Namespace")
 					case "The selected Compute Driver no longer owns the Gateway import.", "Compute does not support Gateway import selection and receipt verification.":
 						return errors.New("OCC refused Gateway import provisioning (HTTP 409); ask the Installation operator to check protected Compute support for this preview")
 					}

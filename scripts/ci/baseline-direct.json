@@ -11,6 +11,9 @@
   "internal/devtls/issuer_test.go": {
     "scenario": "network/change-routing"
   },
+  "internal/occcli/agent_import_apply_refusal_test.go": {
+    "scenario": "agent/recover"
+  },
   "internal/occcli/agent_import_archive_test.go": {
     "scenario": "agent/recover"
   },

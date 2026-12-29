@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/185427b5-0881-4414-ac91-b18a87e34f31
+last_updated_session: authoring-run/cb79b6c5-cd2b-426c-83f8-e889649f6077
 ---
 
 # Gateway backup check flow
@@ -65,41 +65,19 @@ graph TD
 
 ### 1. Check the destination
 
-Windows cannot sync the enrollment receipt directory, so `agentImportCommand` refuses
-`--enroll-openai` before client setup, key entry or receipt creation; `--openai-source`
-remains available.
-`internal/occcli/agent_import_source.go:preflightImportEnrollment` rejects existing
-receipts and lists usable Connection Templates to check Source create access. None
-selects the destination.
+Windows refuses enrollment before client setup: it cannot sync the receipt directory. Existing Source checks still work. `internal/occcli/agent_import_source.go:preflightImportEnrollment` refuses an existing receipt and checks Source create access by listing usable Connection Templates; none selects the destination.
 
-`internal/occclient/client.go:GetNamespace` reads the Namespace. Its ID must match and status must be ready. The backup check reads Namespace, then `internal/occclient/client.go:GetInstallation`. Source preparation also reads Installation capabilities. Settings preview uses `internal/occclient/client.go:GetNamespaceAgentCapabilities` with Namespace Agent create access.
+`internal/occclient/client.go:GetNamespace` must return the requested, ready Namespace. Backup checks and Source preparation then read Installation capabilities; settings preview uses `GetNamespaceAgentCapabilities` with Agent create access instead. Both `openclaw` and `agentProvisioning` must advertise `dedicated` in `executionModes`. Restore an unavailable Sandbox; otherwise inspect the printable single-line Dedicated refusal or check both Drivers.
 
-The selected Drivers must advertise `dedicated` in `executionModes` for both `openclaw` and `agentProvisioning`. If `openclaw.sandboxDriverUnavailable` is true, restore the selected Sandbox and retry. For missing Dedicated OpenClaw, the CLI shows the printable, single-line `openclaw.settingRefusals.dedicated` reason when available; otherwise check both Sandbox and Compute Drivers.
-
-A denied read stops preparation before archive access.
-`internal/occcli/refusals.go:withRefusalHint` names the denied Namespace or Installation
-read. Namespace denial prevents the Installation read; switching Namespaces cannot
-remedy an Installation-scope refusal. A successful backup check does not establish
-create permission.
+A denied read stops before archive access. `internal/occcli/refusals.go:withRefusalHint` identifies the failed read: changing Namespaces cannot fix an Installation-scope refusal. A successful check does not establish create permission.
 
 ### 2. Verify without uploading
 
-`internal/occcli/agent_import_archive.go:verifyImportSnapshot` resolves a relative
-temporary root against the working directory and stages a private copy. Before the
-verifier indexes anything, scans count all tar entries, directories included, before
-filtering (maximum 16,384). The 4 GiB expanded limit includes bytes after the tar
-terminator.
+`internal/occcli/agent_import_archive.go:verifyImportSnapshot` resolves relative temporary paths from the working directory and stages a private copy. Before filtering, scans count all tar entries (16,384 maximum, directories included). The 4 GiB expanded limit includes bytes after the terminator.
 
-`internal/occcli/agent_import.go:verifyGatewayBackupIn` runs OpenClaw there without an
-OCC service key, discards diagnostics and caps the JSON report at 1 MiB. It rejects
-missing inventory, checkpoints, symbolic links and unknown versions; verified SQLite
-inventory may be empty. After verification the CLI interprets that copy’s manifest,
-requiring `options.onlyConfig: false` and an explicit empty `postgresSnapshots` array:
-stock verifies both engines, and a legacy manifest can omit the array even when the archive contains PostgreSQL captures. Failed private-directory cleanup stops the command.
+`internal/occcli/agent_import.go:verifyGatewayBackupIn` runs the verifier without the OCC key, discards diagnostics and limits its JSON report to 1 MiB. Missing inventory, checkpoints, symlinks and unknown versions fail. Verified SQLite inventory may be empty. The verified manifest must declare `options.onlyConfig: false` and `postgresSnapshots: []`; older manifests can omit PostgreSQL captures from their inventory. Cleanup failure stops the command.
 
-In check mode, `internal/occcli/output.go:printItems` reports Namespace, backup version,
-verification and placement. Installation metadata does not establish the runtime image’s
-OpenClaw version. The CLI neither checks version equality nor starts provisioning.
+`internal/occcli/output.go:printItems` reports Namespace, backup version, verification and placement, not image-version equality or provisioning.
 
 ### 3. Validate an unsaved Agent
 
@@ -149,43 +127,30 @@ If present, `env.shellEnv` requires `enabled: false`; only `timeoutMs`, a nonneg
 
 ### 5. Prepare credentials without restoring old settings
 
-`internal/occcli/agent_import_source.go:importOpenAISource` requires an explicit OCC
-origin and Namespace, Dedicated Proxy model delivery and the OpenAI preset. Enrollment
-rejects an existing readable Source name. After verification it reads only the manifest,
-not configuration or sign-ins. Cleanup precedes key entry or return of an existing
-Source ID.
+`internal/occcli/agent_import_source.go:importOpenAISource` requires explicit origin and Namespace, Dedicated Proxy delivery and the OpenAI preset. Enrollment refuses a readable same-name Source. Only the verified manifest is read, not config or sign-ins. Cleanup precedes prompting or returning a Source ID.
 
-`internal/occcli/agent_import_source.go:enrollImportOpenAI` reads a fresh project key
-from the terminal without echo, editing or trimming. Control characters (including
-tabs), invalid UTF-8 and oversized input fail. Key entry alone does not authorize
-transfer. Only valid input triggers a fresh one-time phrase; echo stays off. Empty
-input, mismatch or interruption cancels without a receipt or Source.
+`internal/occcli/agent_import_source.go:enrollImportOpenAI` takes a fresh project key without echo, editing or trimming. It rejects controls (including tabs), invalid UTF-8 and oversized input. Only a valid key triggers a fresh confirmation phrase; echo stays off. Blank input, mismatch or cancellation creates neither receipt nor Source.
 
-After exact confirmation the CLI restores the terminal, exclusively creates a private
-attempt receipt and syncs it and its parent directory. Later attempts cannot overwrite
-it. `internal/occclient/client.go:CreateCredentialSource` posts once, without redirects,
-using the built-in OpenAI preset and no Connection Template.
-`packages/occ/src/managed-credential-sources.ts:enrollManagedCredentialSource` rechecks
-Create before calling TokenService. Success requires a ready static OpenAI Source
-matching the requested name and Namespace.
+After confirmation the CLI restores the terminal, exclusively creates a private attempt receipt and syncs file and directory. `internal/occclient/client.go:CreateCredentialSource` posts once without redirects, using the built-in OpenAI preset and no Template. Before TokenService custody, `packages/occ/src/managed-credential-sources.ts:enrollManagedCredentialSource` rechecks Create. Success must identify the named ready static Source in the selected Namespace.
 
-`internal/occcli/agent_import_source.go:importSourceRefusal` distinguishes the named
-grant and Namespace denial (`denied`: request IAM review) from the exact service-key
-HTTP 401 in `apps/controller/src/http/errors.ts:requestFailure` (`unauthenticated`:
-obtain a new service key). Other failures, including unrecognized 401 or 403 responses,
-leave custody unknown. The CLI keeps the receipt without retrying.
+`internal/occcli/agent_import_source.go:importSourceRefusal` recognizes exact OCC responses: named grant/Namespace denial (`denied`: review IAM) or service-key HTTP 401 (`unauthenticated`: obtain a new key). Other failures leave custody unknown; retain the receipt without retrying.
 
-For an existing ID, `internal/occclient/client.go:GetCredentialSource` checks ready
-OpenAI Source metadata without retrieving the key. Neither path authorizes binding,
-validates the key with the provider or compares runtime image versions.
+`internal/occclient/client.go:GetCredentialSource` checks existing Source metadata without retrieving the key. Neither path authorizes binding, validates the provider key or compares image versions.
 
 ### 6. Consent to preview, Apply or resume
 
-Upload verifies a private copy under a preparation deadline. After checking the target and digest, the operator answers a fresh `UPLOAD` challenge. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes in `internal/occclient/gateway_import.go:gatewayImportHTTP`, never automatic 100 or timeout.
+Upload verifies a private copy under a separate deadline. After checking target and digest, answer the fresh `UPLOAD` challenge. In `internal/occclient/gateway_import.go:gatewayImportHTTP`, only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes; 100 and timeouts do not.
 
-Apply validates the owned inventory and displays the source-review digest and omission counts. Enter omits. Each bootstrap activation requires the matching archive, quoted instructions and a fresh `ACTIVATE` challenge. Final selections require a separate `APPLY`. Review honors command cancellation and preview expiry, not the HTTP timeout. After terminal restoration, the CLI saves the private origin- and key-bound receipt before POST with a fresh timeout.
+Apply checks the owned inventory and displays the history digest and omission counts. Enter omits. Each bootstrap activation requires the matching archive, quoted contents and a fresh `ACTIVATE` phrase. Final choices require `APPLY`. Review ends at cancellation or expiry. After terminal restoration the CLI saves the origin- and key-bound receipt, then posts with a fresh HTTP timeout.
 
-Resume replays the saved request. Keep the receipt after an uncertain response. For confirmed failed work, `internal/occcli/agent_import_receipt.go:sendGatewayReceipt` derives the initiator’s status route from validated Namespace and work IDs, never a returned URL.
+Apply and resume use `internal/occcli/agent_import_receipt.go:sendGatewayReceipt`. Keep the original receipt. For a confirmed provisioning conflict:
+
+- **Preview unavailable:** obtain a new preview and Apply with a new request ID.
+- **Choices refused:** reopen the current preview, review its offered choices and confirm the correction with a new receipt.
+- **Inventory digest mismatch:** recheck the owned preview and its inventory; do not edit the receipt or reuse mismatched evidence.
+- **Request ID bound to another plan:** reconcile the original work; do not start another Apply.
+
+An unconfirmed reply warrants only exact resume, not a restart. For confirmed failed work the initiator gets a status route derived from validated Namespace and work IDs, never a returned URL.
 
 ## Debugging and Verification
 
@@ -208,6 +173,8 @@ Resume replays the saved request. Keep the receipt after an uncertain response. 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 06:51: Distinguish correctable choices, unavailable previews and conflicting work. (authoring-run/cb79b6c5-cd2b-426c-83f8-e889649f6077 - 8258a3d85c55a26b4ab90fd1b9dab229c4827141)
 
 - 2026-12-29 06:06: Document detached notes and lists. (authoring-run/185427b5-0881-4414-ac91-b18a87e34f31 - c9976339822a51ee6dcb4071f755942da71c25fa)
 
