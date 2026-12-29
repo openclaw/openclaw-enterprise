@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/60bc7afb-2ca8-45e0-a4f2-4b5589a40370
+last_updated_session: authoring-run/a7cae906-ba03-449e-b5b4-e5a96bb3bc2c
 ---
 
 # Gateway backup check flow
@@ -181,7 +181,10 @@ Cleanup precedes output. Review does not select or restore any file.
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
   stars still continues a product. A note must close before another `<`.
-  Review checks the rest of the document for tags.
+  In pipe tables with matching header and divider widths, a cell separator
+  or the start of a recognizable row ends the comparison's cell. Without
+  either, review reads across the line ending. An escaped pipe or `||` is
+  not a separator. Review still checks the entire document for tags.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -217,6 +220,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 11:45: Keep comparisons within Markdown table cells during workspace review. (authoring-run/a7cae906-ba03-449e-b5b4-e5a96bb3bc2c - 8a0f0da76d4d37c0783716269726d6859e07fd60)
 
 - 2026-12-29 09:37: Distinguish marked quantities from arithmetic in detached text. (authoring-run/60bc7afb-2ca8-45e0-a4f2-4b5589a40370 - f7df7069a24e55cc1743f2ac701936cfe2a7d10d)
 

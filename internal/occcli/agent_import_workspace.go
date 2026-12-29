@@ -691,20 +691,119 @@ func reviewPairedTail(data []byte) bool {
 	return readSide(reviewMiddleName, true) && (take(">=") || take(">")) && readSide(reviewBoundName, false)
 }
 
+type reviewCell struct{ start, end int }
+
+var reviewTableDivider = regexp.MustCompile("^:?-+:?$")
+
+// Only bound comparisons in a pipe table: the header and divider must have
+// the same column count. Keep the original text for document-wide tag checks.
+func reviewTableCells(data []byte) []reviewCell {
+	var cells []reviewCell
+	begin := 0
+	cut := func(end, next int) {
+		if bytes.IndexByte(data[begin:end], '<') >= 0 {
+			cells = append(cells, reviewCell{begin, end})
+		}
+		begin = next
+	}
+	cutPipes := func(pipes []int) {
+		for _, at := range pipes {
+			cut(at, at+1)
+		}
+	}
+	var headerPipes []int
+	headerStart, headerColumns := 0, 0
+	table, unmarked := false, false
+	for line := 0; line < len(data); {
+		end := len(data)
+		if n := bytes.IndexAny(data[line:], "\r\n"); n >= 0 {
+			end = line + n
+		}
+		next := end
+		if next < len(data) {
+			next++
+			if data[end] == '\r' && next < len(data) && data[next] == '\n' {
+				next++
+			}
+		}
+		row := bytes.TrimLeft(data[line:end], " \t")
+		base := end - len(row)
+		row = bytes.TrimRight(row, " \t")
+		var pipes []int
+		columns := 0
+		divider := true
+		cell := func(start, stop int) {
+			if start == stop && (start == 0 || stop == len(row)) {
+				return // optional outer pipe, not an empty column
+			}
+			columns++
+			field := row[start:stop]
+			divider = divider && reviewTableDivider.Match(bytes.Trim(field, " \t"))
+		}
+		start := 0
+		for i := 0; i < len(row); i++ {
+			switch {
+			case row[i] == '\\', row[i] == '|' && i+1 < len(row) && row[i+1] == '|':
+				i++ // escaped punctuation and logical OR are not cell boundaries
+			case row[i] == '|':
+				cell(start, i)
+				pipes = append(pipes, base+i)
+				start = i + 1
+			}
+		}
+		cell(start, len(row))
+		if !table && divider && columns > 0 && columns == headerColumns && (len(pipes) > 0 || len(headerPipes) > 0) {
+			cut(headerStart, headerStart)
+			cutPipes(headerPipes)
+			cut(line, next) // the divider confirms the header's implicit right edge
+			table, unmarked = true, false
+		} else if table && len(pipes) > 0 {
+			// A distinguishable next row closes an implicit last cell. A
+			// leading logical OR continues the expression, even before a pipe.
+			if !bytes.HasPrefix(row, []byte("||")) {
+				cut(line, line)
+			}
+			cutPipes(pipes)
+			unmarked = false
+		} else if table {
+			// One nonempty unmarked line may precede another marked row.
+			// Do not cut here: it may instead continue the previous cell.
+			table = len(row) > 0 && !unmarked
+			unmarked = true
+		}
+		headerStart, headerColumns, headerPipes = line, columns, pipes
+		line = next
+	}
+	cut(len(data), len(data))
+	return cells
+}
+
 func hasReviewMarkup(data []byte) bool {
 	if reviewOtherMarkup.Match(data) {
 		return true
 	}
 	var seen []bool
-	for start := bytes.IndexByte(data, '<'); start >= 0; {
+	var cells []reviewCell
+	start := bytes.IndexByte(data, '<')
+	if start >= 0 && bytes.IndexByte(data, '|') >= 0 {
+		cells = reviewTableCells(data)
+	}
+	for start >= 0 {
 		i := start + 1
 		if name := reviewTagStart.FindIndex(data[i:]); name != nil {
 			i += name[1]
 			// A complete paired comparison also spells a tag with boolean
 			// attributes. Give the expression precedence between operands.
-			left, _ := utf8.DecodeLastRune(bytes.TrimRight(data[:start], " \t\n\f\r"))
+			for len(cells) > 0 && cells[0].end <= start {
+				cells = cells[1:]
+			}
+			begin, end := 0, len(data)
+			if len(cells) > 0 && cells[0].start <= start {
+				begin, end = cells[0].start, cells[0].end
+			}
+			left, _ := utf8.DecodeLastRune(bytes.TrimRight(data[begin:start], " \t\n\f\r"))
 			operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
-			if !operand || !reviewPairedTail(data[i:]) {
+			if !operand || !reviewPairedTail(data[i:end]) {
 				if seen == nil {
 					seen = make([]bool, len(data)+1)
 				}

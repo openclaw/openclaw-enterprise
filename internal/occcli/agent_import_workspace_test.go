@@ -81,6 +81,16 @@ func TestWorkspaceReviewHTMLAttributes(t *testing.T) {
 func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
+		"| Latency |\n| --- |\n| 0<x && y>10 |",
+		" A \\| B | Rule \r\n :--- | ---: \r\n queued | 0<x || y>=max(2, 4)\t|\r\n",
+		"| 0<x && y>10 | Next |\n| --- | --- |\n| queued | slow |",
+		"Limit | State\n--- | ---\n0<x && y>10|(queued or busy)\n0<x && y>12|retry",
+		"| Limit |\n| --- |\n| 0<x && y>10\n| retry |",
+		"| Limit |\n| --- |\n0<x && y>10\n| retry |",
+		"State | Limit\n--- | ---\nready | 0<x && y>10\n+ 2 * | pending", // The next row has an internal separator.
+		"| Limit |\n| --- |\n| 0<x && y>10 |\n+ 2 *",
+		"| Limit |\n| --- |\n| 0<x\n|| y>10 |",        // A leading logical OR continues the expression.
+		"A \\\\| B\n--- | ---\n0<x && y>10 | retry |", // An even backslash run leaves the separator active.
 		"Outside the window: now<start||now>end.",
 		"Warn when depth<minimum\n|| height>maximum.",
 		"Apply both limits: 0<x && y>=10.",
@@ -165,6 +175,18 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"0<x && y>10 |",                              // Outside a table the pipe still needs an operand.
+		"| Limit |\n| --- |\n| 0<x && y>10 ||",       // Logical OR is not a cell boundary.
+		"| Limit | Next |\n| --- |\n| 0<x && y>10 |", // Mismatched header and divider.
+		"| Limit |\n| --x |\n| 0<x && y>10 |",
+		"| Limit |\n| --- |\n| 0<x && y>10\n+ 2 *\n", // No separator before the unfinished continuation.
+		"| Limit |\n| --- |\n| 0<x && y>10\n|| 2 *",
+		"State | Limit\n--- | ---\nready | 0<x && y>10 *\n2 | pending", // Do not take a factor from a new row.
+		"| Limit |\n| --- |\n\n0<x && y>10 |",
+		"A | B\n--- | ---\n0<x && y>max(2, | 4)",
+		"A | B\n--- | ---\n0<x && y>10 *| 2",
+		"A | B\n--- | ---\n0<x && y>10 | <details open>",
+		"| Limit |\n| --- |\n| ok\n<x && ready>10 |", // Do not borrow a left operand across rows.
 		`0<x && y>=10. Form: <note [limit]=">=10">`,
 		"Form: <note && ready>=10",
 		"Form: <x && (margin >= 10).", // Same suffix, but no left operand.

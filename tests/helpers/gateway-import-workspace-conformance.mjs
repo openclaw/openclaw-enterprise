@@ -7,6 +7,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 
 import markdownMatrix from "../fixtures/gateway-workspace-markdown-matrix.json" with { type: "json" };
 import quantityMatrix from "../fixtures/gateway-workspace-quantity-matrix.json" with { type: "json" };
+import tableMatrix from "../fixtures/gateway-workspace-table-matrix.json" with { type: "json" };
 
 const execute = promisify(execFile);
 const terminal96 = "a".repeat(96);
@@ -213,6 +214,8 @@ export const workspaceMatrixExpected = matrixExpected(markdownMatrix, false);
 export const workspaceMatrixParentExpected = matrixExpected(markdownMatrix, true);
 export const workspaceQuantityExpected = matrixExpected(quantityMatrix, false);
 export const workspaceQuantityParentExpected = matrixExpected(quantityMatrix, true);
+export const workspaceTableExpected = matrixExpected(tableMatrix, false);
+export const workspaceTableParentExpected = matrixExpected(tableMatrix, true);
 
 function corpus(marker) {
   const files = new Map();
@@ -714,6 +717,7 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
     for (const [variant, rows, expected, preceding] of [
       ["matrix", markdownMatrix, workspaceMatrixExpected, "completed-workspace"],
       ["quantity", quantityMatrix, workspaceQuantityExpected, "matrix-workspace"],
+      ["table", tableMatrix, workspaceTableExpected, "quantity-workspace"],
     ]) {
       stage = `${variant} setup`;
       await rename(workspace, join(home, preceding));
