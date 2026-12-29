@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
-updated: 2026-12-04
-last_updated_session: authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657
+updated: 2026-12-12
+last_updated_session: authoring-run/3f4a1982-73d0-4b82-b6af-43986d7f0fa9
 ---
 
 # Channel egress flow
@@ -33,11 +33,14 @@ graph TD
   I["Explicit one-off upgrade"] --> J["Validate channel-only patch and current drafts"]
   J --> K{"Legacy channels enabled?"}
   K -->|no| O["Checked OCC and Helm upgrade"]
-  K -->|yes| L["Verify Envoy dependencies and patch delivery"]
-  L --> Z["Worker startup Job forecasts the direct-egress guard"]
+  K -->|yes| L{"Envoy dependencies and patch delivery verified?"}
+  L -->|no| W
+  L -->|yes| Z["Worker startup Job forecasts the direct-egress guard"]
   Z -->|refused or result missing| W["Refuse upgrade before Stop"]
-  Z -->|no refusal, unavailable, or no input| H["Journal original running set"]
-  H --> C0{"All required original revisions can retain overrides?"}
+  Z -->|no refusal, unavailable, or no input| L2{"Second dependency check passes?"}
+  L2 -->|no| W
+  L2 -->|yes| H["Journal original running set"]
+  H --> C0{"Harness overrides recoverable and saved Slack settings valid?"}
   C0 -->|no| W
   C0 -->|yes| M["Compare and Stop on old controller"]
   M --> N{"Stops settled and expected inventory?"}
@@ -98,34 +101,34 @@ settings into Helm and the external Installation. Explicit false remains off.
 discovered exclusions on `gateway_k3d.go`'s Envoy Gateway without
 `scripts/setup-channel-egress`.
 `scripts/setup-channel-egress:main` checks the pinned controller, CRDs and
-GatewayClass. Its probe verifies actual patch delivery and deletes only its
-acknowledged resources with UID preconditions. Existing dependencies retain
-ownership; incompatible configuration requires the owner's repair.
+GatewayClass. Existing owners repair incompatible dependencies. The controller
+owner manages ingress. The probe checks patch delivery and uses UID preconditions
+for cleanup. After a lost create response, it checks the object's attempt annotation
+before recovering its UID.
+
+`scripts/upgrade-production-images` passes the same optional namespace and Gateway
+name to both probes, before startup checks and before Stop. Resume rejects a
+changed name or helper checksum.
 
 `scripts/upgrade-channel-egress:prepare` builds candidates from the installed
 files. For flat Gateway routing it also runs
 `scripts/upgrade-gateway-routing.py:convert`. See
 [Gateway conversion](../guides/deploy/gateway-routing-upgrade.md).
-Before `prepare` writes candidates or `validate` compares inputs, `helm_values`
-reads a private regular file once and checks the first physical line for
-`USER-SUPPLIED VALUES:` or `COMPUTED VALUES:` with optional trailing whitespace.
-For that line shape, it checks the first entry as YAML regardless of the
-filename. An implicit null at that entry or a failure of that YAML check
-triggers recapture guidance. For accepted inputs, `yq` selects the values parser
-by filename and reads the same bytes through standard input.
-`validate` requires the supported source, matching target channel fields and
-an unchanged normalized remainder. It permits the existing validated immutable
-Secret reference switch. The shared `scripts/upgrade-production-images` binds
-this operation mode and helper hashes to recovery evidence and retains its
-live-input, identity, Secret, startup, migration, quiescence and Helm checks.
+Before writing or comparing candidates, `helm_values` reads a private regular
+file once. If line one matches `USER-SUPPLIED VALUES:` or `COMPUTED VALUES:`
+with optional trailing whitespace, it checks the first YAML entry regardless
+of filename. Parse failure or implicit null requires recapture. Otherwise
+`yq` parses the same bytes from stdin by filename.
+`validate` checks the source and target channel fields. The normalized remainder
+must match except for a validated immutable Secret switch. Recovery binds the
+operation mode and helper hashes. Live inputs, identity, Secrets, startup,
+migration, quiescence and Helm checks still apply.
 
-The candidate Worker startup Job receives a compact list of dedicated channel
-targets and resolves each Agent's tenant namespace. In a single cluster it uses
-the tenant namespace for the Gateway. In a two-cluster installation it checks
-the control-plane Gateway namespace after resolving the execution namespace.
-If tenant labels yield no execution namespace, the Worker reads the expected
-name before switching clusters. A foreign or inactive namespace stops the upgrade
-before Agent Stop. Provisioning handles absent namespaces.
+The candidate Worker startup Job resolves each dedicated channel target's tenant
+namespace. If labels find none, it reads the expected name. It checks the tenant
+namespace for single-cluster Gateways or the control-plane Gateway namespace
+after execution lookup for two clusters. Foreign or inactive namespaces block
+Stop. Provisioning handles absent namespaces.
 
 `KubernetesComputeDriver.verifyUpgradeChannelDirectEgressGuard` uses saved drafts
 to identify affected Gateways. It applies the same source-label selector and
@@ -137,12 +140,10 @@ namespace and a validated policy UID when available. After Agent Stop,
 activation still checks Envoy inspection, ingress, and the actual assigned
 listener, including conflicts.
 
-The preflight Secret reserves space for the API Job's complete drafts when they
-fit beside the candidate Installation. The Worker receives channel targets if
-they fit in the remaining space, even when the drafts exceed the limit. The upgrade
-warns when targets do not fit or the candidate image reports that the check is
-unavailable. With targets mounted, a successful Job must report a direct-egress
-guard result or explicit unavailability before Stop.
+The preflight Secret prioritizes complete API drafts beside the Installation.
+Worker targets can fit even when drafts cannot. Missing space for targets or
+an unavailable check triggers a warning. With targets mounted, a successful
+Job must report the guard result or explicit unavailability before Stop.
 
 Before the upgrade stops Agents or OCC writers,
 `scripts/migration-history.mjs:checkMigration0120` refuses
@@ -150,23 +151,22 @@ Before the upgrade stops Agents or OCC writers,
 in drafts, retained revisions and pending provisioning requests. The SQL
 transaction repeats the check under lock.
 
-For enabled channels, `scripts/upgrade-channel-egress:lifecycle` saves the
-complete original running set in a private journal. Before any new Stop, it
-refuses an uncertain Stop submission anywhere in that set. It then checks every
-original revision still needed by Deploy, including those whose Stop completed,
-through `occ --output json --namespace NAMESPACE_ID agent revision AGENT_ID REVISION_ID --check-retain-harness-overrides`.
-The hidden JSON mode in `internal/occcli/cli.go:agentCommand` invokes
-`readRetainedHarnessOverrides`, the same reader as Deploy. It accepts a readable overrides object, including
-`{}`. For unreadable settings, the exact revision's listed Harness summary must
-record an overrides object or certify that none were recorded. Missing or invalid
-evidence, denied reads, an unsupported CLI, or a receipt with different Namespace,
-Agent or revision IDs refuses the pass before another Stop. The receipt contains
-those IDs and `canRetainHarnessOverrides: true`, without override values.
-Before Stop, the helper also reads each Agent and its current Configuration through
-the OCC CLI. For enabled Slack and its active accounts, it refuses a policy
-reference where the destination requires a literal user or channel ID. It also
-refuses a Slack credential bound to a public Namespace Secret. The helper reads
-the settings and binding references without reading credential values.
+For enabled channels, `scripts/upgrade-channel-egress:lifecycle` journals the
+original running set privately. Before any new Stop it rejects uncertain Stop
+submissions across that set. For every original revision still needed by Deploy,
+including stopped Agents, it runs
+`occ --output json --namespace NAMESPACE_ID agent revision AGENT_ID REVISION_ID --check-retain-harness-overrides`.
+`internal/occcli/cli.go:agentCommand` calls Deploy's `readRetainedHarnessOverrides`.
+Readable settings require an overrides object, including `{}`. Otherwise the
+exact revision's listed Harness summary must record an overrides object or confirm none.
+The receipt must match Namespace, Agent and revision IDs and report
+`canRetainHarnessOverrides: true` without override values. Missing or invalid
+evidence, denied reads and unsupported CLIs block Stop.
+
+The helper uses the CLI to read each Agent and its current Configuration
+without credential values. For enabled Slack and active accounts, it blocks
+Stop if a policy reference replaces a required literal user or channel ID
+or a credential binds to a public Namespace Secret.
 
 Each Stop still compares the original active revision. Completion requires the
 Agent to be stopped with no active revision. `stopped_inventory` checks the
@@ -329,6 +329,7 @@ and remaining acceptance evidence.
 
 ## Changelog
 
+- 2026-12-12 22:53: Trace both named probes and pre-Stop checks. (authoring-run/3f4a1982-73d0-4b82-b6af-43986d7f0fa9 - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 - 2026-12-04 17:38: Describe read-only callback paths and the shared route checks. (authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657 - d088e069c4c7e141cfac7df060459e5bbdce7b84)
 - 2026-12-04 23:54: Keep the proxy authorization check at the shared Gateway deployment write. (authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0 - 22f3cda9546ccf9d6c580f1c88553fbeb2d8c69a)
 - 2026-12-04 23:45: Update the proxy preflight reference after the GitHub read migration. (authoring-run/1e8b5099-3095-4636-a069-9cc7fdcbc52f - 899d37f6e884d68a8e4dc9462416fdb802696c3e)
@@ -342,6 +343,7 @@ and remaining acceptance evidence.
 
 - 2026-11-23 16:55: Check the original revision again before recording each one-off Deploy as sending.
 
+- 2026-11-22 22:05: Clarify probe ownership and resume checks. (authoring-run/0b7e55af-e8c6-41d0-b5a3-36b1186d000a - c58967c563e73b1bce73ff9040b525b9ccae8617)
 - 2026-11-21 14:07: Enforce exact CIDR authority membership and excluded final-IP literals before proxy forwarding (authoring-run/01a1fbf1-03d5-7d21-af95-cdba37f77298 - 376a3e044ded0b3f5317e1f899bbbbeb3483d1fd)
 
 - 2026-11-21 04:39: Trace Agent proxy admission, exact Secret slots, scoped Envoy enforcement, safe inspection, and drain-fenced retirement (authoring-run/01a1fbf1-03d5-7d21-af95-cdba37f77298 - 1e1803913)
@@ -358,6 +360,8 @@ and remaining acceptance evidence.
 - 2026-11-20 10:51: Preserve valid Helm values mappings that share the display heading (authoring-run/ee570ea2-5d17-4170-a37b-0f46c4fbd8ea - d26c1eb9420d4ec22662f390534a73653325d42f)
 - 2026-11-20 10:26: Reject Helm display output in one-off upgrade values (authoring-run/73549c13-fca6-4842-813d-62fa224637ec - 9092839d0c3b9598e85300451f425ac6d3084fe5)
 - 2026-11-20 09:53: Documented the worker diagnostic for additive public egress policies (authoring-run/7734097f-2ed2-4eb1-afc9-b87345676072 - 9092839d0c3b9598e85300451f425ac6d3084fe5)
+
+- 2026-11-20 01:31: Allow the controller owner to admit an exact native dependency probe before an upgrade (authoring-run/b6a46343-cf19-417a-add5-df3f309d8add - 46b193ba5b9a45386faa747c53886c43f08ccc7b)
 
 - 2026-11-19 20:41: Verify recorded Agent state before one-off completion and on resume (authoring-run/3d885bbf-20eb-48f1-9e9e-975b986c82ab - 87d5c0d63f6765816d0e4a6dee9cb20f8be1d5c1)
 
