@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/44d5a8dc-640f-4e78-a80d-4c89b150ee3b
+last_updated_session: authoring-run/887bc13a-15da-4c09-a4a0-0d2837f5ebfa
 ---
 
 # Gateway backup check flow
@@ -174,10 +174,11 @@ Cleanup precedes output. Review does not select or restore any file.
   can contain arithmetic, calls or nested parentheses: `0<x && (elapsed + 2 > timeout)`
   and `0<x && max(base, drift) >= budget + 2` both qualify. Review reads
   both sides without evaluating them. A missing term or closing parenthesis
-  does not qualify. A complete bound can end before punctuation, a separate
-  note such as `(see queue notes)`, or a Markdown list on the next line.
-  Spaces before a call's argument list do not end the comparison. Review
-  still checks the rest of the document for tags.
+  does not qualify. Punctuation can end a complete bound. Review distinguishes a spaced
+  call such as `max (base - 1, drift)` from a note such as
+  `(see queue notes (section 2))`. On the next line, `- 2 * factor`
+  continues the calculation; `- > Retry once` starts a list item.
+  Review still checks the rest of the document for tags.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -213,6 +214,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 06:43: Distinguish expression continuations from nested notes and quoted list items. (authoring-run/887bc13a-15da-4c09-a4a0-0d2837f5ebfa - 23e0e26bef2143eb9d59ce9e2b6e375d19cc4af5)
 
 - 2026-12-29 05:20: Separate parenthetical notes and Markdown list items from complete bounds. (authoring-run/44d5a8dc-640f-4e78-a80d-4c89b150ee3b - 5bafacac25c987834be8974d9e9e1e1a0914e64e)
 
