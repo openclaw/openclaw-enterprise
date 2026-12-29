@@ -745,6 +745,49 @@ func (row reviewTableRow) dividerWidth() int {
 	return width
 }
 
+// Record only the backslashes that quote a pipe. Stepping over each escaped
+// byte keeps literal pairs of backslashes intact, just as in boundary scanning.
+func reviewPipeEscapes(text []byte, base int, removed []int) []int {
+	for i := 0; i+1 < len(text); i++ {
+		if text[i] == '\\' {
+			if text[i+1] == '|' {
+				removed = append(removed, base+i)
+			}
+			i++
+		}
+	}
+	return removed
+}
+
+type reviewPipeView struct {
+	text    []byte
+	removed []int
+}
+
+func reviewDecodePipes(text []byte, removed []int) reviewPipeView {
+	if len(removed) == 0 {
+		return reviewPipeView{text: text}
+	}
+	out := make([]byte, 0, len(text)-len(removed))
+	start := 0
+	for _, at := range removed {
+		out = append(out, text[start:at]...)
+		start = at + 1
+	}
+	return reviewPipeView{append(out, text[start:]...), removed}
+}
+
+// Each caller walks raw boundaries in order, so translation visits each escape once.
+func (v reviewPipeView) offsets() func(int) int {
+	n := 0
+	return func(raw int) int {
+		for n < len(v.removed) && v.removed[n] < raw {
+			n++
+		}
+		return raw - n
+	}
+}
+
 // A pair can be OR or two cell separators. Singles are fixed; a separator
 // at either border does not add a column. Thus each optional pair adds one
 // or two columns, and the counts alone determine whether a width is possible.
@@ -834,7 +877,7 @@ func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([
 					kind = missingTerm
 				case bytes.ContainsRune(after, '<'):
 					kind = newField
-				case !reviewExpression(after, reviewWholeBound):
+				case !reviewExpression(reviewDecodePipes(after, reviewPipeEscapes(after, 0, nil)).text, reviewWholeBound):
 					kind = notBound
 				}
 			}
@@ -889,12 +932,13 @@ func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([
 	return pipes, columns
 }
 
-// Only the comparison view treats quote prefixes in a confirmed table as
-// whitespace. Its offsets still address the original document for tag review.
-func reviewTableCells(data []byte) ([]reviewCell, []byte) {
+// Project only confirmed table rows. Keep offsets for the original markup scan.
+func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 	var cells []reviewCell
 	var quoted []byte
-	maskPrefix := func(row reviewTableRow) {
+	var removed []int
+	projectRow := func(row reviewTableRow) {
+		removed = reviewPipeEscapes(row.text, row.content, removed)
 		if row.depth != 0 {
 			if quoted == nil {
 				quoted = bytes.Clone(data)
@@ -941,19 +985,20 @@ func reviewTableCells(data []byte) ([]reviewCell, []byte) {
 				pipes, columns := prev.boundaries(w, false, false)
 				if columns == w && (len(pipes) != 0 || bytes.ContainsRune(row.text, '|')) {
 					cut(prev.line, prev.line)
-					maskPrefix(prev)
+					projectRow(prev)
 					cutPipes(pipes)
 					cut(line, next)
 					width, unmarked = w, false
 				}
 			}
 		} else {
-			openCell := bytes.HasPrefix(row.text, []byte("||")) && bytes.IndexByte(data[begin:line], '<') >= 0
+			startsOr := bytes.HasPrefix(row.text, []byte("||")) || bytes.HasPrefix(row.text, []byte(`\|\|`))
+			openCell := startsOr && bytes.IndexByte(data[begin:line], '<') >= 0
 			pipes, _ := row.boundaries(width, openCell && reviewBeforeOr.Match(prev.text), openCell)
 			if len(pipes) != 0 {
 				// A leading OR continues the open cell. Leading delimiters
 				// instead start a new row, including an empty first cell.
-				if !bytes.HasPrefix(row.text, []byte("||")) || pipes[0] == row.content {
+				if !startsOr || pipes[0] == row.content {
 					cut(line, line)
 				}
 				cutPipes(pipes)
@@ -969,7 +1014,7 @@ func reviewTableCells(data []byte) ([]reviewCell, []byte) {
 				unmarked = true
 			}
 			if width != 0 {
-				maskPrefix(row)
+				projectRow(row)
 			}
 		}
 		prev = row
@@ -977,9 +1022,14 @@ func reviewTableCells(data []byte) ([]reviewCell, []byte) {
 	}
 	cut(len(data), len(data))
 	if quoted != nil {
-		return cells, quoted
+		data = quoted
 	}
-	return cells, data
+	view := reviewDecodePipes(data, removed)
+	offset := view.offsets()
+	for i, cell := range cells {
+		cells[i] = reviewCell{offset(cell.start), offset(cell.end)}
+	}
+	return cells, view
 }
 
 func hasReviewMarkup(data []byte) bool {
@@ -989,26 +1039,28 @@ func hasReviewMarkup(data []byte) bool {
 	var seen []bool
 	var cells []reviewCell
 	start := bytes.IndexByte(data, '<')
-	expression := data
+	expression := reviewPipeView{text: data}
 	if start >= 0 && bytes.IndexByte(data, '|') >= 0 {
 		cells, expression = reviewTableCells(data)
 	}
+	offset := expression.offsets()
 	for start >= 0 {
 		i := start + 1
 		if name := reviewTagStart.FindIndex(data[i:]); name != nil {
 			i += name[1]
 			// A complete paired comparison also spells a tag with boolean
 			// attributes. Give the expression precedence between operands.
-			for len(cells) > 0 && cells[0].end <= start {
+			at := offset(start)
+			for len(cells) > 0 && cells[0].end <= at {
 				cells = cells[1:]
 			}
-			begin, end := 0, len(data)
-			if len(cells) > 0 && cells[0].start <= start {
+			begin, end := 0, len(expression.text)
+			if len(cells) > 0 && cells[0].start <= at {
 				begin, end = cells[0].start, cells[0].end
 			}
-			left, _ := utf8.DecodeLastRune(bytes.TrimRight(expression[begin:start], " \t\n\f\r"))
+			left, _ := utf8.DecodeLastRune(bytes.TrimRight(expression.text[begin:at], " \t\n\f\r"))
 			operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
-			if !operand || !reviewExpression(expression[i:end], reviewPairedTail) {
+			if !operand || !reviewExpression(expression.text[at+name[1]:end], reviewPairedTail) {
 				if seen == nil {
 					seen = make([]bool, len(data)+1)
 				}

@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/2d3a2911-51b7-4134-a3a3-cc1f556f183b
+last_updated_session: authoring-run/e7dd05a4-6900-47b7-92a1-d7860deff253
 ---
 
 # Gateway backup check flow
@@ -81,7 +81,7 @@ The sole main Agent’s default workspace must lie within the state asset. `inte
 - **Names:** Under `docs/` and `memory/`, regular `.md`/`.txt` names start with a letter or digit; letters, digits, spaces, underscores and hyphens follow. Stems: 96 characters; parent components: 255 bytes. Omit reserved stems and directories, including `claude` and `gemini` (case-insensitive).
 - **Content:** Omit nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Attributes may be Boolean, quoted, unquoted or punctuated (`@change`). Names alone do not indicate sensitivity.
 - **Comparisons:** `latency < 20 ms` qualifies. Paired bounds allow `&&`/`||`, `>`/`>=`, digit-leading names (`12_items`, `1east`), arithmetic, calls and nested parentheses (`0<x && max(base, drift) >= budget + 2`). Signed decimals allow leading points, single underscores between digits and optionally signed `e`/`E` exponents (`0<x && (margin >= -.12_50E+3)`). Missing terms or closing parentheses fail without evaluation. Punctuation can end bounds. After a complete right operand, whitespace can introduce same-line notes (`(see queue notes (section 2))`); close them before another `<`. New-line lists start with `- `, `+ ` or `* ` (`- > Retry once`). In either, matching stars mark same-line words or quantities (`*disk*`, `*95%*`, `**24h**`). Following factors or calls, spaced calls (`max (base - 1, drift)`) and continuations (`- 2 * factor`) remain arithmetic.
-- **Pipe tables:** Match header and divider widths; quoted headers, dividers and rows must share quote depth. A cell separator or new marked row ends the cell. Without a boundary, read across newlines; incomplete expressions still fail. Escaped pipes are literal. Keep opening `||` after `<name`. Fit other pairs to the divider width independently: prefer borders, then breaks after operators or argument separators, before fields containing `<`, then before incomplete bounds. Preserve OR inside groups and continued rows when possible. Break ties from the right. If no choices fit, only unpaired pipes separate cells. Tags anywhere disqualify the file.
+- **Pipe tables:** Match header and divider widths and quote depth throughout. Separators and marked rows end a cell; unmarked lines can continue it. Within confirmed cells, `\|` is literal and `\|\|` can mean OR. Tags, sizes and digests use original bytes. Keep opening `||` after `<name`. Fit other pairs independently to divider width: prefer borders, then splits after operators or argument separators, before fields containing `<`, then before incomplete bounds. Preserve grouped and continued OR when possible; break ties from the right. Otherwise only unpaired pipes delimit cells. Tags anywhere disqualify the file.
 
 `classifyWorkspaceFile` distinguishes inactive bootstrap files from [document candidates](../guides/cli.md#review-workspace-files-locally). `docs/notes/week 1.md` and `memory/notes/week 1.md` collide at `imported/notes/week 1.md`; review fails. After cleanup, report relative paths, sizes, digests and omission counts without selecting or restoring files.
 
@@ -140,6 +140,8 @@ The test cancels after successful inspection and checks for empty staging; it do
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 22:11: Read escaped pipes as operators only in confirmed table cells. (authoring-run/e7dd05a4-6900-47b7-92a1-d7860deff253 - 5773be6de8)
 
 - 2026-12-29 19:14: Combine local cancellation and mixed table review with confirmed work recovery. (authoring-run/2d3a2911-51b7-4134-a3a3-cc1f556f183b - 11a6d612e1da65f03dd45c94c4e8321446220117)
 

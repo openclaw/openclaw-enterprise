@@ -10,6 +10,33 @@
     "expect": "omit"
   },
   {
+    "id": "escaped-or-later-tag",
+    "text": "| Limit | Notes |\n| --- | --- |\n| 0<x \\|\\| y>10 | <details open> |",
+    "expect": "omit"
+  },
+  {
+    "id": "escaped-or-outside-quote",
+    "text": "> | Limit | Notes |\n> | --- | --- |\n> | ready | queued |\n0<x \\|\\| y>10",
+    "expect": "omit"
+  },
+  {
+    "id": "escaped-or-quoted",
+    "text": "> Limit | Notes\r\n> :--- | ---:\r\n> 2<min \\|\\| mask>(base \\| bit) | waiting",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "escaped-or-single",
+    "text": "| Limit | Notes |\n| --- | --- |\n| 0<x \\| y>10 | queued |",
+    "expect": "omit"
+  },
+  {
+    "id": "escaped-or",
+    "text": "| Limit | Notes |\n| --- | --- |\n| 0<x \\|\\| y>10 | queued |",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
     "id": "escaped-pipe",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || fallback || (wait for disk \\| queue) |",
     "expect": "copy",
