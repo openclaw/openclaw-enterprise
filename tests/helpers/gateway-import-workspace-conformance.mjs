@@ -90,6 +90,17 @@ export const workspaceTokenExpected = {
   omit: [...workspaceNumericExpected.omit, "memory/zzzz-boundary.txt", "memory/zzzz-later.txt"],
 };
 
+export const workspaceProseExpected = {
+  activate: [...workspaceTokenExpected.activate],
+  copy: [
+    ...workspaceTokenExpected.copy,
+    ["memory/zzzzz-colon.txt", "imported/zzzzz-colon.txt"],
+    ["memory/zzzzz-continuation.txt", "imported/zzzzz-continuation.txt"],
+    ["memory/zzzzz-ellipsis.txt", "imported/zzzzz-ellipsis.txt"],
+  ],
+  omit: [...workspaceTokenExpected.omit, "memory/zzzzz-boundary.txt", "memory/zzzzz-later.txt"],
+};
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -386,6 +397,32 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       isDeepStrictEqual(
         JSON.parse(tokenResult.stdout),
         expectedReport(tokenFiles, workspaceTokenExpected),
+      ),
+    );
+
+    // Each new file isolates one decision. Spaces in the paired comparison
+    // also make its left half look like a start tag with boolean attributes.
+    stage = "prose setup";
+    const proseFiles = new Map(tokenFiles);
+    for (const [name, body] of [
+      ["memory/zzzzz-boundary.txt", "Form: <x && delay >= 1e-3:\n"],
+      ["memory/zzzzz-colon.txt", "Use this rule, 0<x && delay >= 1e-3:\n"],
+      ["memory/zzzzz-continuation.txt", "If min<load || retries > 2E+4:check the queue.\n"],
+      ["memory/zzzzz-ellipsis.txt", "Waiting: min<load || rate > +.75E-2...\n"],
+      ["memory/zzzzz-later.txt", "Use this rule, 0<x && delay >= 1e-3: see <details open>.\n"],
+    ]) {
+      proseFiles.set(name, { body, mode: 0o600 });
+      await writeFile(join(workspace, name), body, { flag: "wx", mode: 0o600 });
+    }
+    stage = "prose capture";
+    const prose = await capture(source, home, "conformance-prose.tar.gz", original);
+    stage = "prose review";
+    const proseResult = await review(home, prose);
+    assert.equal(proseResult.stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(proseResult.stdout),
+        expectedReport(proseFiles, workspaceProseExpected),
       ),
     );
   } catch {

@@ -346,8 +346,10 @@ var (
 	reviewTagStart    = regexp.MustCompile(`^` + reviewMarkupName)
 	reviewTagEnd      = regexp.MustCompile(`^\s*/?>`)
 	reviewAttribute   = regexp.MustCompile(`^\s+` + reviewAttrName + `(?:\s*=\s*` + reviewAttrValue + `)?`)
-	reviewMiddleName  = regexp.MustCompile(`^[\pL\pM\pN_.:-]+`)
-	reviewBoundName   = regexp.MustCompile(`^[\pL\pN_][\pL\pM\pN_.:-]*`)
+	// Punctuation can join parts of a name. End at its last word character
+	// so trailing prose stays available to the surrounding grammar.
+	reviewMiddleName = regexp.MustCompile(`^[\pL\pM\pN_.:-]*[\pL\pM\pN_]`)
+	reviewBoundName  = regexp.MustCompile(`^[\pL\pN_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?`)
 )
 
 // Classify the whole name-shaped token before reading a decimal. A word
@@ -402,11 +404,15 @@ nameScan:
 			return 0
 		}
 	}
-	// Don't accept a numeric prefix of a malformed token. A final prose
-	// period can follow a complete bound, but isn't part of the operand.
-	tail := reviewMiddleName.Find(data[i:])
-	if len(tail) != 0 && !bytes.Equal(tail, []byte(".")) {
-		return 0
+	// Only an adjacent word character, or a dot that continues numeric
+	// notation, belongs to this numeric token. Never scan across punctuation
+	// into the next word. The caller still requires any open group to close.
+	if i < len(data) {
+		next, _ := utf8.DecodeRune(data[i:])
+		if unicode.IsLetter(next) || unicode.IsMark(next) || unicode.IsNumber(next) || next == '_' ||
+			(next == '.' && i+1 < len(data) && (digit(i+1) || data[i+1] == '_')) {
+			return 0
+		}
 	}
 	return i
 }
@@ -458,23 +464,37 @@ func reviewPairedTail(data []byte) bool {
 	if !take(">=") && !take(">") {
 		return false
 	}
-	skipSign()
-	// Preserve the existing ungrouped comparison prefix: text after the
-	// operator can continue with an expression such as (limit + delta).
-	if !grouped {
-		return take("(") || term(reviewBoundName)
-	}
-	for take("(") {
-		depth++
+	for {
 		skipSign()
+		for take("(") {
+			depth++
+			skipSign()
+		}
+		if !term(reviewBoundName) {
+			return false
+		}
+		for depth > 0 && take(")") {
+			depth--
+		}
+		if depth == 0 {
+			return true
+		}
+		// A standalone parenthesized bound can contain arithmetic, as in
+		// (limit + delta). It still needs a term on each side and a close.
+		if grouped || len(data) == 0 {
+			return false
+		}
+		// Parenthesized bounds are expressions, not just a fixed set of
+		// binary operators. A following group can be a function argument list.
+		if data[0] == '(' {
+			continue
+		}
+		op, size := utf8.DecodeRune(data)
+		if op == '<' || op == '>' || !(unicode.Is(unicode.Sm, op) || strings.ContainsRune("-*/%^,&|", op)) {
+			return false
+		}
+		data = bytes.TrimLeft(data[size:], space)
 	}
-	if !term(reviewBoundName) {
-		return false
-	}
-	for depth > 0 && take(")") {
-		depth--
-	}
-	return depth == 0
 }
 
 func hasReviewMarkup(data []byte) bool {

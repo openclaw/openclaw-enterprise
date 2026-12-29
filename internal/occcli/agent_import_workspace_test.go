@@ -108,6 +108,20 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"Signal: 0<x && (+1_250.12_50e-2) >= 1east.",
 		"Range: low<x && (.1_25e-1_0 >= 0).",
 		"Limits: 0<x && (2faEnabled) >= (-1_000.0_25).",
+		"Use this rule, 0<x && delay >= 1e-3:",
+		"Ranges: 0<x && delay >= 1e-3:next step.",
+		"Wait: 0<x && delay >= 1e-3...then continue.",
+		"Next: 0<x && delay >= 1e-3.Now retry.",
+		"Alternatives: 0<x && delay >= 1e-3…then wait; 0<x && rate > 2E+4—continue.",
+		"Units: 0<x && (2nd:queue >= 12_items.per-hour), then wait.",
+		"Latency: 0<x && delay >= (max(limit, offset)^2): continue.",
+		"Waiting: min<load || rate > +.75E-2...",
+		"If min<load || retries > 2E+4: check the queue.",
+		"Signal: 0<x && delay >= .25e+3. Proceed.",
+		"Signal: 0<x && delay >= -1_000.25E-2, then wait.",
+		"Signal: 0<x && (rate >= 1e-3): wait.",
+		"Signal: 0<x && (2nd:queue.level >= 12_items.per-hour).",
+		"Signal: 0<x && delay >= ((1e-3 + delta) / count): wait.",
 	} {
 		if hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("omitted comparison %q", input)
@@ -145,6 +159,22 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"0<x && margin >= 1e-foo.",
 		"0<x && margin >= 1e2e.",
 		"0<x && (._25) > 2.",
+		"Form: <x && delay >= 1e-3:",
+		"Use this rule, 0<x && delay >= 1e-3: see <details open>.",
+		"0<x && delay >= 1e-:",
+		"0<x && delay >= 1__000:",
+		"0<x && delay >= 2E+4_...",
+		"0<x && delay >= 2E+4.5:",
+		"0<x && delay >= 2E+4._5:",
+		"0<x && delay >= 2E+4items:",
+		"0<x && delay >= 1e-3:continue <input @change=refresh>",
+		"0<x && (1e-3:) >= 2.",
+		"0<x && (1e-3...) >= 2.",
+		"0<x && (delay >= 1e-3:)",
+		"0<x && delay >= (1e-3:)",
+		"0<x && delay >= (1e-3 + )",
+		"0<x && delay >= (1e-3",
+		"0<x && delay >= (1e-3 < cutoff)",
 	} {
 		if !hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("did not omit markup %q", input)
