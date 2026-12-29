@@ -4885,7 +4885,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
           namespace,
           this.harnessOwnership(revision),
         ),
-      workloadReady: (workload) => this.deploymentReady(workload),
+      workloadReady: (workload) =>
+        workload.metadata.deletionTimestamp === undefined && this.deploymentReady(workload),
       deleteWorkload: ({ revision, namespace }) =>
         this.deleteRevisionAgentDeployment(revision, namespace),
       waitForPods: ({ revision, namespace }) =>
@@ -14914,7 +14915,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const observed = deployment.status?.observedGeneration;
     const ready = deployment.status?.readyReplicas;
     return (
-      deployment.metadata.deletionTimestamp === undefined &&
       (!requireProfile || labels?.[NETWORK_PROFILE_LABEL] === ORDINARY_NETWORK_PROFILE) &&
       typeof replicas === "number" &&
       replicas > 0 &&
