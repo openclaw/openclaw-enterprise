@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/18502b08-8f3c-4c5c-8742-f8d6193e458c
+last_updated_session: authoring-run/e7dd05a4-6900-47b7-92a1-d7860deff253
 ---
 
 # Gateway backup check flow
@@ -186,7 +186,9 @@ Review does not select or restore any file.
   stars still continues a product. A note must close before another `<`.
   A pipe table needs a matching header and divider, and the same quote depth
   throughout. Cell separators and new marked rows end a comparison's cell;
-  unmarked lines can continue it. Escaped pipes are literal. Review keeps the
+  unmarked lines can continue it. A `\|` inside a cell is not a separator.
+  In a comparison it denotes a pipe, so `\|\|` can spell logical OR.
+  Tag checks, sizes and digests still use the original bytes. Review keeps the
   opening `||` after `<name`. To match the divider width, it splits other
   pairs independently. It prefers borders, then breaks after an operator or
   argument separator, before a field containing `<`, or before a field that
@@ -238,6 +240,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 22:11: Read escaped pipes as operators only in confirmed table cells. (authoring-run/e7dd05a4-6900-47b7-92a1-d7860deff253 - 5773be6de8)
 
 - 2026-12-29 18:58: Resolve mixed pipe runs by width and test cancellation with the stock verifier. (authoring-run/18502b08-8f3c-4c5c-8742-f8d6193e458c - e8c3e90a)
 

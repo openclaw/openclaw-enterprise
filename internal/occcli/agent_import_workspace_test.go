@@ -85,6 +85,9 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
+		"| Limit | Notes |\n| --- | --- |\n" + `| 0<x \|\| y>10 | queued |`,
+		"> Limit | Notes\r\n> :--- | ---:\r\n> 1<a\r\n" + `> \|\| (mask \| bits)>0 | queued`,
+		"| Rule | Next |\n| --- | --- |\n" + `| 1<a \|\| b>2; 3<c \|\| d>4 | done |`,
 		"| Latency |\n| --- |\n| 0<x && y>10 |",
 		" A \\| B | Rule \r\n :--- | ---: \r\n queued | 0<x || y>=max(2, 4)\t|\r\n",
 		"| 0<x && y>10 | Next |\n| --- | --- |\n| queued | slow |",
@@ -196,6 +199,11 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"| Rule | Next |\n| --- | --- |\n" + `| 0<x \\|\\| y>10 | queued |`,    // Literal backslashes.
+		"| Rule | Next |\n| --- | --- |\n" + `| 0<x \| | \| y>10 |`,            // Different cells.
+		"| Rule | Next |\n| --- | --- |\n" + `| 0<x \|\| y>(mask \|) | done |`, // Missing operand.
+		"> | Rule |\n> | --- |\n> | 0<x\n" + `\|\| y>10 |`,                     // Outside the quote.
+		"| Rule |\n| --- |\n" + `| 0<x \|\| y>10 <input title="now"> |`,
 		"0<x && y>10 |",                            // Outside a table the pipe still needs an operand.
 		"| Limit |\n| --- |\n| 0<x && y>10 ||",     // Logical OR is not a cell boundary.
 		"| Limit |\n| --- |\n| 0<x && y>10 |||",    // A dangling OR before the outer pipe.
