@@ -419,7 +419,7 @@ nameScan:
 
 // Read just the tokens that distinguish a paired comparison from a start
 // tag. The cursor moves forward, never past another '<'. Parentheses need
-// one counter, not a recursive expression parser.
+// only a depth counter, not a recursive expression parser.
 func reviewPairedTail(data []byte) bool {
 	const space = " \t\n\f\r"
 	data = bytes.TrimLeft(data, space)
@@ -452,7 +452,6 @@ func reviewPairedTail(data []byte) bool {
 		depth++
 		skipSign()
 	}
-	grouped := depth != 0
 	if !term(reviewMiddleName) {
 		return false
 	}
@@ -464,6 +463,8 @@ func reviewPairedTail(data []byte) bool {
 	if !take(">=") && !take(">") {
 		return false
 	}
+	comparisonDepth := depth
+operand:
 	for {
 		skipSign()
 		for take("(") {
@@ -473,27 +474,34 @@ func reviewPairedTail(data []byte) bool {
 		if !term(reviewBoundName) {
 			return false
 		}
+		for depth > comparisonDepth {
+			switch {
+			case take(")"):
+				depth--
+			case take("("): // Argument list after a complete operand.
+				if !take(")") {
+					depth++
+					continue operand
+				}
+			case take(","):
+				continue operand
+			default:
+				// Consume adjacent operator glyphs as one token. Never
+				// cross a tag start or whitespace on the way to the next term.
+				tail := bytes.TrimLeftFunc(data, func(c rune) bool {
+					return c != '<' && (unicode.Is(unicode.Sm, c) || strings.ContainsRune("!%&*/?^-|", c))
+				})
+				if len(tail) == len(data) {
+					return false
+				}
+				data = bytes.TrimLeft(tail, space)
+				continue operand
+			}
+		}
 		for depth > 0 && take(")") {
 			depth--
 		}
-		if depth == 0 {
-			return true
-		}
-		// A standalone parenthesized bound can contain arithmetic, as in
-		// (limit + delta). It still needs a term on each side and a close.
-		if grouped || len(data) == 0 {
-			return false
-		}
-		// Parenthesized bounds are expressions, not just a fixed set of
-		// binary operators. A following group can be a function argument list.
-		if data[0] == '(' {
-			continue
-		}
-		op, size := utf8.DecodeRune(data)
-		if op == '<' || op == '>' || !(unicode.Is(unicode.Sm, op) || strings.ContainsRune("-*/%^,&|", op)) {
-			return false
-		}
-		data = bytes.TrimLeft(data[size:], space)
+		return depth == 0
 	}
 }
 

@@ -101,6 +101,17 @@ export const workspaceProseExpected = {
   omit: [...workspaceTokenExpected.omit, "memory/zzzzz-boundary.txt", "memory/zzzzz-later.txt"],
 };
 
+export const workspaceSpanExpected = {
+  activate: [...workspaceProseExpected.activate],
+  copy: [
+    ...workspaceProseExpected.copy,
+    ["memory/zzzzzz-call.txt", "imported/zzzzzz-call.txt"],
+    ["memory/zzzzzz-nested.txt", "imported/zzzzzz-nested.txt"],
+    ["memory/zzzzzz-power.txt", "imported/zzzzzz-power.txt"],
+  ],
+  omit: [...workspaceProseExpected.omit, "memory/zzzzzz-later.txt", "memory/zzzzzz-missing.txt"],
+};
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -423,6 +434,32 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       isDeepStrictEqual(
         JSON.parse(proseResult.stdout),
         expectedReport(proseFiles, workspaceProseExpected),
+      ),
+    );
+
+    // Keep the missing operand separate from the later tag: either alone
+    // must prevent a copy, even when the rest looks like a paired comparison.
+    stage = "span setup";
+    const spanFiles = new Map(proseFiles);
+    for (const [name, body] of [
+      ["memory/zzzzzz-call.txt", "Choose if low<sample || ticks >= (max(base, delta)//-2).\n"],
+      ["memory/zzzzzz-later.txt", "0<x && elapsed > (timeout ** 2). Later: <details open>.\n"],
+      ["memory/zzzzzz-missing.txt", "0<x && elapsed > (timeout **).\n"],
+      ["memory/zzzzzz-nested.txt", "Wait if min<load || flags > ((active && ready) || paused).\n"],
+      ["memory/zzzzzz-power.txt", "0<x && elapsed > (timeout ** 2).\n"],
+    ]) {
+      spanFiles.set(name, { body, mode: 0o600 });
+      await writeFile(join(workspace, name), body, { flag: "wx", mode: 0o600 });
+    }
+    stage = "span capture";
+    const span = await capture(source, home, "conformance-span.tar.gz", original);
+    stage = "span review";
+    const spanResult = await review(home, span);
+    assert.equal(spanResult.stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(spanResult.stdout),
+        expectedReport(spanFiles, workspaceSpanExpected),
       ),
     );
   } catch {

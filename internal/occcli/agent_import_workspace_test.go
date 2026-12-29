@@ -122,6 +122,13 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"Signal: 0<x && (rate >= 1e-3): wait.",
 		"Signal: 0<x && (2nd:queue.level >= 12_items.per-hour).",
 		"Signal: 0<x && delay >= ((1e-3 + delta) / count): wait.",
+		"0<x && elapsed > (timeout ** 2).",
+		"Choose if low<sample || ticks >= (max(base, delta)//-2).",
+		"Wait if min<load || flags > ((active && ready) || paused).",
+		"0<x && ((elapsed) > (budget ** (-.12_50E+3))).",
+		"0<x && (elapsed) > (sample() != limit).",
+		"0<x && ticks > (cycles >> 2).",
+		"0<x && ticks > (base ** +.25e-2).",
 	} {
 		if hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("omitted comparison %q", input)
@@ -175,6 +182,15 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"0<x && delay >= (1e-3 + )",
 		"0<x && delay >= (1e-3",
 		"0<x && delay >= (1e-3 < cutoff)",
+		"0<x && elapsed > (timeout **).",
+		"0<x && elapsed > (timeout ** 2). Later: <details open>.",
+		"0<x && elapsed > (timeout * * 2).",
+		"0<x && elapsed > (timeout ** -.5E-).",
+		"0<x && elapsed > (timeout ** -1__000).",
+		"0<x && elapsed > (timeout ** ()).",
+		"0<x && elapsed > (max(base,,2)).",
+		"0<x && elapsed > (timeout ** 2 < limit).",
+		"0<x && (elapsed > (timeout ** 2).",
 	} {
 		if !hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("did not omit markup %q", input)
