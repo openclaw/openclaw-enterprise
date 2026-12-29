@@ -7,8 +7,9 @@ requires `operate` on that Agent.
 
 - With a human session, send the trusted Console Origin for mutations.
 - With a [service API key](authentication/service-api-keys.md#use-a-service-key),
-  send `x-api-key`. The non-Agent ServicePrincipal also needs `administer` on
-  the same Agent. A Namespace key works only in its own Namespace.
+  send `x-api-key`. The non-Agent ServicePrincipal needs `manage_automations`
+  and `operate` on the same Agent. The person who issues the key must also be
+  authorized for those grants. A Namespace key works only in its own Namespace.
 
 ## Manage automations in the Console
 

@@ -18,7 +18,8 @@ overrides a grant.
   [service API key](../../reference/authentication/service-api-keys.md). Issuing
   a key does not give that identity new permissions. To manage
   [native cron jobs](../../reference/agent-automations.md), bind a Role with
-  `operate` and `administer` to the specific Agent.
+  `manage_automations` and `operate` to the specific Agent. The person who
+  issues the key must be authorized for the same grants.
 - **Agents** have their own Namespace-scoped ServicePrincipal. That identity is
   separate from the user who creates or deploys the Agent. Agent-owned
   principals cannot use service API keys. See

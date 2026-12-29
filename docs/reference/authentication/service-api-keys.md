@@ -99,8 +99,10 @@ send the credential in `x-api-key`, not `Authorization: Bearer`. A supplied
 back to the cookie.
 
 For [Agent automations](../agent-automations.md), the ServicePrincipal needs
-both `operate` and `administer` on the requested Agent, even to list jobs or
-read run history. The key does not grant access to the native browser UI.
+both `operate` and `manage_automations` on the requested Agent, even to list
+jobs or read run history. The person issuing the key must have coverage for
+the ServicePrincipal's grants. The key does not grant access to the native
+browser UI.
 
 ## Revoke or rotate a service key
 

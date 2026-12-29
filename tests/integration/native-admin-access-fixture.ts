@@ -212,6 +212,16 @@ const IssuedKeyResponse = Type.Object({
 });
 
 export async function issueServiceKeyForNativeAgent(context: ServiceKeyContext) {
+  const issuer = context.fixture.policy.identities.find(
+    (identity) => identity.kind === "principal",
+  );
+  assert.ok(issuer, "the service-key issuer must be a human principal");
+  grantRole(context.fixture.policy, issuer.id, {
+    id: `native-admin-issuer-automation-${randomUUID()}`,
+    namespaceId: context.namespace.id,
+    permissions: { agent: ["manage_automations"] },
+    resource: { kind: "agent", id: context.agent.id },
+  });
   const principal: ServicePrincipal = {
     id: `native-admin-service-${randomUUID()}`,
     kind: "service_principal",
@@ -222,7 +232,7 @@ export async function issueServiceKeyForNativeAgent(context: ServiceKeyContext) 
     id: `native-admin-service-role-${randomUUID()}`,
     bindingId: `native-admin-service-binding-${randomUUID()}`,
     namespaceId: context.namespace.id,
-    permissions: { agent: ["administer"] },
+    permissions: { agent: ["administer", "manage_automations"] },
     resource: { kind: "agent", id: context.agent.id },
   });
   const issued = await context.fixture.request("POST", "/api/auth/service-keys", {

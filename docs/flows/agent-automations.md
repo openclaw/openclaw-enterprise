@@ -24,9 +24,9 @@ The Gateway retains the job and its run history.
 ```mermaid
 graph TD
   api["OCC verifies the caller"] -->|Human session| check{"Can operate the<br/>running Agent?"}
-  api -->|Service key| admin{"Non-Agent principal<br/>in scope with administer?"}
-  admin -->|Yes| check
-  admin -->|No| refused["OCC refuses access"]
+  api -->|Service key| automation{"Non-Agent principal<br/>in scope with manage_automations?"}
+  automation -->|Yes| check
+  automation -->|No| refused["OCC refuses access"]
   check -->|Yes| cron["Gateway reads or saves<br/>the native job"]
   check -->|No| refused
   cron --> result["OCC returns the result"]
