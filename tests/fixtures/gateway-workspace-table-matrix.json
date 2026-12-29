@@ -1,0 +1,121 @@
+[
+  {
+    "id": "adjacent-cells",
+    "text": "| Limit | Result |\n| --- | --- |\n|0<x && y>10|ready|\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "aligned-crlf",
+    "text": "  | Measure |\r\n  | ---: |\r\n  | 0<x && y>10\t|\r\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bare-dangling",
+    "text": "0<x && y>10 |\n",
+    "expect": "omit"
+  },
+  {
+    "id": "borrowed-next-cell",
+    "text": "A | B\n--- | ---\n0<x && y>10 *| 2\n",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "complete-group",
+    "text": "| Measure |\n| --- |\n| 0<x && (y>max(2, 4)) |\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "continued-final-cell",
+    "text": "| Limit |\n| --- |\n| 0<x && y>10\n+ 2 *\n",
+    "expect": "omit"
+  },
+  {
+    "id": "dangling-factor",
+    "text": "| Latency |\n| :---: |\n| 0<x && y>10 * |\n",
+    "expect": "omit"
+  },
+  {
+    "id": "header-cell",
+    "text": "| 0<x && y>10 |\n| --- |\n| slow |\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "incomplete-call",
+    "text": "| Latency |\n| :---: |\n| 0<x && y>max(2, ) |\n",
+    "expect": "omit"
+  },
+  {
+    "id": "incomplete-logical",
+    "text": "0<x && y>10 ||\n",
+    "expect": "omit"
+  },
+  {
+    "id": "last-row",
+    "text": "| Latency |\n| :---: |\n| 0<x && y>10 |",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "later-cell-tag",
+    "text": "| Limit | State |\n| --- | --- |\n| 0<x && y>10 | <details open> |\n",
+    "expect": "omit"
+  },
+  {
+    "id": "later-row-tag",
+    "text": "| Latency |\n| :---: |\n| 0<x && y>10 |\n| <details open> |\n",
+    "expect": "omit"
+  },
+  {
+    "id": "middle-row",
+    "text": "| Latency |\n| :---: |\n| 0<x && y>10 |\n| retry |\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "middle-unclosed-edge",
+    "text": "| Limit |\n| --- |\n| 0<x && y>10\n| retry |\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "no-outer-pipes",
+    "text": "State | Limit\n--- | ---\nqueued | 0<x && y>10\n",
+    "expect": "copy"
+  },
+  {
+    "id": "no-trailing-pipe",
+    "text": "| Latency |\n| :---: |\n| 0<x && y>10\n",
+    "expect": "copy"
+  },
+  {
+    "id": "outside-continuation",
+    "text": "0<x && y>10\n + 2 *\n",
+    "expect": "omit"
+  },
+  {
+    "id": "outside-valid",
+    "text": "0<x && y>10 | (mask + 2).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "plain-table",
+    "text": "Column | Value\n--- | ---\nLatency | slow\n",
+    "expect": "copy"
+  },
+  {
+    "id": "unfinished-middle",
+    "text": "| Latency |\n| :---: |\n| 0<x && y> |\n| retry |\n",
+    "expect": "omit"
+  },
+  {
+    "id": "unframed-cells",
+    "text": "Limit | State\n--- | ---\n0<x && y>10 | (queued or busy)\n",
+    "expect": "copy",
+    "parent": "omit"
+  }
+]

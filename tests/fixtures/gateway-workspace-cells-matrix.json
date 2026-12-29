@@ -1,0 +1,71 @@
+[
+  {
+    "id": "complete-logical",
+    "text": "| Limit | Notes |\n| --- | --- |\n| 0<x || y>10 | ready |\n",
+    "expect": "copy"
+  },
+  {
+    "id": "continued-incomplete",
+    "text": "| Limit | Notes |\n| --- | --- |\n| 0<x && y>10\n|| mask * | ready |\n",
+    "expect": "omit"
+  },
+  {
+    "id": "continued-logical",
+    "text": "| Limit | Notes |\n| --- | --- |\n| 0<x && y>10\n|| mask * 2 | ready |\n",
+    "expect": "copy"
+  },
+  {
+    "id": "empty-first",
+    "text": "| Notes | Limit |\n| :--- | ---: |\n|| 0<x && y>10 |\n",
+    "expect": "copy"
+  },
+  {
+    "id": "empty-last",
+    "text": "| Limit | Notes |\n| --- | --- |\n| 0<x && y>10 ||",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "empty-middle",
+    "text": "| Limit | Spare | Notes |\n| --- | :---: | ---: |\n| 0<x && y>10 || (wait for disk) |\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "escaped-separator",
+    "text": "| Limit | Notes |\n| --- | --- |\n| 0<x && y>10 | red \\| blue |\n",
+    "expect": "copy"
+  },
+  {
+    "id": "incomplete-empty",
+    "text": "| Limit | Notes |\n| --- | --- |\n| 0<x && y>10 + ||\n",
+    "expect": "omit"
+  },
+  {
+    "id": "later-quoted-tag",
+    "text": "> | Limit |\n> | --- |\n> | 0<x && y>10 |\n> | <details open> |\n",
+    "expect": "omit"
+  },
+  {
+    "id": "left-quote",
+    "text": "> | Limit |\n> | --- |\n| 0<x && y>10 |\n",
+    "expect": "omit"
+  },
+  {
+    "id": "quoted-aligned",
+    "text": "> > | Delay |\r\n> > | ---: |\r\n> > | 0<x && y>10 |",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "quoted-single",
+    "text": "> | Limit |\n> | --- |\n> | 0<x && y>10 |\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "single-dangling",
+    "text": "| Limit |\n| --- |\n| 0<x && y>10 ||",
+    "expect": "omit"
+  }
+]

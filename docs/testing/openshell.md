@@ -165,7 +165,7 @@ cannot prove a Linear tool call.
 
 Stop reusable environments. Disposable clusters need Docker or Podman,
 k3d, kubectl, Helm and the [prerequisites](README.md#requirements-and-credentials).
-Run `pnpm cli:build`.
+The host-side backup verification control requires Python 3 (`python3`). Run `pnpm cli:build`.
 
 ```sh
 # Kubernetes: certutil, sandboxed Chromium, authorized model and key.
