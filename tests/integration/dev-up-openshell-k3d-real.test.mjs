@@ -43,6 +43,7 @@ import {
   verifyWorkspaceCoveredIncludes,
 } from "../helpers/gateway-import-includes.mjs";
 import { createGatewayMixedBackup } from "../helpers/gateway-import-mixed-backup.mjs";
+import { verifyGatewayStockIntegrity } from "../helpers/gateway-import-stock-integrity.mjs";
 import {
   verifyGatewayWorkspace,
   verifyImplicitMainWorkspace,
@@ -701,17 +702,18 @@ test(
     const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
     // Both check and preview stage a private snapshot before changing the verifier's cwd.
     const scratch = await mkdtemp(join(root, "import-scratch-"));
-    const importBackup = (url, ...args) =>
+    const importWithPath = (path, url, ...args) =>
       execute(occ, ["agent", "import", ...args, "-o", "json"], {
         cwd: root,
         env: {
-          PATH: verifierPath,
+          PATH: path,
           TMPDIR: basename(scratch),
           OCC_NAMESPACE: namespaceId,
           OCC_URL: url,
           OCC_SERVICE_KEY_FILE: state.keyPath,
         },
       });
+    const importBackup = (url, ...args) => importWithPath(verifierPath, url, ...args);
     const direct = `http://127.0.0.1:${apiPort}`;
     const check = (file) => importBackup(direct, "--check", "--archive", file);
     const report = await check(archive);
@@ -955,8 +957,8 @@ test(
       assert.equal(error.stdout, "");
       return true;
     });
-    // Truncation must reach the real verifier, not disclose its archive path or
-    // leave a partial import behind.
+    // A truncated gzip is rejected during OCC's local scan. This control
+    // must not disclose its archive path or leave a partial import behind.
     const damaged = join(root, "damaged-private-source.tar.gz");
     await writeFile(damaged, (await readFile(archive)).subarray(0, 32));
     await assert.rejects(check(damaged), (error) => {
@@ -967,6 +969,15 @@ test(
     });
     assert.deepEqual(await readdir(scratch), []);
     assert.deepEqual(await inventory(), resourcesBefore);
+    await verifyGatewayStockIntegrity({
+      root,
+      verifierPath,
+      archive,
+      truncated: damaged,
+      check: (file, path) => importWithPath(path, direct, "--check", "--archive", file),
+      scratch,
+      inventory,
+    });
   },
 );
 
