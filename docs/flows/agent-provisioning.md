@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-29"
-last_updated_session: "authoring-run/c1276a2f-cf6a-4f2d-b069-84ea1fef9fd1"
+last_updated_session: "authoring-run/478a5f89-04ce-4cf7-ac61-c51b3d09fcf6"
 ---
 
 # Agent provisioning flow
@@ -172,7 +172,8 @@ Requests have no delete API; Agent deletion removes its requests. Agent-less req
 - Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). Before handoff, POST an empty body to its `/retry` URL. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
 - Configuration compensation rechecks the initiator, Namespace, transactional IAM, selected Driver and live claim. It reads no staging or Sources.
 - Status skips repository, Plugin, image, Compute and Harness admission checks. For Source-backed jobs, it checks the ready Namespace Source, TokenService owner, selected Sandbox and exact caller and existing Agent grants. Forward retry revalidates the plan, including Agent repositories before lifecycle checks.
-- After Source retirement, the initiator can read or replay cleanup-only imports. For permanent deadline rejection without a recoverable Configuration effect, GET, exact replay and retry use the [worker’s saved deadline marker](../../packages/occ/src/agent-provisioning-worker.ts), not the error message. These paths check Driver identities and current grants, not Compute credential methods. Before the first write, they check grants on the saved Source references even after retirement. With a retained Agent, OCC checks its Source grant. Retry checks lifecycle before returning expiry; it does not requeue the job. Deleted Sources or ServiceAccounts on other failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry within the recovery rules above. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
+- After Source retirement, the initiator can read or replay cleanup-only imports. When the [worker](../../packages/occ/src/agent-provisioning-worker.ts) records permanent deadline rejection with no Configuration effect to recover, GET and exact replay return the saved failure. Retry checks lifecycle and returns expiry without requeueing. These operations check current grants and Driver identities, not Compute admission, Sandbox provisioning, IAM policy writes or completed Configuration cleanup. Before any write, OCC checks grants on saved Source references even after retirement. A retained Agent still needs its Source grant.
+- Other failed jobs report deleted Sources or ServiceAccounts (`409`); changed Driver identities can give `503`. Configuration refusals name caller-owned settings without values. Other Compute failures use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
 - Inspect `worker.completed`, `worker.error`, the `agent_provisioning` work metric and PostgreSQL job state (`occ.controller_work`, `occ.agent_provisioning_work`).
 - `tests/integration/postgres-agent-provisioning.test.ts` covers persisted admission, deduplication, safe retry, retained outputs and authorization.
 - Console tests cover channel Source selection, reuse after failure and deployment navigation. The Kubernetes fixture proves Driver handoff, not native enrollment, model execution or Slack replies.
@@ -191,6 +192,8 @@ Requests have no delete API; Agent deletion removes its requests. Agent-less req
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 08:08: Separate terminal expiry reads from write admission. (authoring-run/478a5f89-04ce-4cf7-ac61-c51b3d09fcf6 - 10da5b7f0b2e8eb02b2850f4b1414b131143f9d1)
 
 - 2026-12-29 06:41: Distinguish expired Apply from correctable choices and trace terminal deadline reads. (authoring-run/c1276a2f-cf6a-4f2d-b069-84ea1fef9fd1 - 25bbfd8c2c40da64cb5f601c45cf77b8046d0d0f)
 

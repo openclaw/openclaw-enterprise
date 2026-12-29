@@ -9,8 +9,11 @@ import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
 } from "../../packages/contracts/src/api/resources.ts";
+import type { InstallationRuntimeDrivers } from "../../apps/controller/src/composition/installation-config.ts";
+import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
+import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
-import { PostgresWorkQueue } from "../../packages/occ/src/index.ts";
+import { InstalledDriver, PostgresWorkQueue } from "../../packages/occ/src/index.ts";
 import { signInToControllerApp } from "../helpers/auth-session.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { controllerIAMConfiguration } from "../helpers/default-users-iam.ts";
@@ -130,13 +133,13 @@ async function prepareImport(
     optionIds: ["omit:1"],
   };
   const provision = `/namespaces/${ns}/agents/provision`;
-  return { backend, compute, target, fixture, ns, sourceId, preview, body, provision };
+  return { backend, compute, openShell, target, fixture, ns, sourceId, preview, body, provision };
 }
 
 // One real worker pass per call. Expedite only the queue's retry backoff; never
 // edit attempts, dispatch evidence, the staging deadline or the claim clock.
 async function admitted(t: TestContext, options: ImportFixtureOptions = {}) {
-  const { backend, compute, target, fixture, ns, sourceId, preview, body, provision } =
+  const { backend, compute, openShell, target, fixture, ns, sourceId, preview, body, provision } =
     await prepareImport(t, options);
   const start = await fixture.request("POST", provision, { body });
   if (options.unsupported) {
@@ -213,6 +216,7 @@ async function admitted(t: TestContext, options: ImportFixtureOptions = {}) {
   return {
     backend,
     compute,
+    openShell,
     fixture,
     ns,
     workId,
@@ -1438,6 +1442,7 @@ async function inspectExpiredTransport(
   assert.deepEqual(status.error, { code: "PROVISIONING_REJECTED", message: guidance });
   assert.equal(provisioningError(retry).message, guidance);
   assert.deepEqual(await f.job(), after);
+  return f;
 }
 
 test(
@@ -1777,5 +1782,241 @@ test(
   options,
   async (t) => {
     await expiredTransportWithoutCapability(t, "status", true);
+  },
+);
+
+type ReadLoss =
+  | "validateAgentProvisioning"
+  | "validateHarnessAuth"
+  | "namespacePolicyTransaction"
+  | "provisionHarness"
+  | "gatewayImportRecovery";
+
+type ImportJob = NonNullable<Awaited<ReturnType<typeof admitted>>>;
+
+// A new API registers the reduced view. The writer, its Driver instances and their
+// prototypes remain untouched. Delegate every other method to its original receiver.
+function withoutMember<T extends object>(driver: T, member: keyof T): T {
+  assert.notEqual(driver[member], undefined);
+  return new Proxy(driver, {
+    get(target, key) {
+      if (key === member) {
+        return undefined;
+      }
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+function expiryReaderDrivers(f: ImportJob, loss: ReadLoss): Partial<InstallationRuntimeDrivers> {
+  switch (loss) {
+    case "validateAgentProvisioning":
+    case "validateHarnessAuth":
+      return { computeDriver: withoutMember(f.compute, loss) };
+    case "gatewayImportRecovery":
+      // Remove the optional extension as a whole, never one of its required operations.
+      return { configurationDriver: withoutMember(f.backend.driver, loss) };
+    case "namespacePolicyTransaction":
+      // An IAM reader uses the real Namespace and Agent grants. It declares no policy writes,
+      // including applyConfiguredPolicy, which itself requires the transaction at API startup.
+      return {
+        createIAMDriver(state) {
+          const native = new NativeIAMDriver(state, { id: "native-iam", implementation: "native" });
+          return {
+            id: native.id,
+            implementation: native.implementation,
+            capability: native.capability,
+            lookupIdentity: native.lookupIdentity.bind(native),
+            authorize: native.authorize.bind(native),
+          };
+        },
+      };
+    case "provisionHarness": {
+      const runtime = f.openShell;
+      const writer = required(runtime.sandboxRegistration);
+      const pair = required(runtime.nativeCredentialDelivery);
+      assert.ok(pair.kind === "openshell");
+      assert.equal(pair.sandbox, writer.require("sandbox"));
+      const sandbox = withoutMember(pair.sandbox, loss);
+      const computeSettings = runtime.installation.drivers.compute
+        .configuration as unknown as KubernetesComputeDriverOptions;
+      // Re-register the same two views with the fixture's original installation settings.
+      const owner = new InstalledDriver(
+        {
+          id: writer.ref.id,
+          implementation: writer.ref.implementation,
+          configuration: {
+            sandbox: {
+              ...required(runtime.installation.drivers.sandbox).configuration,
+              excludedCidrs: [...required(computeSettings.network.excludedCidrs)].sort(),
+            },
+            backend: required(runtime.installation.backend.find((b) => b.type === "openshell")),
+          },
+        },
+        { capabilities: { sandbox, credential_proxy: pair.proxy } },
+      );
+      assert.deepEqual(owner.ref, writer.ref);
+      return {
+        sandboxDriver: sandbox,
+        sandboxRegistration: owner,
+        credentialDeliveryRegistration: owner,
+        nativeCredentialDelivery: { ...pair, sandbox },
+        namespaceLifecycleBindings: [sandboxNamespaceLifecycleBinding(f.compute, sandbox, owner)],
+      };
+    }
+  }
+}
+
+async function settledImportCleanup(t: TestContext) {
+  const f = required(await admitted(t));
+  f.backend.faults.create = async (_map, land) => {
+    land();
+    return 503;
+  };
+  await f.pass();
+  await f.expire();
+  const after = await f.pass();
+  assert.equal(after.record.progress.importCleanupOnly, true);
+  assert.equal(f.calls("DELETE").length, 1);
+  await f.finished();
+  return f;
+}
+
+async function readWithoutAdmission(t: TestContext, loss: ReadLoss) {
+  const cleaned = loss === "gatewayImportRecovery";
+  const f = cleaned
+    ? await settledImportCleanup(t)
+    : await inspectExpiredTransport(t, "unavailable");
+  const terminal = await f.job();
+  assert.equal(terminal.gatewayRestoreExpired, true);
+  assert.equal(terminal.record.progress.importDeadlineReached, true);
+  assert.equal(terminal.record.status, "failed");
+  assert.equal(terminal.work?.state, "failed_permanent");
+  assert.equal(terminal.work.reasonCode, "PROVISIONING_REJECTED");
+  const saved = await f.status();
+  assert.equal(saved.workId, f.workId);
+  assert.equal(saved.requestId, f.body.requestId);
+  assert.equal(saved.status, "failed");
+  assert.equal(saved.error?.code, "PROVISIONING_REJECTED");
+  const calls = [...f.compute.calls];
+  const mutations = () => ["POST", "PUT", "DELETE"].map((method) => f.calls(method).length);
+  const before = mutations();
+
+  await f.fixture.restartApi({}, expiryReaderDrivers(f, loss));
+  try {
+    const poll = await f.fixture.request("GET", f.url);
+    const replay = await f.fixture.request("POST", f.provision, { body: f.body });
+    const retry = await f.retry();
+    assert.deepEqual(await f.job(), terminal);
+    assert.equal(await f.held(), !cleaned);
+    assert.deepEqual(await storedProvisioningCounts(f.fixture.pool, f.ns), {
+      jobs: 1,
+      agents: cleaned ? 0 : 1,
+    });
+    assert.deepEqual(mutations(), before);
+    assert.deepEqual(f.compute.calls, calls);
+    for (const response of [poll, replay, retry]) {
+      if (response.status === 503) {
+        assertApiError(response, 503, "DEPENDENCY_UNAVAILABLE");
+        assert.equal(
+          provisioningError(response).message,
+          "A required platform dependency is unavailable.",
+        );
+      }
+    }
+    assert.deepEqual(
+      [poll.status, replay.status, retry.status],
+      [200, 202, 409],
+      "terminal GET, exact replay and refused retry without " + loss,
+    );
+    assert.deepEqual(f.fixture.readResponse(AgentProvisioningStatusResponse, poll).data, saved);
+    assert.deepEqual(
+      f.fixture.readResponse(AgentProvisioningResponse, replay).data.provisioning,
+      saved,
+    );
+    assertApiError(retry, 409, "RESOURCE_CONFLICT");
+    assert.equal(provisioningError(retry).message, required(saved.error).message);
+    const changed = await f.fixture.request("POST", f.provision, {
+      body: { ...f.body, optionIds: ["omit:2"] },
+    });
+    assertApiError(changed, 409, "RESOURCE_CONFLICT");
+    assert.equal(
+      provisioningError(changed).message,
+      "The Agent provisioning request ID has a different plan.",
+    );
+    if (loss === "namespacePolicyTransaction") {
+      // Remove only this retained Agent's Source grant. The same reader still authenticates
+      // the initiating administrator, but cannot disclose the saved result or its retry advice.
+      const agent = required(
+        await f.fixture.state.read((s) => s.agents.findAgent(f.ns, required(saved.agentId))),
+      );
+      const removed = await f.fixture.pool.query<{ id: string; role_id: string }>(
+        `DELETE FROM occ.iam_access_bindings WHERE namespace_id=$1 AND identity_subject_id=$2
+        AND resource_kind='credential_source' AND resource_id=$3 RETURNING id, role_id`,
+        [f.ns, agent.servicePrincipalId, f.sourceId],
+      );
+      try {
+        assert.equal(removed.rowCount, 1);
+        for (const denied of [
+          await f.fixture.request("GET", f.url),
+          await f.fixture.request("POST", f.provision, { body: f.body }),
+          await f.retry(),
+        ]) {
+          assertApiError(denied, 403, "FORBIDDEN");
+        }
+        assert.deepEqual(await f.job(), terminal);
+      } finally {
+        for (const grant of removed.rows) {
+          await f.fixture.pool.query(
+            `INSERT INTO occ.iam_access_bindings (id, namespace_id, identity_subject_id, role_id, resource_kind, resource_id)
+            VALUES ($1, $2, $3, $4, 'credential_source', $5)`,
+            [grant.id, f.ns, agent.servicePrincipalId, grant.role_id, f.sourceId],
+          );
+        }
+      }
+    }
+  } finally {
+    await f.fixture.restartApi();
+  }
+}
+
+test(
+  "terminal import reads and retry refusal do not require Compute plan validation",
+  options,
+  async (t) => {
+    await readWithoutAdmission(t, "validateAgentProvisioning");
+  },
+);
+
+test(
+  "terminal import reads and retry refusal do not require Compute Harness authentication validation",
+  options,
+  async (t) => {
+    await readWithoutAdmission(t, "validateHarnessAuth");
+  },
+);
+
+test(
+  "terminal import reads and retry refusal require IAM grants but not policy writes",
+  options,
+  async (t) => {
+    await readWithoutAdmission(t, "namespacePolicyTransaction");
+  },
+);
+
+test(
+  "terminal import reads and retry refusal do not require Sandbox Harness provisioning",
+  options,
+  async (t) => {
+    await readWithoutAdmission(t, "provisionHarness");
+  },
+);
+
+test(
+  "terminal import reads and retry refusal do not require Configuration recovery after cleanup",
+  options,
+  async (t) => {
+    await readWithoutAdmission(t, "gatewayImportRecovery");
   },
 );
