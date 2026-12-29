@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
+import Type from "typebox";
 import { Check } from "typebox/value";
-import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
+import { ErrorResponse, Meta } from "../../packages/contracts/src/api/common.ts";
 import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
 } from "../../packages/contracts/src/api/resources.ts";
+import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { PostgresWorkQueue } from "../../packages/occ/src/index.ts";
 import { signInToControllerApp } from "../helpers/auth-session.ts";
 import { assertApiError } from "../helpers/api-error.ts";
+import { controllerIAMConfiguration } from "../helpers/default-users-iam.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { makeWorkDue } from "../helpers/postgres-worker-revision-queue.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -37,6 +40,7 @@ async function admitted(
   leaseDurationMs = 30_000,
   retentionSeconds = 10,
   gatewayClient?: ReturnType<typeof workspaceGatewayClient>,
+  retryMemberNamespace?: string,
 ) {
   const backend = await importStorage(t);
   const openShell = await openShellDelivery(t, true, gatewayClient);
@@ -49,6 +53,19 @@ async function admitted(
   const fixture = await createFixture(t, {
     openShell,
     computeDriver: compute,
+    ...(retryMemberNamespace && {
+      iam: controllerIAMConfiguration({
+        roles: [{ id: "provisioner", permissions: ["agent:create", "configuration:create"] }],
+        defaultUserGroups: ["provisioners"],
+        roleBindings: [
+          {
+            group: "provisioners",
+            role: "provisioner",
+            scope: { namespace: retryMemberNamespace },
+          },
+        ],
+      }),
+    }),
     leaseDurationMs,
     ...(unsupported ? {} : { configurationDriver: backend.driver }),
     stopWorkerAfter(e) {
@@ -59,7 +76,7 @@ async function admitted(
       return false;
     },
   });
-  const { id: ns } = await fixture.bootstrapNamespace();
+  const { id: ns } = await fixture.bootstrapNamespace(retryMemberNamespace);
   backend.bind(ns);
   const sourceId = await createModelSource(fixture, ns, "openai");
   const actorId = await fixture.administratorPrincipalId();
@@ -410,8 +427,8 @@ test("expired import never publishes after a delayed backend reservation", optio
 // Let the original dispatch budget pass on the database clock while heartbeat
 // renewal keeps the same sender live. Return the actual successful POST reply:
 // the sender can now attest it never issued a PUT. No database evidence is edited.
-async function reservationInBackoff(t: TestContext) {
-  const f = required(await admitted(t, false, 3_000, 120));
+async function reservationInBackoff(t: TestContext, retryMemberNamespace?: string) {
+  const f = required(await admitted(t, false, 3_000, 120, undefined, retryMemberNamespace));
   f.backend.faults.reserved = async () => {
     const { rows } = await f.fixture.pool.query<{ at: string }>(
       "SELECT lease_expires_at::text AS at FROM occ.controller_work WHERE idempotency_key=$1 AND state='claimed'",
@@ -537,9 +554,12 @@ test(
   "only the initiator can authorize confirmed reservation cleanup during backoff",
   options,
   async (t) => {
-    const { f, first, pending } = await reservationInBackoff(t);
-    // A second administrator has both create grants. The denial must name the
-    // initiating actor rule, not merely reject an account without Namespace access.
+    const { f, first, pending } = await reservationInBackoff(
+      t,
+      `agent-provisioning-${randomUUID().slice(0, 8)}`,
+    );
+    // The copied Role administers only the Installation. The account also joins
+    // the Group that may create Agents and Configurations in this Namespace.
     const roles = await f.fixture.pool.query<{ role_id: string }>(
       `SELECT role_id FROM occ.iam_access_bindings WHERE identity_subject_id=$1
        AND namespace_id IS NULL AND resource_kind IS NULL`,
@@ -551,7 +571,21 @@ test(
       body: { ...credentials, roleId: required(roles.rows[0]).role_id },
     });
     assert.equal(created.status, 201);
+    const { principalId } = f.fixture.readResponse(
+      Type.Object({ data: Type.Object({ principalId: Type.String() }), meta: Meta }),
+      created,
+    ).data;
+    assert.notEqual(principalId, first.record.actorId);
     const session = await signInToControllerApp(f.fixture.app, credentials);
+    const iam = new NativeIAMDriver(f.fixture.state);
+    for (const kind of ["agent", "configuration"] as const) {
+      const decision = await iam.authorize({
+        principalId,
+        action: "create",
+        resource: { kind, id: f.ns, namespaceId: f.ns },
+      });
+      assert.equal(decision.allowed, true, `the noninitiator must have ${kind}:create here`);
+    }
     const denied = await f.fixture.request("POST", f.url + "/retry", { session });
     assertApiError(denied, 403, "FORBIDDEN");
     assert.equal(
