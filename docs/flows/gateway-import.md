@@ -185,7 +185,7 @@ validates the key with the provider or compares runtime image versions.
 
 ### 6. Consent to preview, Apply or resume
 
-Upload verifies a private copy. After displaying the target and digest, the CLI requests a fresh `UPLOAD` phrase. Only HTTP 103 with exactly one `x-occ-import-ready: reserved` releases bytes in `internal/occclient/gateway_import.go:gatewayImportHTTP`; automatic 100 and timeouts do not. Stock Compute refuses before reservation.
+Upload verifies a private copy within a separate preparation deadline. After displaying the target and digest, the CLI requests a fresh `UPLOAD` phrase. Only HTTP 103 with exactly one `x-occ-import-ready: reserved` releases bytes in `internal/occclient/gateway_import.go:gatewayImportHTTP`; automatic 100 and timeouts do not. Stock Compute refuses before reservation.
 
 Apply checks the owned preview inventory and displays the source-review digest and omission counts. Enter omits a file. Each bootstrap activation requires the matching archive, quoted instruction bytes and a fresh `ACTIVATE` phrase. A separate `APPLY` phrase follows final selections. Review uses command cancellation and preview expiry, not the HTTP timeout. After terminal restoration, the CLI saves the private origin- and key-bound receipt before POST with a fresh request timeout.
 

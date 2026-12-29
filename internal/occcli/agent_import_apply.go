@@ -39,7 +39,7 @@ func (app *application) applyGatewayImport(cmd *cobra.Command, client *occclient
 	var ids []string
 	err = withImportTerminal(ctx, cmd, func(tty *term.Terminal) error {
 		var e error
-		ids, e = reviewImportChoices(ctx, tty, p, origin, archive, o.development)
+		ids, e = reviewImportChoices(ctx, tty, p, origin, archive, o.development, app.parsedTimeout)
 		return e
 	})
 	if err != nil {
@@ -75,7 +75,7 @@ func (app *application) applyGatewayImport(cmd *cobra.Command, client *occclient
 
 // The operator sees paths and instruction bytes only on the terminal, never in
 // command output, diagnostics, or the durable receipt.
-func reviewImportChoices(ctx context.Context, tty *term.Terminal, p *importPreview, origin, archive string, development bool) ([]string, error) {
+func reviewImportChoices(ctx context.Context, tty *term.Terminal, p *importPreview, origin, archive string, development bool, preparationTimeout time.Duration) ([]string, error) {
 	say := func(format string, args ...any) error { _, err := fmt.Fprintf(tty, format, args...); return err }
 	if err := say("Review %s at %q, Installation %s, Namespace %s, actor %s. Agent %s, model %s, Source %s. Image %s, backup %s.\n", p.ID, origin, p.Installation, p.Namespace, strconv.QuoteToASCII(p.Actor), strconv.QuoteToASCII(p.Name), p.Model, p.SourceID, p.Image, p.Archive); err != nil {
 		return nil, err
@@ -148,7 +148,9 @@ func reviewImportChoices(ctx context.Context, tty *term.Terminal, p *importPrevi
 	var contents map[string][]byte
 	if len(instructions) > 0 {
 		var err error
-		contents, err = verifiedImportInstructions(ctx, archive, p.Archive, instructions)
+		prep, endPrep := context.WithTimeout(ctx, preparationTimeout)
+		contents, err = verifiedImportInstructions(prep, archive, p.Archive, instructions)
+		endPrep()
 		if err != nil {
 			return nil, err
 		}
@@ -199,7 +201,7 @@ func verifiedImportInstructions(ctx context.Context, archive, digest string, sel
 		if err != nil {
 			return errors.New("cannot open verified local backup")
 		}
-		hash, err := gatewayFileDigest(file)
+		hash, err := gatewayFileDigest(ctx, file)
 		file.Close()
 		if err != nil || hash != digest {
 			return errors.New("local backup does not match the OCC archive digest")

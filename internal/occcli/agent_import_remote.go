@@ -230,8 +230,10 @@ func (app *application) remoteGatewayImport(cmd *cobra.Command, o gatewayRemoteI
 	// Human review follows command cancellation. The client starts its HTTP
 	// timeout only when we send the confirmed request.
 	ctx := cmd.Context()
+	prep, endPrep := context.WithTimeout(ctx, app.parsedTimeout)
+	defer endPrep()
 	index := reviewArchiveIndex{entries: map[string]reviewEntry{}}
-	_, err = inspectImportSnapshot(ctx, archive, &index, true, func(staged string, _ gatewayArchiveHeader, _ []byte) error {
+	_, err = inspectImportSnapshot(prep, archive, &index, true, func(staged string, _ gatewayArchiveHeader, _ []byte) error {
 		file, err := os.Open(staged)
 		if err != nil {
 			return errors.New("cannot open verified private backup")
@@ -241,13 +243,17 @@ func (app *application) remoteGatewayImport(cmd *cobra.Command, o gatewayRemoteI
 		if err != nil {
 			return errors.New("cannot inspect verified private backup")
 		}
-		digest, err := gatewayFileDigest(file)
+		digest, err := gatewayFileDigest(prep, file)
 		if err != nil {
 			return err
 		}
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
 			return errors.New("cannot rewind verified private backup")
 		}
+		if err := prep.Err(); err != nil {
+			return err
+		}
+		endPrep() // No preparation deadline covers operator input or the POST.
 		err = withImportTerminal(ctx, cmd, func(tty *term.Terminal) error {
 			if _, err := fmt.Fprintf(tty, "Upload the complete verified backup (%d bytes, SHA-256 %s), including any archived secrets, to %q, Namespace %s, name %q, model %s, Source %s. No Agent will be created.\n", info.Size(), digest, origin, ns, target.Name, target.Model, target.SourceID); err != nil {
 				return err
@@ -277,7 +283,9 @@ func (app *application) remoteGatewayImport(cmd *cobra.Command, o gatewayRemoteI
 	return app.printItems(fields, false, []column{{title: "PREVIEW", key: "previewId"}, {title: "EXPIRES", key: "expiresAt"}, {title: "FILES", key: "workspaceFiles"}, {title: "IMPORTED", key: "imported"}})
 }
 
-func gatewayFileDigest(file *os.File) (string, error) {
+func gatewayFileDigest(ctx context.Context, file *os.File) (string, error) {
+	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
+	defer stop()
 	h := sha256.New()
 	if _, err := io.Copy(h, file); err != nil {
 		return "", errors.New("cannot hash verified backup")

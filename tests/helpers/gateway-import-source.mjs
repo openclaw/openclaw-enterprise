@@ -146,6 +146,15 @@ def review(approve, previous=None):
         if response == previous:
             raise ValueError()
         if approve:
+            # The HTTP budget must not expire while the human considers the
+            # displayed evidence. Elapsed time is never consent: send only
+            # this challenge, observed on this PTY, after that bound.
+            try:
+                proc.wait(timeout=int(value("--timeout-seconds")) + 1)
+            except subprocess.TimeoutExpired:
+                pass
+            else:
+                raise ValueError()
             os.write(master, response + b"\r")
             expected = b"Error: OCC refused Gateway import: unavailable (HTTP 409); ask the Installation operator to provide protected staging before creating another preview.\n"
         else:
@@ -544,6 +553,8 @@ export async function verifyGatewayImportSource({
           stockPreviewRefusal,
           backupDigest,
           occ,
+          "--timeout-seconds",
+          "30",
           ...target,
           ...prepare,
           "--name",
