@@ -4141,15 +4141,15 @@ else
   : >"$deployments"
 fi
 
-# deployment-status reads both the deployment and the Agent. Limit the whole
-# command to the remaining fleet wait, preserving any shorter OCC request limit.
+# OCC and kubectl can make several requests per command. Limit the whole
+# command to the remaining fleet wait, preserving shorter request limits.
 # Keep stdout on fd 3 so a deadline can be reported separately from every native
 # exit code (including 124) and from the exact reply bytes.
 fleet_read() {
   local on_timeout=$1 result
   shift
   result=$(
-    python3 -I -S - "$read_deadline" "${occ_json[@]}" "$@" <<'PYTHON'
+    python3 -I -S - "$read_deadline" "$@" <<'PYTHON'
 import os, signal, subprocess, sys, time
 
 deadline = int(sys.argv[1])
@@ -4223,7 +4223,7 @@ PYTHON
   case "$result" in
     ok) ;;
     timeout) "$on_timeout" ;;
-    *) die "Could not confirm the OCC read outcome." ;;
+    *) die "Could not confirm the fleet read outcome." ;;
   esac
 } 3>&1
 
@@ -4234,8 +4234,8 @@ poll_deployment_status() (
   local snapshot status
   snapshot=$(mktemp "${destination}.XXXXXXXX") || return
   trap 'rm -f "$snapshot"' EXIT
-  fleet_read deployment_timeout --namespace "$namespace_id" agent deployment-status "$agent_id" "$deployment_id" \
-    >"$snapshot" || return
+  fleet_read deployment_timeout "${occ_json[@]}" --namespace "$namespace_id" \
+    agent deployment-status "$agent_id" "$deployment_id" >"$snapshot" || return
   status=$(read_deployment_status "$namespace_id" "$agent_id" "$deployment_id" <"$snapshot") ||
     die "OCC returned an invalid deployment status for $deployment_id."
   ((SECONDS < deadline)) || deployment_timeout
@@ -4309,6 +4309,24 @@ active_timeout() {
   die "Could not read the active revision for Agent $agent_id in Namespace $namespace_id before the upgrade timeout. The timeout did not cancel deployment $deployment_id. $timeout_recovery"
 }
 
+pods_timeout() {
+  die "Agent $agent_id revision Pods did not become ready before the upgrade timeout. $timeout_recovery"
+}
+
+# A stalled or failed kubectl must not replace the last successful Pod list.
+poll_revision_pods() (
+  local deployment_id=$1 destination=$2 remaining snapshot
+  remaining=$((deadline - SECONDS))
+  ((remaining > 0)) || pods_timeout
+  snapshot=$(mktemp "${destination}.XXXXXXXX") || return
+  trap 'rm -f "$snapshot"' EXIT
+  fleet_read pods_timeout "${kube[@]}" --request-timeout="${remaining}s" get pods --all-namespaces \
+    --selector "openclaw.dev/revision=$deployment_id" --output json >"$snapshot" || return
+  ((SECONDS < deadline)) || pods_timeout
+  [[ ! -d "$destination" ]] || die "revision Pod list destination is a directory: $destination"
+  mv -f "$snapshot" "$destination"
+)
+
 pending=$target_count
 if ((target_count > 0)); then
   # Translate the existing Bash deadline once. Retry if the second changes
@@ -4364,7 +4382,7 @@ while IFS= read -r deployment; do
     *) die "Agent $agent_id returned unsupported execution mode $execution_mode." ;;
   esac
   selected=$(
-    fleet_read active_timeout --namespace "$namespace_id" agent get "$agent_id" |
+    fleet_read active_timeout "${occ_json[@]}" --namespace "$namespace_id" agent get "$agent_id" |
       jq -er '.activeRevisionId' || {
         # A failed read can also leave jq with empty input. Keep the read's status.
         statuses=("${PIPESTATUS[@]}")
@@ -4378,12 +4396,7 @@ while IFS= read -r deployment; do
   pods="$evidence_dir/status/$(json_file_name "$namespace_id--$agent_id--$deployment_id").pods.json"
   live_pods="${pods%.json}.live.json"
   while true; do
-    remaining_seconds=$((deadline - SECONDS))
-    ((remaining_seconds > 0)) ||
-      die "Agent $agent_id revision Pods did not become ready before the upgrade timeout."
-    "${kube[@]}" --request-timeout="${remaining_seconds}s" get pods --all-namespaces \
-      --selector "openclaw.dev/revision=$deployment_id" \
-      --output json >"$pods"
+    poll_revision_pods "$deployment_id" "$pods"
     # During replacement, a deleting Pod can still report Running and Ready.
     # Select Doctor targets from current Pods and keep the full list in the evidence.
     jq '.items |= map(select(.metadata.deletionTimestamp == null and .status.phase != "Succeeded" and .status.phase != "Failed"))' \
@@ -4401,12 +4414,13 @@ while IFS= read -r deployment; do
           any(.status.conditions[]?; .type == "Ready" and .status == "True")
         )
       ' "$live_pods" >/dev/null; then
+        ((SECONDS < deadline)) || pods_timeout
         break
       fi
     fi
-    ((SECONDS < deadline)) ||
-      die "Agent $agent_id revision Pods did not become ready before the upgrade timeout."
-    sleep 2
+    remaining_seconds=$((deadline - SECONDS))
+    ((remaining_seconds > 0)) || pods_timeout
+    sleep "$((remaining_seconds < 2 ? remaining_seconds : 2))"
   done
 
   if ! gateway=$(

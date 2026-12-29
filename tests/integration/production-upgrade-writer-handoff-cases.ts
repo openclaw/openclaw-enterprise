@@ -1831,11 +1831,15 @@ exec "$real_python" "$@"
     const timeoutRecovery =
       "Check deployment status in OCC before resuming. Keep the original checkout, options and evidence directory. With a profile, use the 'resume' command. For scripts/upgrade-production-images, add --resume.";
 
-    async function wrapOcc(f: RecoveryFixture, beforeCommand: string) {
-      const occ = join(f.directory, "bin", "occ");
-      await rename(occ, occ + ".original");
+    async function wrapCommand(
+      f: RecoveryFixture,
+      command: "occ" | "kubectl",
+      beforeCommand: string,
+    ) {
+      const path = join(f.directory, "bin", command);
+      await rename(path, path + ".original");
       await writeFile(
-        occ,
+        path,
         `#!/usr/bin/env bash
 set -euo pipefail
 ${beforeCommand}
@@ -1843,14 +1847,15 @@ exec "$0.original" "$@"
 `,
         { mode: 0o700 },
       );
-      return occ;
+      return path;
     }
 
     test("a stalled first status check leaves the deployment unconfirmed until resume", async (t) => {
       const f = await fixture(t, { agent: true });
       // The first check writes OCC's successful reply but never exits before the deadline.
-      const occ = await wrapOcc(
+      const occ = await wrapCommand(
         f,
+        "occ",
         `case " $* " in
   *" agent deployment-status "*)
     if [[ ! -e "$0.first" ]]; then
@@ -1888,8 +1893,9 @@ esac`,
       await f.failNext("deployment-status-running");
       // The first sweep consumes at least four seconds. Both simulated reads
       // in the next command fit a fresh 12 seconds, but exceed the time left.
-      const occ = await wrapOcc(
+      const occ = await wrapCommand(
         f,
+        "occ",
         `log="$0.reads"
 case " $* " in
   *" agent deployment-status agt_a "*)
@@ -1929,24 +1935,9 @@ esac`,
       assert.equal(existsSync(join(f.evidence, "completed")), false);
     });
 
-    test("the upgrade deadline interrupts the active revision read after a successful poll", async (t) => {
-      const f = await fixture(t, { agent: true });
-      const occ = await wrapOcc(
-        f,
-        `case " $* " in
-  *" agent deployment-status "*)
-    [[ -f "$0.reading" ]] || sleep 5
-    touch "$0.polled" ;;
-  *" agent get "*)
-    if [[ -f "$0.polled" ]]; then
-      if [[ -f "$0.reading" ]]; then
-        "$0.original" "$@"
-        echo "active revision read failed" >&2
-        exit 9
-      fi
-      # The descendant holds the file lock until it exits. Killing only this
-      # wrapper leaves it able to record that it finished within a fresh budget.
-      python3 -I -S -c '
+    // A descendant holds the marker lock. Killing only the command leaves it
+    // able to finish within a fresh timeout and write the second marker.
+    const holdRead = `python3 -I -S -c '
 import fcntl, sys, time
 with open(sys.argv[1], "w") as marker:
     fcntl.flock(marker, fcntl.LOCK_EX)
@@ -1954,17 +1945,9 @@ with open(sys.argv[1], "w") as marker:
     marker.flush()
     time.sleep(9)
     marker.write(" finished")
-' "$0.reading"
-    fi ;;
-esac`,
-      );
-      const failure = await expectUpgradeFailure(
-        f.run("--timeout-seconds", "12"),
-        "the active revision read must share the same deadline",
-      );
-      assert.match(failure.stderr, /active revision for Agent agt_test in Namespace ns_test/);
-      assert.match(failure.stderr, /The timeout did not cancel deployment rev_new\./);
-      assert.ok(failure.stderr.includes(timeoutRecovery));
+' "$0.reading"`;
+
+    async function assertReadInterrupted(command: string) {
       // Wait for the descendant to release its lock before checking the marker.
       // This distinguishes group cleanup from observing the marker too soon.
       await execute("python3", [
@@ -1976,9 +1959,39 @@ with open(sys.argv[1]) as marker:
     signal.alarm(2)
     fcntl.flock(marker, fcntl.LOCK_EX)
 `,
-        occ + ".reading",
+        command + ".reading",
       ]);
-      assert.equal(await readFile(occ + ".reading", "utf8"), "reading");
+      assert.equal(await readFile(command + ".reading", "utf8"), "reading");
+    }
+
+    test("the upgrade deadline interrupts the active revision read after a successful poll", async (t) => {
+      const f = await fixture(t, { agent: true });
+      const occ = await wrapCommand(
+        f,
+        "occ",
+        `case " $* " in
+  *" agent deployment-status "*)
+    [[ -f "$0.reading" ]] || sleep 5
+    touch "$0.polled" ;;
+  *" agent get "*)
+    if [[ -f "$0.polled" ]]; then
+      if [[ -f "$0.reading" ]]; then
+        "$0.original" "$@"
+        echo "active revision read failed" >&2
+        exit 9
+      fi
+      ${holdRead}
+    fi ;;
+esac`,
+      );
+      const failure = await expectUpgradeFailure(
+        f.run("--timeout-seconds", "12"),
+        "the active revision read must share the same deadline",
+      );
+      assert.match(failure.stderr, /active revision for Agent agt_test in Namespace ns_test/);
+      assert.match(failure.stderr, /The timeout did not cancel deployment rev_new\./);
+      assert.ok(failure.stderr.includes(timeoutRecovery));
+      await assertReadInterrupted(occ);
       assert.equal(existsSync(join(f.evidence, "completed")), false);
 
       // On resume, a native failure after valid output must survive the JSON pipeline.
@@ -1988,6 +2001,77 @@ with open(sys.argv[1]) as marker:
       assert.match(native.stderr, /active revision read failed/);
       assert.equal((await f.state()).dispatches, 1);
       assert.equal(existsSync(join(f.evidence, "completed")), false);
+    });
+
+    test("the final revision Pod read shares the upgrade deadline and resumes without redeploying", async (t) => {
+      const f = await fixture(t, { agent: true });
+      // Spend five seconds in OCC. After one empty Pod list, kubectl prints
+      // Ready but takes nine seconds to exit. A fresh Pod deadline would fit it.
+      await wrapCommand(
+        f,
+        "occ",
+        `if [[ " $* " == *" agent deployment-status "* && ! -f "$0.polled" ]]; then
+  touch "$0.polled"
+  sleep 5
+fi`,
+      );
+      const kubectl = await wrapCommand(
+        f,
+        "kubectl",
+        `case " $* " in
+  *" openclaw.dev/revision=rev_new "*)
+    if [[ ! -f "$0.pending" ]]; then
+      echo '{"items":[]}' | tee "$0.pending"
+      exit 0
+    fi
+    if [[ ! -f "$0.reading" ]]; then
+      "$0.original" "$@"
+      ${holdRead}
+      exit 0
+    fi
+    if [[ ! -f "$0.failed" ]]; then
+      "$0.original" "$@" | tee "$0.failed"
+      echo "revision Pod read failed" >&2
+      exit 124
+    fi ;;
+esac`,
+      );
+      const wait = ["--timeout-seconds", "12"];
+      const failure = await expectUpgradeFailure(f.run(...wait), "the Pod read must time out");
+      assert.equal(failure.code, 1);
+      assert.match(
+        failure.stderr,
+        /Agent agt_test revision Pods did not become ready before the upgrade timeout/,
+      );
+      assert.ok(failure.stderr.includes(timeoutRecovery));
+      await assertReadInterrupted(kubectl);
+
+      // Neither a stalled read nor a failed one can replace the last successful
+      // Pod list or admit Doctor, even if it printed a complete Ready reply.
+      const assertPending = async () => {
+        assert.equal(
+          await f.readEvidence("status", "ns_test--agt_test--rev_new.pods.json"),
+          await readFile(kubectl + ".pending", "utf8"),
+        );
+        assert.equal(await f.readEvidence("doctor-targets.jsonl"), "");
+        assert.deepEqual(await doctorEvents(f), []);
+        assert.equal(existsSync(join(f.evidence, "completed")), false);
+        assert.equal((await f.state()).dispatches, 1);
+      };
+      await assertPending();
+
+      // A native exit 124 is not the supervisor's timeout.
+      const native = await expectUpgradeFailure(f.run(...wait, "--resume"), "kubectl must fail");
+      assert.equal(native.code, 124);
+      assert.match(native.stderr, /revision Pod read failed/);
+      assert.doesNotMatch(native.stderr, /revision Pods did not become ready/);
+      await assertPending();
+
+      await f.run(...wait, "--resume");
+      const doctors = (await doctorEvents(f)).filter((event) => event.startsWith("doctor "));
+      assert.equal(doctors.length, 1);
+      assert.equal(existsSync(join(f.evidence, "completed")), true);
+      assert.equal((await f.state()).dispatches, 1);
     });
 
     // A memory timeout at one gateway starts no further Doctor but waits for the ones

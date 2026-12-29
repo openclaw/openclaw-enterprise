@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: "2026-12-22"
-last_updated_session: "authoring-run/05f3615f-a3eb-4424-9444-f79758d4ee32"
+updated: "2026-12-26"
+last_updated_session: "authoring-run/2c240272-f11c-4515-a7b1-21f5a8366c33"
 ---
 
 # Production image upgrade flow
@@ -361,13 +361,13 @@ unknown outcomes and stale journals.
 Polls check Namespace, Agent and deployment IDs before saving status.
 Mismatches stop upgrades and preserve the last valid reply.
 
-Status polls and active revision reads share the remaining fleet deadline.
-At expiry, `fleet_read` can kill the local OCC process group with SIGKILL.
+OCC status polls, active revision reads and `kubectl` Pod lists share one fleet
+deadline. At expiry, `fleet_read` can kill the local process group with SIGKILL.
 Remote deployments can continue. Check OCC before
 [resuming](../guides/deploy/production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
 Saved replies may predate this attempt.
 
-Verify authorized deployment status, revisions and Ready Pods on the candidate digest.
+Doctor requires Ready Pods on the candidate digest before that deadline.
 [Storage migration and retries](../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
 gate runtime startup.
 
@@ -427,6 +427,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-26 21:20: Keep revision Pod reads within the fleet deadline. (authoring-run/2c240272-f11c-4515-a7b1-21f5a8366c33 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 
 - 2026-12-22 22:14: Retain owner checks with managed retirement preflight. (authoring-run/05f3615f-a3eb-4424-9444-f79758d4ee32 - 71da6bf7c9fad7565a56f31b04a2b746a5d8c219)
 
