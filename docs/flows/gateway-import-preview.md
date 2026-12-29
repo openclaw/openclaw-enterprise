@@ -1,7 +1,7 @@
 ---
 created: "2026-12-28"
 updated: "2026-12-29"
-last_updated_session: "authoring-run/910a1a1b-cc53-43f7-8994-122ecc4d8b62"
+last_updated_session: "authoring-run/08f5146c-adbe-435b-a665-14ed7e3b939b"
 ---
 
 # Gateway import preview flow
@@ -96,7 +96,11 @@ preview. Compute still owns expiry and retries unresolved cleanup after a crash.
 ### 3. Read or refuse without changing custody
 
 `packages/occ/src/gateway-import-producer.ts:getGatewayImportPreview` finds the
-unused preview by Installation, Namespace, actor and preview ID. It reauthorizes
+unused preview by Installation, Namespace, actor and preview ID. The repository
+excludes previews without a destination digest from both lookup and consumption.
+It keeps their original restore pins, spent status and deadlines for Compute: an
+unspent preview expires at `expires_at`; spent staging uses the original
+`staging_retained_until` deadline. Neither deadline grants access. OCC reauthorizes
 the Source and compares the [destination binding](../../packages/occ/src/gateway-import-destination.ts)
 and Compute identity with the stored pins before reading private evidence. It
 rechecks the preview, expiry and binding before disclosure. Compute owns
@@ -122,6 +126,8 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 07:44: Distinguish preview admission from the evidence retained for staging retirement. (authoring-run/08f5146c-adbe-435b-a665-14ed7e3b939b - 24200fcb8f29a4d9a84fdef097e4ac83f795a7bc)
 
 - 2026-12-29 07:21: Identify the destination binding frozen with the preview and checked on GET. (authoring-run/910a1a1b-cc53-43f7-8994-122ecc4d8b62 - 4a825400ead747c3da7f14a4baf7150952751ffb)
 

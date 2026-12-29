@@ -2152,32 +2152,52 @@ test(
             });
 
             const base = `/namespaces/${namespace}`;
-            // Neither an existing Agent nor an old unspent preview authorizes a new import.
-            const refused = await request(api, "POST", `${base}/agents/provision`, {
-              kind: "gatewayImport",
-              requestId: `req_${randomUUID()}`,
-              previewId: legacy?.previewId ?? agent.id,
-              inventoryDigest: legacy?.inventoryDigest ?? "a".repeat(64),
-              optionIds: [],
-              development: true,
-            });
-            assert.equal(refused.status, 409, JSON.stringify(refused));
-            assert.equal(refused.error?.code, "RESOURCE_CONFLICT");
-            assert.match(
-              refused.error?.message ?? "",
-              /confirmed Gateway import preview is unavailable/,
-            );
+            /** @param {typeof api} controller */
+            const assertUnavailable = async (controller) => {
+              // Neither an existing Agent nor an old unspent preview authorizes a new import.
+              const refused = await request(controller, "POST", `${base}/agents/provision`, {
+                kind: "gatewayImport",
+                requestId: `req_${randomUUID()}`,
+                previewId: legacy?.previewId ?? agent.id,
+                inventoryDigest: legacy?.inventoryDigest ?? "a".repeat(64),
+                optionIds: [],
+                development: true,
+              });
+              assert.equal(refused.status, 409, JSON.stringify(refused));
+              assert.equal(refused.error?.code, "RESOURCE_CONFLICT");
+              assert.match(
+                refused.error?.message ?? "",
+                /confirmed Gateway import preview is unavailable/,
+              );
+              if (legacy) {
+                const read = await request(
+                  controller,
+                  "GET",
+                  `${base}/agents/import-preview/${encodeURIComponent(legacy.previewId)}`,
+                );
+                assert.equal(read.status, 409, JSON.stringify(read));
+                assert.equal(read.error?.code, "RESOURCE_CONFLICT");
+                assert.match(read.error?.message ?? "", /No current Gateway import preview/);
+              }
+            };
+            await assertUnavailable(api);
             if (legacy) {
-              await legacy.verify();
+              await legacy.verify(db);
               if (lineage === "canonical") {
-                // A full restore must load the consumed legacy row but still reject new unbound rows.
+                // A full restore must retain both rows without making the live preview usable.
                 const archive = await dumpHistoryArchive(fixture, db);
                 const restored = await restoreHistoryArchive(http, fixture, archive);
                 assert.deepEqual(
                   await runHistoryCommand(restored, "production", "--require-current"),
                   { ok: true, history: "completed" },
                 );
-                await legacy.verify(restored.app);
+                await http.test("restored legacy preview", async (restoredHttp) => {
+                  const restoredApi = await startController(restoredHttp, {
+                    databaseUrl: restored.applicationUrl,
+                  });
+                  await assertUnavailable(restoredApi);
+                  await legacy.verify(restored);
+                });
               }
             } else {
               assert.deepEqual(
@@ -8571,7 +8591,7 @@ test(
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
         } else if (history === "preGatewayImportDestinationBinding") {
-          // Fail after invalidating old previews, when the new write constraint is installed.
+          // Abort after the new write constraint so it and the nullable column roll back.
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
             SELECT FROM pg_constraint WHERE conrelid='occ.gateway_import_previews'::regclass

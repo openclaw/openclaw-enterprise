@@ -3,7 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 
 import { gatewayImportRequest } from "../../packages/occ/src/gateway-import.ts";
-import { PostgresWorkQueue } from "../../packages/occ/src/index.ts";
+import { PostgresPlatformState, PostgresWorkQueue } from "../../packages/occ/src/index.ts";
+import { withPool } from "./postgres-database.mjs";
 import { adminEmail } from "./postgres-platform-state.ts";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
 
@@ -34,25 +35,38 @@ export async function seedLegacyGatewayImport(app: Client, namespaceId: string) 
   const inventoryDigest = "a".repeat(64);
   const archiveDigest = "b".repeat(64);
   const imageDigest = "sha256:" + "c".repeat(64);
-  const deadline = new Date(Date.now() + 3_600_000);
+  const now = Date.now();
+  const hour = 3_600_000;
+  const retainedUntil = new Date(now + 24 * hour);
   const previewId = `preview:${randomUUID()}`;
   const spentId = `preview:${randomUUID()}`;
-  const restoreId = randomUUID();
-  const insertPreview = (id: string, restore: string, consumed: Date | null, client = app) =>
+  // Historical Kubernetes staging handles consist of the owner-scoped ledger name and its UID.
+  // These are fixture pins, not a ledger or proof of physical cleanup.
+  const historicalPreview = (id: string, expires: Date, consumed: Date | null) => {
+    const ownerHash = createHash("sha256")
+      .update(JSON.stringify([installation, namespaceId, actor, id]))
+      .digest("hex")
+      .slice(0, 32);
+    return { id, restore: `oce-import-${ownerHash}-${randomUUID()}`, expires, consumed };
+  };
+  const live = historicalPreview(previewId, new Date(now + hour), null);
+  const spent = historicalPreview(spentId, new Date(now - hour), new Date(now - 2 * hour));
+  const insertPreview = (row: typeof live, client = app) =>
     client.query(
       `INSERT INTO occ.gateway_import_previews
          (installation_id,namespace_id,actor_id,preview_id,restore_id,consumed_at,expires_at,
           staging_retained_until,name,configuration,source_id,compute_id,compute_implementation,
           inventory_digest,archive_digest,image_digest)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$7,'Imported Agent',$8,$9,'compute','kubernetes-local',$10,$11,$12)`,
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,'Imported Agent',$9,$10,'compute','kubernetes-local',$11,$12,$13)`,
       [
         installation,
         namespaceId,
         actor,
-        id,
-        restore,
-        consumed,
-        deadline,
+        row.id,
+        row.restore,
+        row.consumed,
+        row.expires,
+        retainedUntil,
         configuration,
         source,
         inventoryDigest,
@@ -60,8 +74,8 @@ export async function seedLegacyGatewayImport(app: Client, namespaceId: string) 
         imageDigest,
       ],
     );
-  await insertPreview(previewId, randomUUID(), null);
-  await insertPreview(spentId, restoreId, new Date());
+  await insertPreview(live);
+  await insertPreview(spent);
 
   // In 0166, Apply spent a preview and saved its restore plan on an independently owned job.
   const requestId = `req_${randomUUID()}`;
@@ -110,13 +124,13 @@ export async function seedLegacyGatewayImport(app: Client, namespaceId: string) 
         },
         gatewayRestore: {
           previewId: spentId,
-          restoreId,
+          restoreId: spent.restore,
           inventoryDigest,
           archiveDigest,
           imageDigest,
           computeImplementation: "kubernetes-local",
           workspaceManifestDigest: "d".repeat(64),
-          deadlineAt: deadline.toISOString(),
+          deadlineAt: retainedUntil.toISOString(),
         },
       },
     ],
@@ -129,32 +143,93 @@ export async function seedLegacyGatewayImport(app: Client, namespaceId: string) 
         [namespaceId],
       )
     ).rows;
-  const previews = async (client = app) =>
+  // Compare all original values as PostgreSQL text, including timestamp precision that
+  // pg's JS Date decoder would discard. The new column is the only allowed difference.
+  const previews = async (client: Client, predecessor: boolean) =>
     (
-      await client.query("SELECT * FROM occ.gateway_import_previews WHERE namespace_id=$1", [
-        namespaceId,
-      ])
+      await client.query<{ preview: string }>(
+        `SELECT (${predecessor ? `to_jsonb(p) || '{"destination_binding_digest":null}'::jsonb` : "to_jsonb(p)"})::text AS preview
+         FROM occ.gateway_import_previews p WHERE namespace_id=$1 ORDER BY preview_id`,
+        [namespaceId],
+      )
+    ).rows;
+  const grants = async (client: Client) =>
+    (
+      await client.query(
+        `WITH grants AS (
+           SELECT '' AS col, relacl AS acl FROM pg_class WHERE oid='occ.gateway_import_previews'::regclass
+           UNION ALL
+           SELECT attname, attacl FROM pg_attribute WHERE attrelid='occ.gateway_import_previews'::regclass
+         )
+         SELECT col, grantor::regrole::text AS grantor, grantee::regrole::text AS grantee,
+                privilege_type, is_grantable
+         FROM grants CROSS JOIN LATERAL aclexplode(acl) ORDER BY 1,2,3,4,5`,
+      )
     ).rows;
   const previousJobs = await jobs();
-  const previousPreviews = await previews();
+  const previousPreviews = await previews(app, true);
+  const previousGrants = await grants(app);
   assert.equal(previousJobs.length, 1);
   assert.equal(previousPreviews.length, 2);
-  const spent = previousPreviews.find((row) => row.preview_id === spentId);
-  assert.ok(spent?.consumed_at);
+  assert.ok(previousGrants.length > 0);
 
   return {
     previewId,
     inventoryDigest,
-    async verify(client = app) {
-      assert.deepEqual(await jobs(client), previousJobs);
-      assert.deepEqual(await previews(client), [{ ...spent, destination_binding_digest: null }]);
-      // A stale writer cannot create an unbound preview, not even an already consumed one.
+    async verify({ app: client, applicationUrl }: { app: Client; applicationUrl: string }) {
+      // The original staged owner must still be identifiable by every pin, independent
+      // of the public reader. An unspent row is live; the spent row is past preview
+      // expiry but still within its staging hold. Neither query retires staging.
+      for (const row of [live, spent]) {
+        const result = await client.query(
+          `SELECT consumed_at, expires_at > clock_timestamp() AS live,
+                  staging_retained_until > clock_timestamp() AS retained
+           FROM occ.gateway_import_previews
+           WHERE installation_id=$1 AND namespace_id=$2 AND actor_id=$3 AND preview_id=$4
+             AND restore_id=$5 AND archive_digest=$6 AND inventory_digest=$7 AND image_digest=$8
+             AND compute_id='compute' AND compute_implementation='kubernetes-local'
+             AND expires_at=$9 AND staging_retained_until=$10`,
+          [
+            installation,
+            namespaceId,
+            actor,
+            row.id,
+            row.restore,
+            archiveDigest,
+            inventoryDigest,
+            imageDigest,
+            row.expires,
+            retainedUntil,
+          ],
+        );
+        assert.deepEqual(result.rows, [
+          { consumed_at: row.consumed, live: row === live, retained: true },
+        ]);
+      }
+
+      const key = { installationId: installation, namespaceId, actorId: actor, previewId };
+      await withPool(applicationUrl, async (pool) => {
+        const state = new PostgresPlatformState(pool);
+        assert.equal(
+          await state.read((view) => view.provisioning.findGatewayImportPreview(key)),
+          undefined,
+        );
+        assert.equal(
+          await state.transact((unit) => unit.provisioning.consumeGatewayImportPreview(key)),
+          undefined,
+        );
+      });
+      // Use fresh keys so a uniqueness failure cannot masquerade as a binding refusal.
       for (const consumed of [null, new Date()]) {
-        await assert.rejects(insertPreview(previewId, randomUUID(), consumed, client), {
+        const fresh = historicalPreview(`preview:${randomUUID()}`, live.expires, consumed);
+        await assert.rejects(insertPreview(fresh, client), {
           code: "23514",
           constraint: "gateway_import_preview_destination_binding",
         });
       }
+      assert.deepEqual(await previews(client, false), previousPreviews);
+      assert.deepEqual(await jobs(client), previousJobs);
+      assert.deepEqual(await grants(client), previousGrants);
     },
   };
 }
