@@ -26,8 +26,8 @@ export async function seedLegacyGatewayImport(app: Client, namespaceId: string) 
   );
   await app.query(
     `INSERT INTO occ.credential_sources
-       (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
-     SELECT $1,$2,'Model Source','static','{"provider_preset":"openai"}','token_service','ready',now(),id
+       (id,namespace_id,name,type,config,state,created_at,token_service_instance_id)
+     SELECT $1,$2,'Model Source','static','{"provider_preset":"openai"}','ready',now(),id
      FROM occ.token_service_instances WHERE installation_id=$3`,
     [source, namespaceId, installation],
   );
