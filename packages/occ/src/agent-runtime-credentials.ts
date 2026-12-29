@@ -179,13 +179,16 @@ export class AgentRuntimeCredentials {
     });
   }
 
-  runtimeCredentialComputeDriver(operation: "status" | "provision"): ComputeDriver {
-    let driver: ComputeDriver;
+  selectedComputeDriver(): ComputeDriver {
     try {
-      driver = this.dependencies.selectCompute();
+      return this.dependencies.selectCompute();
     } catch {
       throw new DependencyUnavailableError("The selected compute Driver is unavailable.");
     }
+  }
+
+  runtimeCredentialComputeDriver(operation: "status" | "provision"): ComputeDriver {
+    const driver = this.selectedComputeDriver();
     const method =
       operation === "status"
         ? driver.getAgentRuntimeCredentialStatus

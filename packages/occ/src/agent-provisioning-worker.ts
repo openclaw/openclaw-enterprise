@@ -523,6 +523,8 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
             ...(unrecorded !== undefined && orphanedConfigurationId === undefined
               ? withoutUnrecordedProvisioningConfiguration(current.progress)
               : current.progress),
+            // A job rejected for another reason can outlive the same staging deadline.
+            ...(expired && disposition === "permanent" && { importDeadlineReached: true }),
             error: { code, message },
           },
         },

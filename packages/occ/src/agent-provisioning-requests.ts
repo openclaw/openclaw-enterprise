@@ -7,7 +7,6 @@ import {
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  gatewayImportExpiryGuidance,
   gatewayImportRequest,
   gatewayImportRetryExpired,
   requireGatewayPreviewCompute,
@@ -120,6 +119,9 @@ import { authorizeGatewayManagedModeChange, refuseTakenAgentName } from "./agent
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
+const GATEWAY_IMPORT_PREVIEW_UNAVAILABLE =
+  "The confirmed Gateway import preview is unavailable. Obtain a new preview and submit it with a new request ID.";
+
 export interface ProvisioningRequestDependencies {
   readonly credentialPolicy: CredentialDeliveryPolicy;
   readonly installationId: string;
@@ -131,7 +133,10 @@ export interface ProvisioningRequestDependencies {
     ControllerAuthority,
     "authorize" | "canRead" | "authorizeAgentPrincipal" | "holdAuthority"
   >;
-  readonly runtimeCredentials: Pick<AgentRuntimeCredentials, "runtimeCredentialComputeDriver">;
+  readonly runtimeCredentials: Pick<
+    AgentRuntimeCredentials,
+    "selectedComputeDriver" | "runtimeCredentialComputeDriver"
+  >;
   readonly settings: Pick<
     ConfigurationOperations,
     "selectedDriver" | "validateConfigurationContent" | "authorizeBindings"
@@ -241,37 +246,38 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       namespaceId,
       previewId,
     };
-    async function replayAfterLock(state: PlatformUnitOfWork) {
+    // Initial Apply and a refused selection both resolve committed work first. A competing
+    // admission holds this same Namespace lock through preview consumption and job creation.
+    async function lookupAfterLock(state: PlatformUnitOfWork) {
       const ns = await lockNamespace(state, namespaceId);
       if (ns.status !== "ready") {
         throw new NamespaceNotReadyError();
       }
       const existing = await state.provisioning.findByRequest(namespaceId, principalId, requestId);
-      return existing === undefined
-        ? undefined
-        : replayProvisioning(state, principalId, existing, fingerprint, auditEvent);
-    }
-    // A committed replay needs only the immutable work, not staging or an unspent preview.
-    const lookup = await transactions.transact(
-      async (state) => {
-        const result = await replayAfterLock(state);
-        if (result !== undefined) {
-          return { result };
-        }
-        const preview = await state.provisioning.findGatewayImportPreview(key);
-        if (!preview || preview.inventoryDigest !== body.inventoryDigest) {
-          throw new ResourceStateConflictError(
-            "No current confirmed Gateway import matches this request.",
-          );
-        }
-        await harnessOperations.authorizeModelSource(
-          state,
-          principalId,
-          namespaceId,
-          preview.sourceId,
+      if (existing !== undefined) {
+        return {
+          result: await replayProvisioning(state, principalId, existing, fingerprint, auditEvent),
+        };
+      }
+      const preview = await state.provisioning.findGatewayImportPreview(key);
+      if (!preview) {
+        throw new ResourceStateConflictError(GATEWAY_IMPORT_PREVIEW_UNAVAILABLE);
+      }
+      if (preview.inventoryDigest !== body.inventoryDigest) {
+        throw new ResourceStateConflictError(
+          "No current confirmed Gateway import matches this request.",
         );
-        return { preview };
-      },
+      }
+      await harnessOperations.authorizeModelSource(
+        state,
+        principalId,
+        namespaceId,
+        preview.sourceId,
+      );
+      return { preview };
+    }
+    const lookup = await transactions.transact(
+      lookupAfterLock,
       transactions.hasContext() ? undefined : { readCommitted: true },
     );
     if (lookup.result !== undefined) {
@@ -311,12 +317,17 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       workspaceManifestDigest = result.workspaceManifestDigest;
     } catch {
       // Another Apply can commit and clean staging while selection is in flight.
-      const replay = await transactions.transact(replayAfterLock, { readCommitted: true });
-      if (replay !== undefined) {
-        return replay;
+      const latest = await transactions.transact(lookupAfterLock, { readCommitted: true });
+      if (latest.result !== undefined) {
+        return latest.result;
+      }
+      if (!isDeepStrictEqual(latest.preview, preview)) {
+        throw new ResourceStateConflictError(GATEWAY_IMPORT_PREVIEW_UNAVAILABLE);
       }
       // Never disclose provider errors that might contain inventory or staging details.
-      throw new ResourceStateConflictError("Compute refused this Gateway import selection.");
+      throw new ResourceStateConflictError(
+        "Compute refused this Gateway import selection. Reopen the current preview and submit the choices it offers.",
+      );
     }
     const configuration = normalizeProvisioningConfiguration(preview.configuration);
     if (
@@ -686,7 +697,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           gatewayImport.preview,
         );
         if (!isDeepStrictEqual(consumed, gatewayImport.preview)) {
-          throw new ResourceStateConflictError("The confirmed Gateway import changed or expired.");
+          throw new ResourceStateConflictError(GATEWAY_IMPORT_PREVIEW_UNAVAILABLE);
         }
       }
       const record = await state.provisioning.create(
@@ -805,6 +816,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         record,
         work: observed,
         gatewayRestoreExpired,
+        cleanupEffect,
       } = await exactProvisioningWork(state, principalId, namespace.id, workId, "retry");
       const agent =
         record.agentId === undefined
@@ -833,10 +845,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           "Provisioning cannot retry after cancellation or deployment handoff.",
         );
       }
-      const cleanupEffect =
-        gatewayRestoreExpired || record.progress.importCleanupOnly === true
-          ? importConfigurationEffect(record)
-          : undefined;
       const cleanupOnly = cleanupEffect !== undefined;
       if (gatewayRestoreExpired && !cleanupOnly) {
         throw gatewayImportRetryExpired(record.agentId);
@@ -1028,7 +1036,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       principalId,
       !plan.gatewayManagedMode,
     );
-    if (!supportsProvisioningIAM(dependencies.selectedIAM())) {
+    if (!terminalExpiryRead && !supportsProvisioningIAM(dependencies.selectedIAM())) {
       throw new DependencyUnavailableError(
         "Agent provisioning requires transactional Namespace policy management.",
       );
@@ -1054,7 +1062,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         acceptedDrivers?.iam !== dependencies.selectedIAM().id ||
         acceptedDrivers.configuration !== selected.id ||
         acceptedDrivers.configurationImplementation !== selected.implementation ||
-        !selected.gatewayImportRecovery
+        (!terminalExpiryRead && !selected.gatewayImportRecovery)
       ) {
         throw new DependencyUnavailableError(
           "The accepted import Configuration Driver is unavailable.",
@@ -1063,13 +1071,17 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       // Compensation reads neither staging nor Sources; it cannot admit any forward operation.
       return;
     }
-    const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
-    await admitNetworkProxy(
-      compute,
-      plan.networkProxy,
-      plan.executionMode,
-      plan.configuration.values,
-    );
+    const compute = terminalExpiryRead
+      ? runtimeCredentials.selectedComputeDriver()
+      : runtimeCredentials.runtimeCredentialComputeDriver("provision");
+    if (!terminalExpiryRead) {
+      await admitNetworkProxy(
+        compute,
+        plan.networkProxy,
+        plan.executionMode,
+        plan.configuration.values,
+      );
+    }
     const configurationDriver = settings.selectedDriver();
     const restore = asRecord(record.plan.gatewayRestore);
     if (
@@ -1085,8 +1097,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       acceptedDrivers?.compute !== compute.id ||
       acceptedDrivers.configuration !== configurationDriver.id ||
       acceptedDrivers.iam !== dependencies.selectedIAM().id ||
-      compute.validateAgentProvisioning === undefined ||
-      compute.getAgentRuntimeCredentialStatus === undefined ||
+      (!terminalExpiryRead &&
+        (compute.validateAgentProvisioning === undefined ||
+          compute.getAgentRuntimeCredentialStatus === undefined)) ||
       (!restore &&
         (configurationDriver.createExact === undefined ||
           configurationDriver.inspectExact === undefined))
@@ -1152,15 +1165,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     if (record.agentId !== undefined && agent === undefined) {
       throw new ScopeViolationError("The provisioning Agent is unavailable.");
     }
-    const configured = resolveConfiguredHarness(
-      plan.configuration.values,
-      dependencies.modelPolicyAgent(plan.executionMode),
-    );
-    const harness = {
-      id: configured.harnessId,
-      version: "provisioning",
-      mode: plan.executionMode,
-    };
+    const configured = terminalExpiryRead
+      ? undefined
+      : resolveConfiguredHarness(
+          plan.configuration.values,
+          dependencies.modelPolicyAgent(plan.executionMode),
+        );
     if (agent !== undefined) {
       await authority.authorizeAgentPrincipal(principalId, agent, "operate", {
         kind: "credential_source",
@@ -1168,6 +1178,18 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         id: source.id,
       });
     }
+    if (configured === undefined) {
+      // The retained resources still need their selected Sandbox, not a new Harness or login.
+      if (sandboxPolicy.sandboxDriver() === undefined) {
+        throw new DependencyUnavailableError("The selected Sandbox Driver is unavailable.");
+      }
+      return;
+    }
+    const harness = {
+      id: configured.harnessId,
+      version: "provisioning",
+      mode: plan.executionMode,
+    };
     // Status reads need the current grant but do not prepare a new login.
     const auth =
       statusRead === "status"
@@ -1289,24 +1311,26 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           : "Only the initiating actor can read provisioning status.",
       );
     }
-    // Retry repeats the full check, native support, plugin policy, the Compute plan and Harness
-    // authentication checks included, after its lifecycle checks.
+    const cleanupEffect =
+      found.gatewayRestoreExpired || found.record.progress.importCleanupOnly === true
+        ? importConfigurationEffect(found.record)
+        : undefined;
+    // Without a recoverable Configuration effect, retry can only refuse a terminal expiry.
+    // Authorize that result like GET. A later deadline does not change an unrelated failure.
+    const terminalExpiryRead =
+      cleanupEffect === undefined &&
+      found.gatewayRestoreExpired === true &&
+      found.record.status === "failed" &&
+      found.work?.state === "failed_permanent" &&
+      found.work.reasonCode === "PROVISIONING_REJECTED" &&
+      found.record.progress.importDeadlineReached === true;
+    const readOperation = terminalExpiryRead ? "status" : operation;
     await authorizeProvisioningRecord(state, principalId, found.record, {
-      ...(operation === "replay" ? { replayOnly: true } : { statusRead: operation }),
-      // A different failure does not become an expiry result as the job ages.
-      terminalExpiryRead:
-        operation !== "retry" &&
-        found.gatewayRestoreExpired === true &&
-        found.record.status === "failed" &&
-        found.work?.state === "failed_permanent" &&
-        found.work.reasonCode === "PROVISIONING_REJECTED" &&
-        asRecord(found.record.progress.error)?.message === gatewayImportExpiryGuidance(),
-      cleanupOnly: Boolean(
-        (found.gatewayRestoreExpired || found.record.progress.importCleanupOnly === true) &&
-        importConfigurationEffect(found.record),
-      ),
+      ...(readOperation === "replay" ? { replayOnly: true } : { statusRead: readOperation }),
+      terminalExpiryRead,
+      cleanupOnly: cleanupEffect !== undefined,
     });
-    return found;
+    return { ...found, cleanupEffect };
   }
 
   async function assertProvisioningSourcesExist(
