@@ -721,7 +721,12 @@
         "expired import keeps its pending transport when Compute cannot resolve provisioning support",
         "expired import keeps its pending transport when Compute has no status method",
         "initiator reads and replays terminal transport expiry while Compute provisioning is absent",
-        "initiator reads and replays terminal transport expiry while Compute status is absent"
+        "initiator reads and replays terminal transport expiry while Compute status is absent",
+        "terminal import reads and retry refusal do not require Compute plan validation",
+        "terminal import reads and retry refusal do not require Compute Harness authentication validation",
+        "terminal import reads and retry refusal require IAM grants but not policy writes",
+        "terminal import reads and retry refusal do not require Sandbox Harness provisioning",
+        "terminal import reads and retry refusal do not require Configuration recovery after cleanup"
       ],
       "ownership": {
         "scenario": "agent/first-start"

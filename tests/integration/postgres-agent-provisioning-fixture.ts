@@ -516,9 +516,13 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
 
   async function restartApi(
     overrides: Pick<PostgresDevelopmentConfig, "controlPlaneAuditEnabled"> = {},
+    readerDrivers: Partial<InstallationRuntimeDrivers> = {},
   ) {
     await app.close();
-    app = await composePostgresDevelopment({ ...settings, ...overrides }, drivers);
+    app = await composePostgresDevelopment(
+      { ...settings, ...overrides },
+      { ...drivers, ...readerDrivers },
+    );
   }
 
   // The signed-in administrator's Principal, whose subject is its account: a test may add

@@ -1059,7 +1059,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       principalId,
       !plan.gatewayManagedMode,
     );
-    if (!supportsProvisioningIAM(dependencies.selectedIAM())) {
+    if (!terminalExpiryRead && !supportsProvisioningIAM(dependencies.selectedIAM())) {
       throw new DependencyUnavailableError(
         "Agent provisioning requires transactional Namespace policy management.",
       );
@@ -1085,7 +1085,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         acceptedDrivers?.iam !== dependencies.selectedIAM().id ||
         acceptedDrivers.configuration !== selected.id ||
         acceptedDrivers.configurationImplementation !== selected.implementation ||
-        !selected.gatewayImportRecovery
+        (!terminalExpiryRead && !selected.gatewayImportRecovery)
       ) {
         throw new DependencyUnavailableError(
           "The accepted import Configuration Driver is unavailable.",
@@ -1097,12 +1097,14 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     const compute = terminalExpiryRead
       ? runtimeCredentials.selectedComputeDriver()
       : runtimeCredentials.runtimeCredentialComputeDriver("provision");
-    await admitNetworkProxy(
-      compute,
-      plan.networkProxy,
-      plan.executionMode,
-      plan.configuration.values,
-    );
+    if (!terminalExpiryRead) {
+      await admitNetworkProxy(
+        compute,
+        plan.networkProxy,
+        plan.executionMode,
+        plan.configuration.values,
+      );
+    }
     const configurationDriver = settings.selectedDriver();
     const restore = asRecord(record.plan.gatewayRestore);
     if (
@@ -1118,8 +1120,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       acceptedDrivers?.compute !== compute.id ||
       acceptedDrivers.configuration !== configurationDriver.id ||
       acceptedDrivers.iam !== dependencies.selectedIAM().id ||
-      compute.validateAgentProvisioning === undefined ||
-      (!terminalExpiryRead && compute.getAgentRuntimeCredentialStatus === undefined) ||
+      (!terminalExpiryRead &&
+        (compute.validateAgentProvisioning === undefined ||
+          compute.getAgentRuntimeCredentialStatus === undefined)) ||
       (!restore &&
         (configurationDriver.createExact === undefined ||
           configurationDriver.inspectExact === undefined))
@@ -1185,15 +1188,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     if (record.agentId !== undefined && agent === undefined) {
       throw new ScopeViolationError("The provisioning Agent is unavailable.");
     }
-    const configured = resolveConfiguredHarness(
-      plan.configuration.values,
-      dependencies.modelPolicyAgent(plan.executionMode),
-    );
-    const harness = {
-      id: configured.harnessId,
-      version: "provisioning",
-      mode: plan.executionMode,
-    };
+    const configured = terminalExpiryRead
+      ? undefined
+      : resolveConfiguredHarness(
+          plan.configuration.values,
+          dependencies.modelPolicyAgent(plan.executionMode),
+        );
     if (agent !== undefined) {
       await authority.authorizeAgentPrincipal(principalId, agent, "operate", {
         kind: "credential_source",
@@ -1201,6 +1201,18 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         id: source.id,
       });
     }
+    if (configured === undefined) {
+      // The retained resources still need their selected Sandbox, not a new Harness or login.
+      if (sandboxPolicy.sandboxDriver() === undefined) {
+        throw new DependencyUnavailableError("The selected Sandbox Driver is unavailable.");
+      }
+      return;
+    }
+    const harness = {
+      id: configured.harnessId,
+      version: "provisioning",
+      mode: plan.executionMode,
+    };
     // Status reads need the current grant but do not prepare a new login.
     const auth =
       statusRead === "status"
