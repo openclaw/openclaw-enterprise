@@ -161,9 +161,9 @@ cannot prove a Linear tool call.
 
 ## Test setup and cleanup
 
-See [host relay diagnostics](docker.md#verify-host-routing-relay-diagnostics).
+[Host relay diagnostics](docker.md#verify-host-routing-relay-diagnostics).
 
-Stop reusable environments. For disposable clusters, install Docker or Podman,
+Stop reusable environments. Disposable clusters need Docker or Podman,
 k3d, kubectl, Helm and the [prerequisites](README.md#requirements-and-credentials).
 Run `pnpm cli:build`.
 
@@ -178,23 +178,17 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Gateway import requires the runtime verifier. Enrollment uses a Python 3 POSIX
-terminal and compares synthetic input with the loopback registration request,
-not stored credentials. With the protected preview producer present but stock Compute
-selected, the same ready Source is used for a consented preview directly against
-the owned OCC port. Require the typed HTTP 409 staging-unavailable refusal,
-an unchanged archive, and unchanged Agent and Source inventories. A missing
-route, declined prompt or synthetic successful preview is not proof.
-A separate ephemeral k3d Pod verifies a stock backup
-with PostgreSQL shared state and SQLite Agent data before testing refusal.
-No host mounts, Services or service account tokens.
-Gateway backup checks, settings preview and offline workspace review use the selected runtime’s verifier.
-On an engine cache miss, keep the selected loopback registry running. Install
-Skopeo; allow scratch space for verified layer blobs and the uncompressed Docker
-archive, and engine space for loaded layers.
+Use the selected runtime’s verifier. Cache misses require the running loopback registry,
+Skopeo, scratch for verified blobs and the uncompressed Docker archive, and engine space
+for loaded layers.
 
-On cache misses, keep the loopback registry running. Install Skopeo and reserve
-space for verified blobs, the uncompressed archive and loaded layers.
+Enrollment compares synthetic input from a Python 3 POSIX terminal with the loopback
+request, never stored credentials. With the producer installed, confirm preview directly against owned OCC using the
+same ready Source. Require stock Compute’s HTTP 409 `unavailable`, unchanged archive
+and unchanged Agent/Source inventories. Missing routes, declined prompts and simulated
+successes fail.
+An ephemeral k3d Pod verifies the mixed backup (PostgreSQL shared state, SQLite Agent
+data) before refusal, without host mounts, Services or service account tokens.
 
 Both profiles test setup, Workspace reconciliation and cleanup. Kubernetes tests
 OIDC browser access and a reply with `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`,

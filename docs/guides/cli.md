@@ -11,157 +11,139 @@ To deploy through the browser, see [Create and deploy Agents in the console](../
 
 ## Check a Gateway backup
 
-Before you transfer a backup, use an Installation-scoped key with Installation
-and Namespace read access. Select a ready Namespace. Install a trusted
-`openclaw` CLI on the machine with the archive. Run:
+On the archive host, use a trusted `openclaw` CLI and keep the backup private:
+it may contain credentials. Create a full SQLite-only backup with
+`openclaw backup create --verify`, without `--only-config`. Import requires a
+recognized release, no symlinks, a verified SQLite inventory and explicit
+`postgresSnapshots: []`. It refuses local-companion checkpoints, mixed backups and legacy
+manifests missing `postgresSnapshots`, even if `openclaw backup verify` succeeds.
+
+Select a ready Namespace. Use an Installation-scoped key with Installation and
+Namespace read access:
 
 ```sh
 occ agent import --check --archive "$ARCHIVE" --output json
 ```
 
-The command checks Dedicated OpenClaw provisioning and runs
-`openclaw backup verify` locally. It requires a verified SQLite inventory,
-an explicit empty PostgreSQL snapshot inventory, no symbolic links and a
-recognized release version. If the inventory is missing, create a fresh backup
-from SQLite state. Backups with PostgreSQL captures are not supported. Run `openclaw backup create
---verify` without `--only-config`. Do not use a local-companion checkpoint.
-Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
-and verifier scratch. Before verification, the CLI rejects archives that
-expand beyond 4 GiB or contain more than 16,384 tar entries. The count includes
-directories and entries outside the manifest because the verifier indexes every
-member. A writable relative `TMPDIR` resolves from the directory where you run
-`occ`. If the Installation read rejects a Namespace key, use
-an Installation-scoped key. Changing `--namespace` does not fix that error.
-The manifest and verification report must each fit in 1 MiB. Increase
-`--timeout-seconds` for large archives. If the selected Sandbox is unavailable,
-restore it and check `occ installation get` before retrying. If a Sandbox
-setting prevents Dedicated OpenClaw, review the reason and select a compatible Installation.
+Use a regular gzip file: at most 1 GiB compressed, 4 GiB expanded and 16,384
+tar entries, including directories and unlisted entries. The manifest and verifier
+report must each fit in 1 MiB. Allow private temporary space for the copy and expanded
+snapshots; a relative `TMPDIR` starts in the current directory. Check for leftovers
+after interruption. Increase `--timeout-seconds` for large backups.
 
-Success reports the backup version, `versionMatch: unchecked` and
-`imported: false`. The check does not compare the image version, inspect all
-settings, upload data or create an Agent. Keep the backup private. It can
-contain credentials. See the [check flow](../flows/gateway-import.md).
+Success confirms local verification and Dedicated OpenClaw provisioning support,
+not image compatibility: `versionMatch: unchecked`, `imported: false`. The check
+does not upload data or inspect all settings.
+If the Sandbox is unavailable, restore it and check `occ installation get`.
+For other refusals, see [destination checks](../flows/gateway-import.md#1-check-the-destination).
 
 ### Review workspace files locally
 
-Local workspace review needs no OCC connection, key or Namespace. Keep filenames private.
-Use a Linux or macOS backup with one main Agent,
-the default `.openclaw/workspace` and one JSON configuration without includes.
-You do not need to add a `main` entry before capture: absent or empty `agents.entries`
-is supported when the backup identifies the one default main Agent and ownership is not explicit.
+No OCC connection, key or Namespace is needed. Use a Linux or macOS backup with
+one main Agent, the default `.openclaw/workspace` and JSON configuration without
+includes. If the backup identifies only the default main Agent, `agents.entries` can be absent or empty.
 
 ```sh
 occ agent import --review-workspace --archive "$ARCHIVE" --output json
 ```
 
-Check the relative paths, SHA-256 digests and proposed destinations under
-`imported/`. Bootstrap instructions remain inactive. Other excluded files count
-toward `omittedFiles`. Inspect the files yourself for secrets. Review does not upload,
-approve or restore files. See [file rules and limits](../flows/gateway-import.md#4-review-captured-workspace-files).
+Review the private filenames, SHA-256 digests and proposed `imported/`
+destinations. Inspect contents locally for secrets. Bootstrap instructions stay
+inactive; `omittedFiles` counts other exclusions. Review neither selects nor
+restores files. See [file rules and limits](../flows/gateway-import.md#4-review-captured-workspace-files).
 
 ### Preview Agent settings
 
-To check a proposed Dedicated OpenClaw draft, select a destination name and
-an OpenAI model. This sends the proposed settings to OCC, not the backup:
+With Namespace read and Agent create access (not Installation read), send OCC
+the proposed draft, not the archive:
 
 ```sh
 occ agent import --preview-settings --archive "$ARCHIVE" \
   --name "$NAME" --model openai/gpt-5.1 --output json
 ```
 
-Use a full Linux or macOS gzip backup with one default Agent. Preview accepts
-up to 16,384 tar entries, 1 GiB compressed and 4 GiB expanded. The manifest and
-each configuration file must fit in 1 MiB. Relative `$include` references must
-stay inside the original configuration directory and identify archived JSON
-configuration files. Later includes override earlier ones, then sibling settings
-override the result. Arrays concatenate. Preview never reads missing fragments
-from the host. For JSON5, ambiguous paths or [oversized include graphs](../flows/gateway-import.md#3-validate-an-unsaved-agent),
-consolidate the source configuration as JSON and create another verified backup.
-Use a protected local temporary directory with space for a private copy and
-uncompressed database snapshots. Check it after an interruption.
+Use a full Linux or macOS backup with an implicit main or one native
+`agents.entries` key normalized to `main`. For legacy `agents.list`, normalize a
+copy and recapture. Each JSON configuration file must fit in 1 MiB. Relative
+`$include` files must be archived inside the source configuration directory;
+missing files never come from the host. Later includes override earlier ones,
+then sibling settings override the result. Arrays concatenate. For JSON5, ambiguous references or
+[include limits](../flows/gateway-import.md#3-validate-an-unsaved-agent), consolidate to JSON and recapture.
 
-Preview needs Namespace read and Agent create access, not Installation read.
-Use an implicit main or one native `agents.entries` key normalized to `main`.
-For legacy `agents.list`, normalize a copy, then create a new full verified backup.
-For an `unresolved` model, check the original alias or profile on the source.
-Preview uses your selected model. It cannot confirm that the two match.
-A kept model ID does not preserve its Harness. The draft replaces source
-routing with native OpenClaw. The report names each configured routing scope
-(defaults, `main` or both). A bare `agentRuntime.id` means neither scope
-specified a runtime ID.
-The report identifies replaced default and main workspaces and the main Agent
-directory by setting name. It does not print or send the source paths.
-Add `--source-id "$SOURCE_ID"` to check Source
-readiness and your permission to operate it in this Namespace. The JSON field
-`sourceAccessChecked` records this check, not compatibility with the model.
-OCC does not save the draft or reserve the name.
+The draft uses your model, the native OpenClaw Harness and the standard OpenAI
+Responses endpoint. Check `unresolved` aliases or profiles locally. Each `main`
+setting for thinking or verbosity overrides its own default. Fallbacks alone do
+not override the primary model. The report names replaced routing scopes,
+directories and listener settings without exposing source paths or values.
+Archived credentials, endpoints and plugins do not transfer. Check unlisted
+settings locally.
 
-Review the report before you proceed. The preview uses the selected model and
-the standard OpenAI Responses endpoint. For thinking and verbosity, it uses
-each `main` override or the corresponding default. A fallback list alone does
-not replace the default primary model. It replaces Gateway listener settings and
-omits archived credentials, endpoints, plugins and other settings. The report
-lists decisions without copying values. Review unlisted settings locally.
-A valid draft does not prove deployment, version compatibility or state transfer.
+Add `--source-id "$SOURCE_ID"` to check Source readiness and operate access in
+this Namespace. `sourceAccessChecked` records this check, not model compatibility.
+Preview does not save the draft, reserve the name or prove deployment.
 
 ### Prepare one OpenAI Credential Source
 
 Both commands require Installation and Namespace read access, a ready Namespace,
-Dedicated Proxy model delivery and the OpenAI preset. Use HTTPS or a development
-loopback IP.
+Dedicated Proxy model delivery and the OpenAI preset. Specify `--url` and
+`--namespace`; use HTTPS or a development loopback IP.
 
-Enrollment requires Linux or macOS, Source create permission and a **fresh OpenAI
-project key**, not an archived sign-in. Windows refuses enrollment before prompting
-or creating a receipt. Choose a new receipt in a private directory:
+To enroll on Linux or macOS, use Source create access, a **fresh OpenAI project
+key** and a new receipt in a private directory. Windows refuses enrollment before
+key entry or receipt creation.
 
 ```sh
 occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIVE" \
   --enroll-openai "Gateway model" --enrollment-receipt ./gateway-model.jsonl
 ```
 
-Check the destination. Enter the key and press Enter. **This does not send it.**
-To authorize transfer, type the displayed `ENROLL` phrase with its one-time code
-and press Enter. Both inputs stay hidden. A blank or incorrect confirmation or
-Ctrl-C at either prompt cancels without a receipt or Source. The CLI rejects
-tabs and other controls without editing or trimming the key.
+Check the destination. Entering the key **does not send it**. Type the displayed
+`ENROLL` phrase with its one-time code to authorize transfer. Both inputs stay
+hidden. Blank or incorrect confirmation or Ctrl-C cancels without a receipt or
+Source. The CLI rejects control characters without editing or trimming the key.
 
-Keep the metadata-only receipt. Follow any denial instructions. If custody is
-unknown, **do not repeat enrollment**. List Sources in that Namespace. If none
-matches, ask the TokenService operator to reconcile custody first.
+Keep the metadata-only receipt and follow any denial instructions. If custody
+is unknown, **do not repeat enrollment**. List Sources in the Namespace. If none
+matches, ask the TokenService operator to reconcile custody.
 
-To check a ready static OpenAI Source with read access, without changing it:
+With Source read access, check an existing ready static OpenAI Source without
+changing it. Windows permits this read-only mode:
 
 ```sh
 occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIVE" \
   --openai-source "$SOURCE_ID"
 ```
 
-Neither mode tests the key against OpenAI. Use [settings preview](#preview-agent-settings)
-with `--source-id` to check operate access.
+Neither command tests the key against OpenAI. Use [settings preview](#preview-agent-settings)
+to check operate access.
 
 ### Request a protected Gateway preview
 
-Preparation commands never send the archive. To request a reviewed transfer on
-Linux or macOS, select the OCC origin and Namespace explicitly. Use a ready
-static OpenAI Source and a private interactive terminal:
+Preparation never sends the archive. For transfer, Apply or resume on Linux or
+macOS, explicitly select the OCC origin and Namespace. Start in a private
+interactive terminal with a ready static OpenAI Source:
 
 ```sh
-occ --url "$url" --namespace "$namespace" agent import --archive "$archive" \
-  --name "$name" --model "$model" --source-id "$source_id"
+occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIVE" \
+  --name "$NAME" --model "$MODEL" --source-id "$SOURCE_ID"
 ```
 
-The full backup may contain secrets. Check its digest and destination before
-typing `UPLOAD`. Stock Compute cannot reserve protected staging: the command
-must refuse without sending archive bytes. A successful preview on a supported
-destination is not an import. Do not try to work around a custody refusal.
+Check the destination, Source and SHA-256. Type `UPLOAD` to authorize sending the
+**entire backup, including secrets**. Stock Compute cannot reserve protected
+staging and refuses before archive bytes are sent. Do not bypass refusal.
+A successful preview does not create an Agent.
 
-For an owned, unexpired preview, use `--apply PREVIEW_ID --receipt NEW_FILE`
-with the same destination. Review the history omissions and workspace choices.
-Enter omits a file; activating an instruction requires the matching local
-`--archive` and explicit approval of its contents. A final `APPLY` saves a
-private receipt before requesting provisioning. If the response is lost, use
-`--resume FILE` with the original destination and service key. Do not create a
-second Apply request. Keep receipts private.
+For your unexpired preview, use `--apply PREVIEW_ID --receipt NEW_FILE` with the
+same destination. Add `--development` only for development provisioning. Review
+history omissions and choose an option per file; Enter omits it. To activate an
+instruction file, supply the matching local `--archive`, read the quoted contents
+and type `ACTIVATE` for that file.
+
+Type `APPLY` to accept the omissions and choices. The CLI saves a new private
+receipt before requesting provisioning. If the response is lost, use `--resume FILE`
+with the original destination and service key to replay the request. Do not start
+a second Apply. Neither a preview nor a receipt proves that Compute restored data.
+See [transfer and receipt handling](../flows/gateway-import.md#6-consent-to-preview-apply-or-resume).
 
 ## Install the CLI and start a local stack
 
