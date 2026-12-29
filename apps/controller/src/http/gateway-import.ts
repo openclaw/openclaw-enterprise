@@ -6,6 +6,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Readable } from "node:stream";
+import { readReservedArchive } from "./gateway-import-stream.ts";
 import { failure } from "./errors.ts";
 import { pluginDiscoveryRequestSignal } from "./request-admission.ts";
 import type { ResourceHandlers } from "./types.ts";
@@ -74,19 +75,11 @@ export const gatewayImportHandlers: ResourceHandlers = {
     // Node or a proxy may send 100 Continue merely on receiving the headers.
     // No hint is sent until OCC has authorized the target and reserved custody
     // and the selected Compute has requested the first byte.
-    async function* admittedArchive(stream: Readable) {
-      signal.throwIfAborted();
-      reply.raw.writeEarlyHints({
-        link: `</namespaces/${encodeURIComponent(namespaceId)}/agents/import-preview>; rel="self"`,
-        "x-occ-import-ready": "reserved",
-      });
-      yield* stream.iterator({ destroyOnReturn: false });
-    }
     const data = await controller.createGatewayImportPreview(
       context.actorId,
       namespaceId,
       metadata,
-      admittedArchive(archive),
+      (active) => readReservedArchive(archive, active, reply.raw, namespaceId),
       signal,
       (previewId) => mutationEvent({ kind: "agent", id: namespaceId, namespaceId }, { previewId }),
       length === undefined ? undefined : Number(length),

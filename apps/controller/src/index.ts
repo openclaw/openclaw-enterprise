@@ -245,10 +245,6 @@ function routeBodyLimit(
     return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
   }
   switch (operation.operationId) {
-    case "createGatewayImportPreview":
-      // Compute determines the Installation's finite quota before the first byte; generic
-      // JSON limits must not truncate a streaming backup. Preserve an explicit transport cap.
-      return maxBodyBytes ?? Number.MAX_SAFE_INTEGER;
     case "chatWithAgent":
       return AGENT_CHAT_BODY_LIMIT;
     case "putAgentWorkspaceFile":
@@ -920,6 +916,23 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   return app;
 }
 
+const previewUpload = occApiRoutes.find(
+  ({ operationId }) => operationId === "createGatewayImportPreview",
+)!;
+const previewUploadPath = new RegExp(`^${previewUpload.path.replace(":namespaceId", "[^/]*")}$`);
+
+function isPreviewUpload(method: string, pathname: string): boolean {
+  if (method !== previewUpload.method) {
+    return false;
+  }
+  try {
+    // Fastify also decodes percent-encoded literals before matching a route.
+    return previewUploadPath.test(decodeURI(pathname));
+  } catch {
+    return false; // Fastify owns the malformed URL response.
+  }
+}
+
 export function createControllerApp(options: ControllerAppOptions): ControllerApp {
   const app = createFastifyApp(options);
   return {
@@ -930,25 +943,39 @@ export function createControllerApp(options: ControllerAppOptions): ControllerAp
         headers[name] = value;
       });
       headers.host = url.host;
-      // Pass a lazy stream to Fastify. The Fetch adapter must not read an archive before
-      // the same content-type, IAM and protected-custody checks as the HTTP listener.
-      // lib.dom and node:stream/web describe the same Web stream with different BYOB types.
-      const body = request.body
-        ? Readable.fromWeb(
+      let body: Buffer | Readable | undefined;
+      if (request.body) {
+        if (isPreviewUpload(request.method, url.pathname)) {
+          // Only the protected route may pull the archive, even when its headers are invalid.
+          // lib.dom and node:stream/web describe the same stream with different BYOB types.
+          body = Readable.fromWeb(
             request.body as unknown as import("node:stream/web").ReadableStream<Uint8Array>,
             { signal: request.signal },
-          )
-        : undefined;
-      if (body && !headers["content-length"] && !headers["transfer-encoding"]) {
-        headers["transfer-encoding"] = "chunked";
+          );
+          if (!headers["content-length"] && !headers["transfer-encoding"]) {
+            headers["transfer-encoding"] = "chunked";
+          }
+        } else {
+          // Injection supplies the length for buffered bodies. This lets the existing
+          // transport check reject oversize requests before a route checks its grant.
+          body = Buffer.from(await request.arrayBuffer());
+        }
       }
-      const result = await app.inject({
-        method: request.method as NonNullable<InjectOptions["method"]>,
-        url: `${url.pathname}${url.search}`,
-        headers,
-        ...(body === undefined ? {} : { payload: body }),
-        remoteAddress: "127.0.0.1",
-      });
+      const result = await app
+        .inject({
+          method: request.method as NonNullable<InjectOptions["method"]>,
+          url: `${url.pathname}${url.search}`,
+          headers,
+          ...(body === undefined ? {} : { payload: body }),
+          remoteAddress: "127.0.0.1",
+        })
+        .finally(() => {
+          // Injection does not own the Web stream adapter. Refusal or a stalled
+          // upload must release its pending read without consuming the remainder.
+          if (body instanceof Readable) {
+            body.destroy();
+          }
+        });
       const convertedHeaders = new Headers();
       for (const [name, value] of Object.entries(result.headers)) {
         if (Array.isArray(value)) {

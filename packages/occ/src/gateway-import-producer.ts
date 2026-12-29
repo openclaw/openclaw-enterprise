@@ -6,6 +6,7 @@ import {
   GatewayImportSourceReview,
   GatewayImportTarget,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
+  isGatewayConfigurationRecovery,
   isName,
   validateConfiguration,
   type AuditEvent,
@@ -35,15 +36,20 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
-import type { FrozenGatewayImportPreview } from "./gateway-import.ts";
+import {
+  supportsGatewayImportSelection,
+  type FrozenGatewayImportPreview,
+} from "./gateway-import.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
 
 const refusals = {
-  unavailable: "Protected Gateway import staging is unavailable.",
+  unavailable:
+    "Gateway import is unavailable. Ask the Installation operator to verify protected staging and restore support, then create a new preview.",
   capacity: "The destination does not have the required protected capacity.",
   quota: "The backup exceeds a protected staging limit.",
-  expired: "The Gateway import preview is expired or unavailable.",
+  expired:
+    "No current Gateway import preview is available. Create a new preview for this destination before applying.",
   changed: "The selected destination or verified Gateway import changed. Create a new preview.",
   unsupported_layout: "The backup layout is not supported for Gateway import.",
   invalid_archive: "Compute could not verify the backup.",
@@ -292,7 +298,6 @@ export function createGatewayImportProducer(
     owner: ComputeImportPreviewOwner,
     target: GatewayImportTarget,
     config: ReturnType<typeof configuration>,
-    compute: ReturnType<typeof computeDriver>,
     state: PlatformUnitOfWork,
   ) {
     const { namespaceId, actorId } = owner;
@@ -318,11 +323,14 @@ export function createGatewayImportProducer(
       );
     }
     await refuseTakenAgentName(state, namespaceId, target.name);
+    const compute = computeDriver();
     const sandbox = d.sandboxPolicy.sandboxDriver();
     if (
       !compute.importPreview ||
       !sandbox ||
-      computeDriver() !== compute ||
+      !supportsGatewayImportSelection(compute) ||
+      !isGatewayConfigurationRecovery(d.settings.selectedDriver().gatewayImportRecovery) ||
+      typeof compute.getAgentRuntimeCredentialStatus !== "function" ||
       typeof compute.importPreview.reserve !== "function" ||
       typeof compute.importPreview.read !== "function" ||
       typeof compute.importPreview.stage !== "function" ||
@@ -356,18 +364,21 @@ export function createGatewayImportProducer(
       undefined,
     );
     return {
-      ...owner,
-      ...target,
-      sandbox: { id: sandbox.id, implementation: sandbox.implementation },
-      sourceBindingDigest: hash({
-        sourceId: source.id,
-        namespaceId,
-        type: source.type,
-        createdAt: source.createdAt,
-        tokenServiceInstanceId: source.tokenServiceInstanceId,
-        config: source.config,
-        backendRef: source.backendRef,
-      }),
+      compute,
+      target: {
+        ...owner,
+        ...target,
+        sandbox: { id: sandbox.id, implementation: sandbox.implementation },
+        sourceBindingDigest: hash({
+          sourceId: source.id,
+          namespaceId,
+          type: source.type,
+          createdAt: source.createdAt,
+          tokenServiceInstanceId: source.tokenServiceInstanceId,
+          config: source.config,
+          backendRef: source.backendRef,
+        }),
+      },
     };
   }
   async function validateConfig(
@@ -397,7 +408,7 @@ export function createGatewayImportProducer(
     actorId: string,
     namespaceId: string,
     metadata: GatewayImportTarget,
-    archive: AsyncIterable<Uint8Array>,
+    archive: (active: AbortSignal) => AsyncIterable<Uint8Array>,
     signal: AbortSignal,
     audit: (previewId: string) => AuditEvent,
     declaredBytes?: number,
@@ -417,10 +428,9 @@ export function createGatewayImportProducer(
       actorId,
       previewId: randomUUID(),
     };
-    const compute = computeDriver();
     const initial = configuration(metadata.model);
-    const target = await d.transactions.transact((state) =>
-      authorizeTarget(owner, metadata, initial, compute, state),
+    const { target, compute } = await d.transactions.transact((state) =>
+      authorizeTarget(owner, metadata, initial, state),
     );
     await validateConfig(namespaceId, initial, compute);
     const driver = compute.importPreview!;
@@ -428,12 +438,10 @@ export function createGatewayImportProducer(
     try {
       const { reservation } = await driverResult(() => driver.reserve(target, signal));
       verifiedReservation(target, reservation, Date.now());
-      const active = AbortSignal.any([
-        signal,
-        AbortSignal.timeout(
-          Math.min(2_147_483_647, Math.max(1, Date.parse(reservation.expiresAt) - Date.now())),
-        ),
-      ]);
+      const deadline = AbortSignal.timeout(
+        Math.min(2_147_483_647, Math.max(1, Date.parse(reservation.expiresAt) - Date.now())),
+      );
+      const active = AbortSignal.any([signal, deadline]);
       const quota = Math.min(transportLimit, reservation.maxUploadBytes);
       if (
         !Number.isSafeInteger(quota) ||
@@ -446,9 +454,9 @@ export function createGatewayImportProducer(
       async function reauthorize() {
         active.throwIfAborted();
         const fresh = await d.transactions.transact((state) =>
-          authorizeTarget(owner, metadata, initial, compute, state),
+          authorizeTarget(owner, metadata, initial, state),
         );
-        if (!isDeepStrictEqual(fresh, target)) {
+        if (fresh.compute !== compute || !isDeepStrictEqual(fresh.target, target)) {
           throw refused("changed");
         }
       }
@@ -457,8 +465,10 @@ export function createGatewayImportProducer(
       let digest: string | undefined;
       let refusedStream: Error | undefined;
       const hashBytes = createHash("sha256");
+      const stageDone = new AbortController();
+      const reading = AbortSignal.any([active, stageDone.signal]);
       async function* bytes() {
-        for await (const chunk of archive) {
+        for await (const chunk of archive(reading)) {
           active.throwIfAborted();
           if (!(chunk instanceof Uint8Array)) {
             refusedStream = refused("invalid_archive");
@@ -480,10 +490,11 @@ export function createGatewayImportProducer(
       }
       let denial: unknown;
       let authorizedProcessing = false;
+      const upload = bytes();
       const result = await driverResult(() =>
         driver.stage(
           reservation,
-          bytes(),
+          upload,
           async () => {
             try {
               await reauthorize();
@@ -495,11 +506,19 @@ export function createGatewayImportProducer(
           },
           active,
         ),
-      ).catch((error) => {
-        throw denial ?? refusedStream ?? error;
-      });
+      )
+        .catch((error) => {
+          throw denial ?? refusedStream ?? (deadline.aborted ? refused("expired") : error);
+        })
+        .finally(async () => {
+          stageDone.abort();
+          await upload.return(undefined);
+        });
       if (denial || refusedStream) {
         throw denial ?? refusedStream;
+      }
+      if (deadline.aborted) {
+        throw refused("expired");
       }
       if (!authorizedProcessing) {
         throw refused("changed");
@@ -511,8 +530,8 @@ export function createGatewayImportProducer(
       const config = configuration(data.model, result.evidence.preferences);
       await validateConfig(namespaceId, config, compute);
       await d.transactions.transact(async (state) => {
-        const fresh = await authorizeTarget(owner, metadata, config, compute, state);
-        if (!isDeepStrictEqual(fresh, target)) {
+        const fresh = await authorizeTarget(owner, metadata, config, state);
+        if (fresh.compute !== compute || !isDeepStrictEqual(fresh.target, target)) {
           throw refused("changed");
         }
         active.throwIfAborted();
@@ -554,8 +573,7 @@ export function createGatewayImportProducer(
     independent();
     const owner = { actorId, namespaceId, previewId, installationId: d.installationId };
     await authorize(actorId, namespaceId);
-    const compute = computeDriver();
-    const { preview, target, metadata } = await d.transactions.transact(async (state) => {
+    const { preview, target, compute, metadata } = await d.transactions.transact(async (state) => {
       const preview = await state.provisioning.findGatewayImportPreview(owner);
       if (!preview) {
         throw refused("expired");
@@ -566,21 +584,22 @@ export function createGatewayImportProducer(
         throw refused("changed");
       }
       const metadata = { name: preview.name, model, sourceId: preview.sourceId };
+      if (!validateConfiguration({ ...GatewayImportTarget }, metadata).success) {
+        throw refused("changed");
+      }
+      const { target, compute } = await authorizeTarget(
+        owner,
+        metadata,
+        normalizeProvisioningConfiguration(preview.configuration),
+        state,
+      );
       if (
-        !validateConfiguration({ ...GatewayImportTarget }, metadata).success ||
         preview.compute.id !== compute.id ||
         preview.compute.implementation !== compute.implementation
       ) {
         throw refused("changed");
       }
-      const target = await authorizeTarget(
-        owner,
-        metadata,
-        normalizeProvisioningConfiguration(preview.configuration),
-        compute,
-        state,
-      );
-      return { preview, target, metadata };
+      return { preview, target, compute, metadata };
     });
     const {
       restoreId,
@@ -622,9 +641,10 @@ export function createGatewayImportProducer(
     }
     await validateConfig(namespaceId, config, compute);
     await d.transactions.transact(async (state) => {
-      const fresh = await authorizeTarget(owner, metadata, config, compute, state);
+      const fresh = await authorizeTarget(owner, metadata, config, state);
       if (
-        !isDeepStrictEqual(fresh, target) ||
+        fresh.compute !== compute ||
+        !isDeepStrictEqual(fresh.target, target) ||
         !isDeepStrictEqual(await state.provisioning.findGatewayImportPreview(owner), preview)
       ) {
         throw refused("changed");

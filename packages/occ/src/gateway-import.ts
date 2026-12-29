@@ -77,6 +77,16 @@ export function gatewayImportRequest(input: ProvisionGatewayImportInput) {
   };
 }
 
+export function supportsGatewayImportSelection(
+  compute: ComputeDriver,
+): compute is ComputeDriver &
+  Required<Pick<ComputeDriver, "selectInitialStateWorkspace" | "verifyInitialStateReceipts">> {
+  return (
+    typeof compute.selectInitialStateWorkspace === "function" &&
+    typeof compute.verifyInitialStateReceipts === "function"
+  );
+}
+
 export function requireGatewayPreviewCompute(
   preview: FrozenGatewayImportPreview,
   compute: ComputeDriver,
@@ -90,10 +100,7 @@ export function requireGatewayPreviewCompute(
       "The selected Compute Driver no longer owns the Gateway import.",
     );
   }
-  if (
-    typeof compute.selectInitialStateWorkspace !== "function" ||
-    typeof compute.verifyInitialStateReceipts !== "function"
-  ) {
+  if (!supportsGatewayImportSelection(compute)) {
     throw new ResourceStateConflictError(
       "Compute does not support Gateway import selection and receipt verification.",
     );

@@ -13,6 +13,10 @@ after OCC authorizes the target and Compute reserves protected staging. A plain
 forward this informational response without buffering the request; otherwise
 a compatible client must time out without sending the archive.
 
+The upload uses the [controller request-body limit](../settings/programmatic.md)
+(64 KiB by default). A larger protected staging reservation does not raise this
+limit. A smaller reservation further limits the upload.
+
 A `201` contains `data.previewId`, the owner and target, expiry, image, archive
 and inventory digests, redacted decisions, and private file metadata with opaque
 option IDs. File contents are never returned. Treat the entire response as
@@ -31,10 +35,13 @@ zero means it was present with no excluded rows. Neither table names nor source
 values belong in the response. Apply names the original preview; it does not
 accept replacement counts or a review digest.
 
-Without [protected Compute staging](../drivers/compute.md#property-import-preview)
-and a worker-capable Sandbox, the API refuses before reading the upload. On a
-verified version mismatch, select an image matching the source OpenClaw package
-or upgrade a separate source copy and create a new verified backup.
+Before upload, OCC checks [protected Compute staging](../drivers/compute.md#property-import-preview),
+worker-capable Sandbox support, and the Drivers that Apply needs for workspace
+selection, receipt verification and Configuration recovery. If these are unavailable,
+ask the Installation operator to verify support. If the preview expired, create
+a new preview before Apply. On a verified version mismatch, select an image
+matching the source OpenClaw package or upgrade a separate source copy and
+create a new verified backup.
 
 ## Compute staging and restore
 

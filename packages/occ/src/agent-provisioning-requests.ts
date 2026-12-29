@@ -16,6 +16,7 @@ import {
 
 import {
   CONTROLLER_WORK_AUDIT_ACTIONS,
+  isGatewayConfigurationRecovery,
   isName,
   isServiceAccountHarnessAuth,
   repositoryAccessSelections,
@@ -275,7 +276,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       return lookup.result;
     }
     const preview = lookup.preview;
-    if (!settings.selectedDriver().gatewayImportRecovery) {
+    if (!isGatewayConfigurationRecovery(settings.selectedDriver().gatewayImportRecovery)) {
       throw new DependencyUnavailableError(
         "The selected Configuration Driver cannot recover Gateway import writes.",
       );
@@ -399,7 +400,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       compute.validateAgentProvisioning === undefined ||
       compute.getAgentRuntimeCredentialStatus === undefined ||
       (gatewayImport
-        ? !configurationDriver.gatewayImportRecovery
+        ? !isGatewayConfigurationRecovery(configurationDriver.gatewayImportRecovery)
         : configurationDriver.createExact === undefined ||
           configurationDriver.inspectExact === undefined)
     ) {

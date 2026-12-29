@@ -769,7 +769,7 @@ export class OpenClawController {
     actorId: string,
     namespaceId: string,
     metadata: import("@openclaw-enterprise/contracts").GatewayImportTarget,
-    archive: AsyncIterable<Uint8Array>,
+    archive: (active: AbortSignal) => AsyncIterable<Uint8Array>,
     signal: AbortSignal,
     audit: (previewId: string) => AuditEvent,
     declaredBytes?: number,
