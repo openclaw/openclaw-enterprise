@@ -28,10 +28,9 @@ type gatewaySettingsPreview struct {
 
 func (options *gatewaySettingsPreview) flags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&options.enabled, "preview-settings", false, "Send only the proposed Agent settings to OCC for validation, without saving them")
-	cmd.Flags().StringVar(&options.name, "name", "", "Proposed Agent name for settings preview")
+	cmd.Flags().StringVar(&options.name, "name", "", "Destination Agent name for settings or import preview")
 	cmd.Flags().StringVar(&options.model, "model", "", "Destination OpenAI model, including the openai/ prefix")
-	cmd.Flags().StringVar(&options.sourceID, "source-id", "", "Check Source readiness and operate access, not model compatibility")
-	cmd.MarkFlagsRequiredTogether("preview-settings", "name", "model")
+	cmd.Flags().StringVar(&options.sourceID, "source-id", "", "Credential Source ID for settings or import preview")
 }
 
 func (app *application) previewGatewaySettings(cmd *cobra.Command, options gatewaySettingsPreview, client *occclient.Client, namespace, archive string) error {

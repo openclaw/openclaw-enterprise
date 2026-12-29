@@ -24,15 +24,37 @@ func (app *application) agentImportCommand() *cobra.Command {
 	var archive, sourceName, sourceID, receipt string
 	var check, reviewWorkspace bool
 	var preview gatewaySettingsPreview
+	var remote gatewayRemoteImport
 	cmd := &cobra.Command{
-		Use:   "import --archive FILE (--check | --review-workspace | --preview-settings | --enroll-openai NAME | --openai-source ID)",
-		Short: "Check a Gateway backup, preview settings or prepare a model Source",
-		Long:  "Use --review-workspace for an offline file inventory, --check for backup prerequisites, or --preview-settings to validate an unsaved draft with OCC. Use --openai-source to check a Source, or --enroll-openai with --enrollment-receipt to enter a fresh project key. Type the displayed one-time confirmation to send the key to TokenService. No mode uploads the archive, restores sign-ins or creates an Agent.",
+		Use:   "import",
+		Short: "Prepare, preview or apply a Gateway backup",
+		Long:  "Use --review-workspace for local file metadata, --check for backup prerequisites, or --preview-settings to validate an unsaved draft with OCC. Use --openai-source to check a Source, or --enroll-openai with --enrollment-receipt to enter a fresh project key. Type the displayed one-time confirmation to send the key to TokenService. Preparation modes do not upload the backup. With no preparation mode, --archive, --name, --model and --source-id request a protected preview after terminal consent. Use --apply with a new --receipt or --resume an existing receipt.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// TODO: Add the confirmed upload path when Compute supports initial Gateway state.
+			f := cmd.Flags()
+			preparing := false
+			for _, flag := range []string{"check", "review-workspace", "preview-settings", "enroll-openai", "openai-source", "enrollment-receipt"} {
+				preparing = preparing || f.Changed(flag)
+			}
+			if !preparing {
+				return app.remoteGatewayImport(cmd, remote, preview, archive)
+			}
+			for _, flag := range []string{"apply", "resume", "receipt", "development"} {
+				if f.Changed(flag) {
+					return errors.New("preparation cannot be combined with apply, resume, receipt or development")
+				}
+			}
 			if !check && !reviewWorkspace && !preview.enabled && sourceName == "" && sourceID == "" {
-				return errors.New("select --check, --review-workspace, --preview-settings, --enroll-openai NAME or --openai-source ID")
+				return errors.New("select a preparation mode; no archive sent")
+			}
+			if archive == "" {
+				return errors.New("--archive FILE is required for preparation")
+			}
+			if preview.enabled && (!f.Changed("name") || !f.Changed("model")) {
+				return errors.New("--preview-settings requires --name and --model")
+			}
+			if !preview.enabled && (f.Changed("name") || f.Changed("model")) {
+				return errors.New("--name and --model require --preview-settings or a confirmed upload")
 			}
 			if !preview.enabled && cmd.Flags().Changed("source-id") {
 				return errors.New("--source-id requires --preview-settings")
@@ -144,12 +166,12 @@ func (app *application) agentImportCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&archive, "archive", "", "Local OpenClaw backup archive")
 	cmd.Flags().BoolVar(&check, "check", false, "Verify locally and check target prerequisites only")
-	_ = cmd.MarkFlagRequired("archive")
-	cmd.Flags().BoolVar(&reviewWorkspace, "review-workspace", false, "List workspace file metadata locally, without connecting to OCC or selecting files")
+	remote.flags(cmd)
 	preview.flags(cmd)
 	cmd.Flags().StringVar(&sourceName, "enroll-openai", "", "Enter a fresh OpenAI project key with echo off, then type the one-time confirmation to create a named static Source (Linux or macOS)")
 	cmd.Flags().StringVar(&sourceID, "openai-source", "", "Check one existing static OpenAI Source by ID without a write")
 	cmd.Flags().StringVar(&receipt, "enrollment-receipt", "", "New local attempt receipt for fresh enrollment; never overwritten or reused")
+	cmd.Flags().BoolVar(&reviewWorkspace, "review-workspace", false, "List workspace file metadata locally, without connecting to OCC or selecting files")
 	cmd.MarkFlagsMutuallyExclusive("check", "review-workspace", "preview-settings", "enroll-openai", "openai-source")
 	return cmd
 }

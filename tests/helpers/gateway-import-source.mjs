@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, request } from "node:http";
-import { constants, open, readdir, rm, writeFile } from "node:fs/promises";
+import { constants, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -102,6 +102,50 @@ finally:
     if child.poll() is None:
         child.kill()
     child.wait()
+    os.close(master)
+    os.close(slave)
+`;
+
+// The preview CLI speaks directly to the owned OCC loopback port. Only its
+// terminal is observed. No fixture server sees headers, archive bytes or keys.
+const stockPreviewRefusal = String.raw`
+import os, pty, select, subprocess, sys, termios, time
+
+digest, occ, *args = sys.argv[1:]
+master, slave = pty.openpty()
+original = termios.tcgetattr(slave)
+proc = subprocess.Popen([occ, *args], stdin=slave, stderr=slave, stdout=subprocess.PIPE)
+seen = bytearray()
+prompt = b"Type UPLOAD to transfer this backup, or press Enter to cancel: "
+def read(wait):
+    if not select.select([master], [], [], wait)[0]:
+        return False
+    seen.extend(os.read(master, 8192))
+    if len(seen) > 16384:
+        raise ValueError()
+    return True
+try:
+    deadline = time.monotonic() + 120
+    while prompt not in seen:
+        if proc.poll() is not None or time.monotonic() >= deadline:
+            raise ValueError()
+        read(0.1)
+    if digest.encode() not in seen or any(
+        args[args.index(flag)+1].encode() not in seen
+        for flag in ("--url","--namespace","--source-id","--model","--name")
+    ):
+        raise ValueError()
+    os.write(master, b"UPLOAD\r")
+    stdout, _ = proc.communicate(timeout=90)
+    while read(0):
+        pass
+    if (proc.returncode != 1 or stdout or termios.tcgetattr(slave) != original or
+        not seen.replace(b"\r", b"").endswith(b"Error: OCC refused Gateway import: unavailable (HTTP 409)\n")):
+        raise ValueError()
+finally:
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
     os.close(master)
     os.close(slave)
 `;
@@ -430,6 +474,44 @@ export async function verifyGatewayImportSource({
     assert.equal(draft.draftValidated, true);
     assert.equal(draft.imported, false);
     assert.equal(JSON.stringify(draft).includes("sk-proj-"), false);
+    assert.deepEqual(await inventory(), [before[0], [...before[1], id].sort()]);
+
+    // Stock Compute has no protected custody. Exercise the actual upload command
+    // with the registered Source, not the enrollment observer or a proxy.
+    const filesBefore = (await readdir(root)).sort();
+    const backupDigest = createHash("sha256")
+      .update(await readFile(archive))
+      .digest("hex");
+    try {
+      await execute(
+        "python3",
+        [
+          "-I",
+          "-c",
+          stockPreviewRefusal,
+          backupDigest,
+          occ,
+          ...target,
+          ...prepare,
+          "--name",
+          "stock-preview",
+          "--model",
+          "openai/gpt-5.1",
+          "--source-id",
+          id,
+        ],
+        { cwd, env },
+      );
+    } catch {
+      throw new Error("Consented preview did not receive stock OCC's protected-custody refusal");
+    }
+    assert.deepEqual((await readdir(root)).sort(), filesBefore);
+    assert.equal(
+      createHash("sha256")
+        .update(await readFile(archive))
+        .digest("hex"),
+      backupDigest,
+    );
     assert.deepEqual(await inventory(), [before[0], [...before[1], id].sort()]);
 
     // Read access alone is insufficient: a Source whose preset was removed

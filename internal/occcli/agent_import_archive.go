@@ -94,10 +94,21 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 }
 
 func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiveIndex, inspect func(string, gatewayArchiveHeader, []byte) error) (version string, err error) {
-	// A relative TMPDIR is relative to OCC, not to the verifier's private cwd.
+	return inspectImportSnapshot(ctx, archive, index, false, inspect)
+}
+
+// Secure remote transfers use the same stock verifier and inventory scan as
+// local preparation, but only from a descriptor-checked source and scratch root.
+func inspectImportSnapshot(ctx context.Context, archive string, index *reviewArchiveIndex, protected bool, inspect func(string, gatewayArchiveHeader, []byte) error) (version string, err error) {
 	tempRoot, err := filepath.Abs(os.TempDir())
 	if err != nil {
 		return "", errors.New("cannot resolve the local temporary directory for backup staging")
+	}
+	if protected {
+		tempRoot, err = protectedImportScratch(tempRoot)
+		if err != nil {
+			return "", err
+		}
 	}
 	dir, err := os.MkdirTemp(tempRoot, "occ-import-*")
 	if err != nil {
@@ -110,7 +121,7 @@ func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiv
 		}
 	}()
 	staged := filepath.Join(dir, "backup.tar.gz")
-	if err := stageGatewayArchive(ctx, archive, staged); err != nil {
+	if err := stageGatewayArchive(ctx, archive, staged, protected); err != nil {
 		return "", err
 	}
 	// Scan the expanded stream before the verifier can spool SQLite files.
@@ -134,8 +145,8 @@ func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiv
 	if json.Unmarshal(manifestData, &manifest) != nil || manifest.Options.OnlyConfig == nil || *manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
 		return "", errors.New("create a full OpenClaw backup with openclaw backup create --verify, without --only-config")
 	}
-	// The stock verifier checks both engines. In older manifests the absence
-	// of postgresSnapshots even permits captures inferred from archive members.
+	// A missing inventory can hide legacy PostgreSQL snapshots. Require the
+	// verified manifest to explicitly describe a SQLite-only source in every mode.
 	if manifest.PostgresSnapshots == nil || len(manifest.PostgresSnapshots) != 0 {
 		return "", errors.New("use a full SQLite-only backup with an explicit empty PostgreSQL snapshot inventory")
 	}
@@ -196,19 +207,23 @@ func hasConfigInclude(value any) bool {
 	return false
 }
 
-func stageGatewayArchive(ctx context.Context, archive, staged string) error {
+func stageGatewayArchive(ctx context.Context, archive, staged string, protected bool) error {
 	const maxArchiveBytes = 1 << 30
 	info, err := os.Lstat(archive)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxArchiveBytes {
 		return errors.New("select a regular backup file of at most 1 GiB, not a link")
 	}
-	in, err := os.Open(archive)
+	opener := os.Open
+	if protected {
+		opener = openImportArchive
+	}
+	in, err := opener(archive)
 	if err != nil {
 		return errors.New("cannot open the local backup")
 	}
 	defer in.Close()
 	opened, err := in.Stat()
-	if err != nil || !os.SameFile(info, opened) {
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 		return errors.New("the local backup changed before staging")
 	}
 	stop := context.AfterFunc(ctx, func() { _ = in.Close() })

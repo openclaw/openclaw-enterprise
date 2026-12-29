@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/17337de2-1171-46ab-9429-61119cf73607
+last_updated_session: authoring-run/49b7d097-400a-4b3c-aadd-8aa85857dc0e
 ---
 
 # Gateway backup check flow
@@ -11,15 +11,16 @@ last_updated_session: authoring-run/17337de2-1171-46ab-9429-61119cf73607
 An operator checks a local Gateway archive against the selected Installation's
 provisioning prerequisites. The local check makes two OCC reads. Settings
 preview submits an unsaved draft to OCC. Source preparation checks an existing
-OpenAI Source or registers a fresh project key with TokenService. Workspace review inventories files locally without an OCC connection. No mode uploads the archive,
+OpenAI Source or registers a fresh project key with TokenService. Workspace review inventories files locally without an OCC connection. No preparation mode uploads the archive,
 imports an Agent or approves a restore.
 
 ## Entry Points
 
 - `internal/occcli/cli.go:agentCommand` registers the command.
-- `internal/occcli/agent_import.go:agentImportCommand` requires an archive,
-  a selected mode and, except for offline workspace review, an OCC connection,
-  an authorized key and a Namespace ID.
+- `internal/occcli/agent_import.go:agentImportCommand` requires an archive for preparation and upload.
+  Apply uses the owned preview and requires the archive only for instruction activation.
+  Resume uses only the saved receipt. All modes except offline workspace review need
+  an authorized OCC connection and Namespace.
 
 ## Flow
 
@@ -248,6 +249,25 @@ For an existing ID, `internal/occclient/client.go:GetCredentialSource` reads
 metadata without requesting key material. Neither path authorizes binding,
 checks provider-side validity or compares runtime image versions.
 
+### 6. Consent to preview, Apply or resume
+
+The separate upload mode stages and verifies the full archive with the same reader.
+The operator checks the destination, Source and SHA-256 and types `UPLOAD`. The
+CLI sends headers to the selected OCC origin, without redirects. In
+`internal/occclient/gateway_import.go:gatewayImportHTTP`, the archive reader stays closed until
+OCC sends **103** with exactly one `x-occ-import-ready: reserved` value.
+An automatic 100 response or transport timeout does not release bytes.
+With the preview producer installed, stock Compute refuses before this signal.
+
+Apply fetches the owned preview, validates its inventory commitment, shows
+the fixed omission counts and source-review digest, and asks about each file.
+Enter omits. Activating a bootstrap file requires the digest-matched local
+archive, quoted instruction review and a separate confirmation. After final
+`APPLY`, the CLI persists a new private, origin- and key-bound receipt before
+posting the six-field request to ordinary provisioning. Resume replays that
+exact request without reopening the archive or obtaining new selections.
+Neither a CLI receipt nor an upload consent proves that Compute restored anything.
+
 ## Debugging and Verification
 
 - Inspect `occ installation get -o json` if the target lacks Dedicated support.
@@ -270,11 +290,17 @@ checks provider-side validity or compares runtime image versions.
 
 ## Changelog
 
+- 2026-12-29 03:19: Combine grouped workspace comparisons with consented preview, Apply and receipt replay. (authoring-run/49b7d097-400a-4b3c-aadd-8aa85857dc0e - c04cdd78f5c954534411d206db426b6080c9f057)
+
 - 2026-12-29 03:18: Combine grouped workspace comparisons with Gateway import preparation. (authoring-run/17337de2-1171-46ab-9429-61119cf73607 - f8b7fb824a8125f4f59183d3e7791c85a972088a)
 
 - 2026-12-29 02:38: Read the entire bound inside a grouped comparison. (authoring-run/63209f77-6b54-43b2-a0b9-ff9d850c1dee - b5c65be0081f38f654c5d1ba837907d053e1652d)
 
 - 2026-12-29 01:47: Combine workspace operator review with Gateway import preparation. (authoring-run/51dede9e-f117-448a-bf88-07156ad5f1be - 2ac30a88a10ce30a74f552d4a08b678eb2cfbbe4)
+
+- 2026-12-29 01:47: Combine workspace operator review with Gateway import preparation. (authoring-run/51dede9e-f117-448a-bf88-07156ad5f1be - 4f85cb6a6f7581200e98fe29fb929979c5e67ee3)
+
+- 2026-12-29 01:18: Trace protected upload, omission consent and exact provisioning replay. (authoring-run/0da73242-89b0-4c56-9ae6-7b127e281f0e - 2ac30a88a10ce30a74f552d4a08b678eb2cfbbe4)
 
 - 2026-12-29 01:13: Read operator runs between complete operands in parenthesized bounds. (authoring-run/4e4b73b0-1411-459f-a712-0db0f7f5d5de - 2770d4c64ec823148e4a5adcbd7be7dbe06a08dd)
 

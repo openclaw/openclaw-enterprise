@@ -139,6 +139,30 @@ occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIV
 Neither mode tests the key against OpenAI. Use [settings preview](#preview-agent-settings)
 with `--source-id` to check operate access.
 
+### Request a protected Gateway preview
+
+Preparation commands never send the archive. To request a reviewed transfer on
+Linux or macOS, select the OCC origin and Namespace explicitly. Use a ready
+static OpenAI Source and a private interactive terminal:
+
+```sh
+occ --url "$url" --namespace "$namespace" agent import --archive "$archive" \
+  --name "$name" --model "$model" --source-id "$source_id"
+```
+
+The full backup may contain secrets. Check its digest and destination before
+typing `UPLOAD`. Stock Compute cannot reserve protected staging: the command
+must refuse without sending archive bytes. A successful preview on a supported
+destination is not an import. Do not try to work around a custody refusal.
+
+For an owned, unexpired preview, use `--apply PREVIEW_ID --receipt NEW_FILE`
+with the same destination. Review the history omissions and workspace choices.
+Enter omits a file; activating an instruction requires the matching local
+`--archive` and explicit approval of its contents. A final `APPLY` saves a
+private receipt before requesting provisioning. If the response is lost, use
+`--resume FILE` with the original destination and service key. Do not create a
+second Apply request. Keep receipts private.
+
 ## Install the CLI and start a local stack
 
 `install.sh` installs a SHA-256-verified `occ` release binary along with pinned

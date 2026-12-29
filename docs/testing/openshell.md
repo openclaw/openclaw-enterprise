@@ -180,7 +180,12 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
 
 Gateway import requires the runtime verifier. Enrollment uses a Python 3 POSIX
 terminal and compares synthetic input with the loopback registration request,
-not stored credentials. A separate ephemeral k3d Pod verifies a stock backup
+not stored credentials. With the protected preview producer present but stock Compute
+selected, the same ready Source is used for a consented preview directly against
+the owned OCC port. Require the typed HTTP 409 staging-unavailable refusal,
+an unchanged archive, and unchanged Agent and Source inventories. A missing
+route, declined prompt or synthetic successful preview is not proof.
+A separate ephemeral k3d Pod verifies a stock backup
 with PostgreSQL shared state and SQLite Agent data before testing refusal.
 No host mounts, Services or service account tokens.
 Gateway backup checks, settings preview and offline workspace review use the selected runtime’s verifier.

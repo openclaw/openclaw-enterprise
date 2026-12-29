@@ -17,6 +17,9 @@
   "internal/occcli/agent_import_includes_test.go": {
     "scenario": "agent/recover"
   },
+  "internal/occcli/agent_import_remote_test.go": {
+    "scenario": "agent/recover"
+  },
   "internal/occcli/agent_import_source_test.go": {
     "scenario": "credentials/manage-source"
   },
