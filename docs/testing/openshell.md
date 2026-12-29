@@ -182,9 +182,10 @@ Use the selected runtime’s verifier. Cache misses require the running loopback
 Skopeo, scratch for verified blobs and the uncompressed Docker archive, and engine space
 for loaded layers.
 
-The Source enrollment case compares synthetic input from a Python 3 POSIX terminal
-with the loopback registration request, never stored credentials. It checks access,
-consent, registration and replay using the Source API; it needs no import-preview route.
+A Python 3 POSIX terminal compares synthetic enrollment input with loopback registration,
+never stored credentials. Preview requires the server routes: absent preview 409,
+grant-free review 403, neither with a receipt. After consent, stock Compute must refuse
+upload (409 `unavailable`) without changing archive, files, Agents or Sources.
 An ephemeral k3d Pod verifies the mixed backup (PostgreSQL shared state, SQLite Agent
 data) before refusal, without host mounts, Services or service account tokens.
 
