@@ -897,8 +897,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         }),
         drivers: withInstallationSecret(active.runtime, driver),
         githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock },
-        // Keep the claim valid across the simulated five-second status read.
-        ...(scenario.kind === "withdrawal" && { leaseDurationMs: 30_000 }),
+        // Cover the five-second status read and keep the first periodic heartbeat
+        // out of the ten-second race gate. Under Repeatable Read it can conflict
+        // with a foreground renewal and record a retry before withdrawal.
+        ...((scenario.kind === "withdrawal" || race) && { leaseDurationMs: 30_000 }),
         ...(scenario.kind === "discovery" && {
           onHealthy: async () => {
             ready.resolve();
