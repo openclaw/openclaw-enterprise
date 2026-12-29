@@ -183,6 +183,10 @@ terminal and compares synthetic input with the loopback registration request,
 not stored credentials. A separate ephemeral k3d Pod verifies a stock backup
 with PostgreSQL shared state and SQLite Agent data before testing refusal.
 No host mounts, Services or service account tokens.
+Gateway backup checks, settings preview and offline workspace review use the selected runtime’s verifier.
+On an engine cache miss, keep the selected loopback registry running. Install
+Skopeo; allow scratch space for verified layer blobs and the uncompressed Docker
+archive, and engine space for loaded layers.
 
 On cache misses, keep the loopback registry running. Install Skopeo and reserve
 space for verified blobs, the uncompressed archive and loaded layers.

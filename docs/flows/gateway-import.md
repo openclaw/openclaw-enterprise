@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
-updated: "2026-12-28"
-last_updated_session: authoring-run/ce96587d-c283-4269-9cd0-8b36e86c8415
+updated: "2026-12-29"
+last_updated_session: authoring-run/c63f41ad-1359-4bd9-abe2-37e0f6dd857b
 ---
 
 # Gateway backup check flow
@@ -11,19 +11,25 @@ last_updated_session: authoring-run/ce96587d-c283-4269-9cd0-8b36e86c8415
 An operator checks a local Gateway archive against the selected Installation's
 provisioning prerequisites. The local check makes two OCC reads. Settings
 preview submits an unsaved draft to OCC. Source preparation checks an existing
-OpenAI Source or registers a fresh project key with TokenService. No mode uploads the archive,
+OpenAI Source or registers a fresh project key with TokenService. Workspace review inventories files locally without an OCC connection. No mode uploads the archive,
 imports an Agent or approves a restore.
 
 ## Entry Points
 
 - `internal/occcli/cli.go:agentCommand` registers the command.
 - `internal/occcli/agent_import.go:agentImportCommand` requires an archive,
-  a selected mode, the OCC connection, an authorized key and a Namespace ID.
+  a selected mode and, except for offline workspace review, an OCC connection,
+  an authorized key and a Namespace ID.
 
 ## Flow
 
 ```mermaid
 graph TD
+  ModeChoice{"Offline workspace review?"} -->|Yes| W["Stage and index private backup"]
+  W --> RV["Verify and check default workspace ownership"]
+  RV -->|Supported| Ls["Report file metadata after cleanup"]
+  RV -->|Refused| No["Clean up without printing the inventory"]
+  ModeChoice -->|No| Start
   Start{"Fresh enrollment?"} -->|Yes| Pre["Reject existing receipt and check Source create access"]
   Pre --> A
   Start -->|No| A
@@ -58,6 +64,7 @@ graph TD
 
 ### 1. Check the destination
 
+Workspace review skips the destination and proceeds to [local review](#4-review-captured-workspace-files).
 On Windows, `agentImportCommand` refuses `--enroll-openai` before client setup,
 the key prompt or receipt creation. The CLI cannot sync the receipt directory
 there. This check does not block `--openai-source`.
@@ -144,7 +151,62 @@ OCC checks Agent create access, the name, Configuration and topology. With a
 Source ID, OCC also checks operate access and Source readiness. Only an empty
 HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` does not establish model compatibility. No deployment follows.
 
-### 4. Prepare credentials without restoring old settings
+### 4. Review captured workspace files
+
+`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` checks the
+archive index before verification. After verification, it reads the manifest
+and declared configuration from the same copy. The archive must end at the two-block tar terminator. The declared configuration must be a JSON object without `$include`; settings preview retains its separate include rules. The default workspace must
+belong to the state asset for one main Agent. `checkWorkspaceConfig` accepts an
+implicit main when the authored configuration omits `agents.entries` or sets it to
+`{}`. A null roster is not an empty roster. Explicit ownership requires one keyed
+main entry. Both use the same default path checks. If the config declares
+`env.shellEnv`, review requires `enabled: false`. Its only other accepted key is
+`timeoutMs`, a nonnegative safe integer. Review does not load a shell or apply
+source variables. Layout-changing `env.vars` names still stop review.
+Entry and size limits include omitted files and directories. A directory with
+a document suffix is not a file candidate.
+
+`classifyWorkspaceFile` separates inactive bootstrap files from ordinary
+[document candidates](../guides/cli.md#review-workspace-files-locally).
+The CLI checks text and destination collisions, then reports relative paths,
+sizes and digests. Other files contribute only to the omission count.
+Cleanup precedes output. Review does not select or restore any file.
+
+- Review accepts up to 16,384 archive entries and 4 MiB of path names. Each
+  printable ASCII path can have up to 1,024 bytes, 32 components and 255 bytes
+  per component. Links and ambiguous or conflicting paths stop review.
+- The workspace limit is 1,024 entries and 16 MiB total, including omissions.
+  Each file must fit in 1 MiB. Invalid UTF-8 or a NUL byte in a candidate stops
+  review. The root files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` have a
+  16 KiB limit each and remain inactive. In NUL-free text, review allows tab
+  (TAB), carriage return (CR) and line feed (LF). It omits a document or
+  bootstrap file containing any other C0 control, DEL, a C1 control or a
+  Unicode format character (`Cf`).
+- Under `docs/` and `memory/`, regular Markdown and text files can contain
+  numeric data and comparisons such as `latency < 20 ms` or `0<x && y>=10`.
+  Paired bounds can use `&&` or `||`, with either `>` or `>=`. Review
+  recognizes complete names that start with digits, such as `12_items` and `1east`.
+  A signed decimal can start with a point and use `e` or `E` with an optional
+  sign and at least one exponent digit. A single underscore can separate
+  digits, as in `0<x && (margin >= -.12_50E+3)`. Parentheses can wrap the
+  second comparison or its operands. Punctuation can follow a complete bound,
+  as in `0<x && delay >= 1e-3: check the queue`. Inside a group, the bound
+  must finish before the closing parenthesis.
+  File and directory names must start with a letter or digit. Use letters, digits, spaces,
+  underscores or hyphens before the `.md` or `.txt` suffix. Only the final
+  filename stem (the name without its suffix) has a 96-character limit;
+  each parent directory name can use up to 255 bytes. Review omits files if
+  their stem or any directory name below `docs/` or `memory/` is reserved,
+  including `claude` and `gemini` in any letter case.
+  Review excludes nested instructions, executables, tags, declarations,
+  comments, processing instructions, angle-bracket autolinks and fenced code.
+  A tag can contain boolean attributes or attributes with quoted or unquoted
+  values. Punctuation in an attribute name, as in `<input @change="refresh">`,
+  does not make the tag plain text. Review does not infer sensitivity from names.
+  For `docs/notes/week 1.md` it proposes `imported/notes/week 1.md`. A second
+  file at `memory/notes/week 1.md` would cause a conflict.
+
+### 5. Prepare credentials without restoring old settings
 
 `internal/occcli/agent_import_source.go:importOpenAISource` requires an explicit
 OCC origin and Namespace, Dedicated Proxy model delivery and the OpenAI preset.
@@ -205,6 +267,29 @@ checks provider-side validity or compares runtime image versions.
 
 ## Changelog
 
+- 2026-12-29 00:48: Combine Source preparation and offline workspace review behind one verified archive guard. (authoring-run/c63f41ad-1359-4bd9-abe2-37e0f6dd857b - 2770d4c64ec823148e4a5adcbd7be7dbe06a08dd)
+
+- 2026-12-29 00:14: Distinguish punctuation after a complete bound from syntax inside the comparison. (authoring-run/83d1c9db-d458-4885-b4b9-ac2559a7464a - 2d698fb1ea2650cceb7434ac2c6c5e43143f09e0)
+
+- 2026-12-28 22:51: Recognize digit-leading names and digit separators in workspace comparisons. (authoring-run/fd52bb0d-e391-4b8b-a27a-3b75fa978f82 - 997a6c1d44d2eb1763eb07605834c090789a2fee)
+
+- 2026-12-28 21:31: Recognize scientific bounds and require an explicit SQLite-only backup in every mode. (authoring-run/fdeefce7-258a-4721-8620-b8ff892ce194 - 3cd77b7e9afc56c984e8a73c4676e27195d13fef)
+
+- 2026-12-28 20:19: Recognize fractional bounds and grouped operands during workspace review. (authoring-run/1227be10-5f3a-4750-93c7-08c0b9f331c0 - dc2bf831c64eab73837ded2cd99ded46aaa57962)
+
+- 2026-12-28 18:42: Recognize `>=` in paired comparisons in ordinary documents. (authoring-run/4c1f4ca7-8cf0-43a6-a059-edbf657a6246 - a00f94ca8a985e81478ef2c5e139db3abbd2f5e6)
+
+- 2026-12-28 17:05: Accept explicitly disabled shell imports in workspace review. (authoring-run/e4db990d-b019-4a3c-90af-cb165753d683 - 5ac934f8e78d14defda8519b81c12ddbea018981)
+
+- 2026-12-28 16:23: Describe HTML attribute names in local workspace review. (authoring-run/9ff8333c-44d6-46d7-8915-b486a85f8762 - 7252c0d04aa855ec71cbcf288b1b0680c9f8ab78)
+
+- 2026-12-28 10:32: Preserve paired comparisons and omit regular tags and autolinks (authoring-run/bf0cb402-1fb5-4b80-bb71-d6ea3d0e1e1f - 3bcfbbe28ac51600001a780166029ccab7df3618)
+
+- 2026-12-28 09:22: Distinguish comparison text from markup in workspace review (authoring-run/096345e4-25c5-4b36-ac8d-5e1f295ebfd6 - 35eeae778a2da22a71752206e9e7bc9077c61602)
+
+- 2026-12-28 08:27: Distinguish empty and null authored workspace rosters (authoring-run/04d4c518-333e-4c98-bbc1-731e918f128a - eb10d116aad291fa6e527206e29c244e496c5e72)
+
+- 2026-12-28 06:27: Trace the offline workspace metadata review (authoring-run/23add993-8538-4a3c-bd8e-9c98de8c6985 - 052f7dc5ccbe95f18606122094fa2f373a6044a7)
 - 2026-12-28 17:57: Separate hidden key entry from explicit consent to transfer it. (authoring-run/ce96587d-c283-4269-9cd0-8b36e86c8415 - 5b23c2ffd395fca598aa462110b0f3c771202925)
 - 2026-12-28 17:03: Refuse Windows enrollment before the key prompt. (authoring-run/8c6d67dc-f94a-4a88-851a-08f704da2755 - 9aa759ac0bd61bf4222e020acbed4eaf209ef77a)
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -247,68 +247,5 @@ export async function createGatewayMixedBackup({
     }
   } finally {
     await rm(manifest);
-  }
-}
-
-export async function verifyGatewayMixedBackup({
-  occ,
-  root,
-  archive,
-  namespaceId,
-  url,
-  keyPath,
-  verifierPath,
-}) {
-  assert.equal(new URL(url).hostname, "127.0.0.1");
-  assert.equal(new URL(url).origin, url);
-  const tmp = await mkdtemp(join(root, "scratch-"));
-  const run = (...args) =>
-    execute(occ, ["--url", url, "--namespace", namespaceId, "-o", "json", ...args], {
-      cwd: root,
-      env: { PATH: verifierPath, OCC_SERVICE_KEY_FILE: keyPath, TMPDIR: tmp },
-    });
-  const inventory = () =>
-    Promise.all(
-      ["agent", "credential-source"].map(async (kind) =>
-        JSON.parse((await run(kind, "list")).stdout)
-          .map((row) => row.id)
-          .sort(),
-      ),
-    );
-  const before = await inventory();
-  const name = "mixed-" + randomUUID();
-  const receipt = join(root, name);
-  try {
-    for (const mode of [
-      ["--check"],
-      ["--enroll-openai", name, "--enrollment-receipt", receipt],
-      ["--preview-settings", "--name", name, "--model", "openai/gpt-5.1"],
-      ["--openai-source", "cs_" + randomUUID()],
-    ]) {
-      // No PTY and no existing Source are needed: shared validation stops
-      // before prompting, checking an ID, validating a draft or reporting success.
-      let response;
-      try {
-        response = await run("agent", "import", "--archive", archive, ...mode);
-      } catch (error) {
-        assert.ok(
-          error.stdout === "" &&
-            error.stderr.includes("SQLite-only backup") &&
-            !error.stderr.includes(root) &&
-            !error.stderr.includes("Enter the key"),
-          "Expected a redacted SQLite-only backup refusal for " + mode[0],
-        );
-        assert.deepEqual(await readdir(tmp), []);
-        continue;
-      }
-      if (mode[0] === "--check" && JSON.parse(response.stdout).archiveVerified === true) {
-        assert.fail("Verified mixed backup unexpectedly passed --check");
-      }
-      assert.fail("Expected a mixed-backup refusal for " + mode[0]);
-    }
-    assert.ok(!(await readdir(root)).includes(name));
-    assert.deepEqual(await inventory(), before);
-  } finally {
-    await rm(tmp, { recursive: true, force: true });
   }
 }

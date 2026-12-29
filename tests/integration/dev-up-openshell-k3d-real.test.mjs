@@ -42,11 +42,13 @@ import {
   verifyArchivedIncludes,
   verifyWorkspaceCoveredIncludes,
 } from "../helpers/gateway-import-includes.mjs";
-import {
-  createGatewayMixedBackup,
-  verifyGatewayMixedBackup,
-} from "../helpers/gateway-import-mixed-backup.mjs";
 import { verifyGatewayImportSource } from "../helpers/gateway-import-source.mjs";
+import { createGatewayMixedBackup } from "../helpers/gateway-import-mixed-backup.mjs";
+import {
+  verifyGatewayWorkspace,
+  verifyImplicitMainWorkspace,
+} from "../helpers/gateway-import-workspace.mjs";
+import { verifyGatewayMixedBackup } from "../helpers/gateway-import-mixed-workspace.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
 import { waitForKubectlForwardPort } from "../helpers/kubectl-forward-port.ts";
@@ -1027,6 +1029,29 @@ test(
 );
 
 test(
+  "Gateway workspace review lists metadata offline without selecting files",
+  {
+    skip: selected
+      ? false
+      : "Set OCC_TEST_DEV_UP_OPENSHELL_REAL=1 to run the real development profile.",
+    timeout: 1_200_000,
+  },
+  async () => {
+    const { root, environment, state, inventory } = await kubernetesProfile();
+    const directory = await mkdtemp(join(root, "workspace-review-"));
+    try {
+      const verifierPath = await gatewayVerifierPath(directory, environment, state);
+      await verifyGatewayWorkspace({ occ, root: directory, verifierPath, inventory });
+      const before = await inventory();
+      await verifyImplicitMainWorkspace({ occ, root: directory, verifierPath });
+      assert.deepEqual(await inventory(), before);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   "Gateway import refuses verified mixed PostgreSQL and SQLite backups before preparation",
   {
     skip: selected
@@ -1055,6 +1080,7 @@ test(
         url: `http://127.0.0.1:${apiPort}`,
         keyPath: state.keyPath,
         verifierPath: await profile.verifierPath(),
+        inventory: profile.inventory,
       });
     } finally {
       await rm(root, { recursive: true, force: true });
