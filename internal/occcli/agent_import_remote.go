@@ -284,11 +284,7 @@ func (app *application) remoteGatewayImport(cmd *cobra.Command, o gatewayRemoteI
 		return err
 	}
 	fields := map[string]any{"previewId": preview.ID, "expiresAt": preview.Expires, "inventoryDigest": preview.Digest, "workspaceFiles": len(preview.Inventory), "archiveDigest": preview.Archive, "imported": false}
-	// A closed stdout pipe must report the confirmed ID, not terminate on SIGPIPE.
-	brokenPipe := make(chan os.Signal, 1)
-	signal.Notify(brokenPipe, syscall.SIGPIPE)
-	defer signal.Stop(brokenPipe)
-	outputErr := app.printItems(fields, false, []column{{title: "PREVIEW", key: "previewId"}, {title: "EXPIRES", key: "expiresAt"}, {title: "FILES", key: "workspaceFiles"}, {title: "IMPORTED", key: "imported"}})
+	outputErr := app.printConfirmedGatewayImport(fields, []column{{title: "PREVIEW", key: "previewId"}, {title: "EXPIRES", key: "expiresAt"}, {title: "FILES", key: "workspaceFiles"}, {title: "IMPORTED", key: "imported"}})
 	if err == nil && outputErr == nil {
 		return nil
 	}
@@ -301,6 +297,15 @@ func (app *application) remoteGatewayImport(cmd *cobra.Command, o gatewayRemoteI
 		failures = append(failures, "could not write the confirmed preview to stdout.")
 	}
 	return fmt.Errorf("%s Do not upload again. As the initiating identity, inspect the existing preview with GET /namespaces/%s/agents/import-preview/%s on the original OCC origin", strings.Join(failures, " "), ns, preview.ID)
+}
+
+// A closed stdout pipe must return a write error while a confirmed import ID
+// is being printed. Leave signal handling for other CLI output unchanged.
+func (app *application) printConfirmedGatewayImport(fields map[string]any, columns []column) error {
+	brokenPipe := make(chan os.Signal, 1)
+	signal.Notify(brokenPipe, syscall.SIGPIPE)
+	defer signal.Stop(brokenPipe)
+	return app.printItems(fields, false, columns)
 }
 
 func gatewayFileDigest(ctx context.Context, file *os.File) (string, error) {

@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/4026f0f8-bc22-4837-a249-eb0e0df79b22
+last_updated_session: authoring-run/53916f81-070e-45ee-b4f1-ce30b0f1f339
 ---
 
 # Gateway backup check flow
@@ -115,21 +115,21 @@ After confirmation the CLI restores the terminal, exclusively creates a private 
 
 ### 6. Consent to preview, Apply or resume
 
-Upload verifies the private copy before interactive review. Confirm the target and digest with the fresh `UPLOAD` phrase. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes, not 100 or timeouts (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
+After private copy verification, confirm target and digest with the fresh `UPLOAD` phrase. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes, not 100 or timeouts (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
 
 `internal/occcli/agent_import_remote.go:remoteGatewayImport` validates the 201 envelope, inventory, Namespace, target and archive digest before retaining the ID. Stdout or cleanup failure exits nonzero: inspect stderr’s GET route as the initiator; do not upload again.
 
-Apply shows the owned inventory and history omissions. Enter omits. `internal/occcli/agent_import_apply.go:verifiedImportInstructions` checks the archive digest, resolves [declared JSON includes](#3-validate-an-unsaved-agent), checks default workspace ownership, and matches each selected file’s metadata, bytes and digest. Review the quoted text and type a fresh `ACTIVATE` phrase per file, then `APPLY`. Cancellation or expiry stops submission. Restore the terminal; save the bound receipt before posting.
+Apply shows owned inventory and history omissions; Enter omits. `internal/occcli/agent_import_apply.go:verifiedImportInstructions` verifies archive digest, [declared JSON includes](#3-validate-an-unsaved-agent), default workspace ownership and selected file metadata, bytes and digests. Review quoted text; confirm `ACTIVATE` per file, then `APPLY`, with fresh phrases. Cancellation or expiry stops submission. Restore the terminal; save the bound receipt before posting.
 
-Apply/resume: `internal/occcli/agent_import_receipt.go:sendGatewayReceipt`. Keep the original receipt. Confirmed conflicts:
+Apply/resume conflicts (`internal/occcli/agent_import_receipt.go:sendGatewayReceipt`):
 
-- **Duplicate Agent name (preview, Apply or resume):** choose an unused name and create a fresh preview. Do not replay the rejected receipt.
+- **Duplicate name (preview, Apply or resume):** use an unused Agent name and fresh preview, not the rejected receipt.
 - **Preview unavailable:** Apply a new preview with a new request ID.
 - **Choices refused:** review the current preview’s choices; confirm corrections with a new receipt.
 - **Inventory digest mismatch:** recheck the owned inventory. Do not edit the receipt or reuse mismatched evidence.
 - **Request ID bound to another plan:** reconcile original work without another Apply.
 
-Resume unconfirmed work; do not restart. For failed work, derive the initiator’s status route from validated Namespace and work IDs, never a returned URL.
+Keep the original receipt; resume unconfirmed requests. After a matching 202, the CLI exits nonzero for failed work or failed stdout. The initiator’s GET route uses validated Namespace and work IDs, never a response URL.
 
 ## Debugging and Verification
 
@@ -152,6 +152,8 @@ Resume unconfirmed work; do not restart. For failed work, derive the initiator�
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 18:57: Recover confirmed provisioning work after stdout failure. (authoring-run/53916f81-070e-45ee-b4f1-ce30b0f1f339 - f76bea77d5feb6fa102540a8cab38d8330f094c0)
 
 - 2026-12-29 17:51: Describe local archive opening. (authoring-run/4026f0f8-bc22-4837-a249-eb0e0df79b22 - eb731a20f5f4bcbb5474021e30ad7209901b19ab)
 

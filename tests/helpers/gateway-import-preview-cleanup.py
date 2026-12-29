@@ -7,6 +7,7 @@ import pty
 import re
 import select
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,86 @@ name_conflict = "An Agent with this name already exists in this Namespace. Choos
 apply_cases = ("include-activate", "include-decline", "include-decline-apply", "include-file-digest",
                "include-archive-digest", "include-file-size", "include-json5", "include-layout",
                "apply-name-conflict")
+
+
+# Each named case can exercise the same shipping command on two CLI versions.
+work_cases = {
+    f"{action}-stdout-{sink}-{fmt}": (action, sink, fmt, "matched")
+    for action in ("apply", "resume")
+    for sink in ("ok", "ebadf", "pipe")
+    for fmt in ("json", "table", "yaml")
+}
+work_cases.update({
+    f"{action}-reply-{reply}": (action, "ok", "json", reply)
+    for action in ("apply", "resume")
+    for reply in ("malformed", "mismatched", "failed", "lost", "wrong-status")
+})
+
+
+def stdout_sink(stack, sink):
+    if sink == "ebadf":
+        # fd 1 exists, but writing to its read-only descriptor fails on Linux and macOS.
+        return stack.enter_context(open(os.devnull, "rb", buffering=0))
+    if sink == "pipe":
+        reader, writer = os.pipe()
+        os.close(reader)
+        return stack.enter_context(os.fdopen(writer, "wb", buffering=0))
+    assert sink == "ok"
+    return subprocess.PIPE
+
+
+def start_cli(stack, cmd, root, scratch, stdin, stderr, stdout):
+    child = stack.enter_context(subprocess.Popen(
+        cmd, stdin=stdin, stderr=stderr, stdout=stdout, cwd=root, start_new_session=True,
+        env={"PATH": os.environ["PATH"], "HOME": str(root), "TMPDIR": str(scratch)},
+    ))
+    def stop_child():
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)  # Include any verifier still preparing the copy.
+            child.wait()
+    stack.callback(stop_child)
+    return child
+
+
+def assert_work_output(stdout, fmt, request, work, state):
+    if fmt == "json":
+        assert json.loads(stdout) == {"requestId": request, "workId": work, "status": state}
+    elif fmt == "yaml":
+        assert set(stdout.splitlines()) == {("requestId: " + request).encode(),
+                                          ("workId: " + work).encode(), ("status: " + state).encode()}
+    else:
+        header, row = stdout.splitlines()
+        assert header.split() == [b"REQUEST", b"WORK", b"STATUS"]
+        assert row.split() == [s.encode() for s in (request, work, state)]
+
+
+def assert_work_result(rc, stdout, diagnostic, *, sink, fmt, reply, request, work, state, route):
+    if reply == "matched" and sink == "ok":
+        assert rc == 0 and b"Error:" not in diagnostic
+        assert_work_output(stdout, fmt, request, work, state)
+        return
+
+    # Distinguish signal death from a normal exit that lost the validated route.
+    assert rc != -signal.SIGPIPE, "WORK_STDOUT_SIGPIPE_TERMINATION"
+    assert rc == 1 and not stdout, "WORK_EXPECTED_CLI_ERROR"
+    if reply == "matched":
+        if sink == "ebadf" and route not in diagnostic and b"bad file descriptor" in diagnostic.lower():
+            raise AssertionError("WORK_STDOUT_EBADF_WITHOUT_ROUTE")
+        assert route in diagnostic, "WORK_STDOUT_CONFIRMED_ROUTE_MISSING"
+        assert work.encode() in diagnostic and b"stdout" in diagnostic, "WORK_STDOUT_CONFIRMED_ID_MISSING"
+        assert b"keep the original receipt" in diagnostic and b"initiating actor" in diagnostic
+        assert b"original OCC origin" in diagnostic and b"--resume" not in diagnostic
+    elif reply == "failed":
+        assert route in diagnostic and b"provisioning failed" in diagnostic
+        assert b"replay does not restart failed work" in diagnostic and b"stdout" not in diagnostic
+    else:
+        assert work.encode() not in diagnostic and b"GET /" not in diagnostic
+        if reply in ("lost", "wrong-status"):
+            assert b"provisioning outcome not confirmed" in diagnostic and b"--resume" in diagnostic
+        else:
+            assert b"no matching provisioning handle" in diagnostic and b"resume the same receipt" in diagnostic
+    assert not any(raw in diagnostic.lower() for raw in
+                   (b"/dev/stdout", os.fsencode(os.devnull), b"bad file descriptor", b"broken pipe", b"http://", b"https://"))
 
 
 def stock_instructions(root, cases):
@@ -73,7 +154,17 @@ def verify(occ, archive, case, instruction=None):
     target = {"name": "cleanup-check", "model": "openai/test", "sourceId": "cs_" + str(uuid.uuid4())}
     route = "/namespaces/" + namespace + "/agents/import-preview"
     requests = []
-    applying = case in apply_cases
+    action, sink, fmt, work_reply = work_cases.get(case, (None, "ok", "json", "matched"))
+    applying = case in apply_cases or action is not None
+    work = "agent-provisioning:" + uuid.uuid4().hex
+    provision = "/namespaces/" + namespace + "/agents/provision"
+    posts = []
+
+    def private_receipt():
+        info = receipt.lstat()
+        assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o400
+        return info.st_dev, info.st_ino, receipt.read_bytes()
+
     inventory = []
     activation = case.startswith("include-")
     if activation:
@@ -97,6 +188,8 @@ def verify(occ, archive, case, instruction=None):
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Connection", "close")
+            if action and self.command == "POST":
+                self.send_header("Location", "https://example.test/private-status-marker")
             self.end_headers()
             self.wfile.write(payload)
             requests.append(self.path)
@@ -112,16 +205,32 @@ def verify(occ, archive, case, instruction=None):
                 self.reply(409, {"error": {"code": "RESOURCE_CONFLICT", "message": message}})
                 return
             if applying:
-                assert self.path == "/namespaces/" + namespace + "/agents/provision"
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                assert self.path == provision
+                self.connection.settimeout(10)
+                posted = self.rfile.read(int(self.headers["Content-Length"]))
+                body = json.loads(posted)
                 assert body == {"kind": "gatewayImport", "requestId": body["requestId"], "previewId": preview,
                                 "inventoryDigest": inventory_digest, "optionIds": ["enable"] if activation else [], "development": False}
                 assert json.loads(receipt.read_bytes())["request"] == body
                 if case == "apply-name-conflict":
                     self.reply(409, {"error": {"code": "RESOURCE_CONFLICT", "message": name_conflict}})
                 else:
-                    self.reply(202, {"data": {"provisioning": {"requestId": body["requestId"],
-                               "workId": "agent-provisioning:" + "a" * 32, "status": "queued"}}})
+                    posts.append((posted, private_receipt()))
+                    # Resume starts with a real confirmed Apply, not a manufactured receipt.
+                    replay = action == "resume" and len(posts) == 2
+                    reply = "matched" if action == "resume" and not replay else work_reply
+                    if reply == "lost":
+                        requests.append(self.path)
+                        self.close_connection = True
+                        return
+                    handle = {"requestId": body["requestId"], "workId": work, "status": "running" if replay else "queued"}
+                    if reply == "malformed":
+                        handle["workId"] = work + "/private-status-marker"
+                    elif reply == "mismatched":
+                        handle["requestId"] = "req_" + str(uuid.uuid4())
+                    elif reply == "failed":
+                        handle.update(status="failed", error={"code": "PROVISIONING_FAILED", "message": "private-status-marker"})
+                    self.reply(200 if reply == "wrong-status" else 202, {"data": {"provisioning": handle}})
                 return
             self.connection.settimeout(10)
             assert self.path == route and self.headers["Content-Type"] == "application/gzip"
@@ -165,7 +274,8 @@ def verify(occ, archive, case, instruction=None):
         master, slave = pty.openpty()
         stack.callback(os.close, master)
         stack.callback(os.close, slave)
-        fmt = case if case in ("table", "json", "yaml") else "json"
+        if case in ("table", "json", "yaml"):
+            fmt = case
         cmd = [occ, "--url", "http://127.0.0.1:" + str(server.server_port),
                "--namespace", namespace, "--service-key-file", key, "-o", fmt,
                "agent", "import", "--archive", archive, "--name", target["name"],
@@ -175,22 +285,11 @@ def verify(occ, archive, case, instruction=None):
             cmd = cmd[:cmd.index("--archive")] + ["--apply", preview, "--receipt", receipt]
             if activation:
                 cmd += ["--archive", archive]
-        output = subprocess.PIPE
         if case in ("stdout-full", "stdout-full-cleanup"):
-            output = stack.enter_context(open("/dev/full", "wb", buffering=0))
+            sink = "ebadf"
         elif case == "stdout-pipe":
-            reader, writer = os.pipe()
-            os.close(reader)
-            output = stack.enter_context(os.fdopen(writer, "wb", buffering=0))
-        child = stack.enter_context(subprocess.Popen(
-            cmd, stdin=slave, stderr=slave, stdout=output, cwd=root, start_new_session=True,
-            env={"PATH": os.environ["PATH"], "HOME": str(root), "TMPDIR": str(scratch)},
-        ))
-        def stop_child():
-            if child.poll() is None:
-                os.killpg(child.pid, signal.SIGKILL)  # Include any verifier still preparing the copy.
-                child.wait()
-        stack.callback(stop_child)
+            sink = "pipe"
+        child = start_cli(stack, cmd, root, scratch, slave, slave, stdout_sink(stack, "ok" if action == "resume" else sink))
         terminal = bytearray()
         def prompt(pattern, message):
             deadline = time.monotonic() + 60
@@ -220,11 +319,12 @@ def verify(occ, archive, case, instruction=None):
                     assert b'  | "' + instruction + b'"' in terminal, "archived instruction not displayed"
                     assert file_digest.encode() in terminal and not receipt.exists()
                     consent(b"ACTIVATE", case != "include-decline")
-            if case in ("include-activate", "include-decline-apply", "apply-name-conflict"):
+            if action or case in ("include-activate", "include-decline-apply", "apply-name-conflict"):
                 consent(b"APPLY", case != "include-decline-apply")
+                end_review = len(terminal)
                 if case != "include-decline-apply":
                     server.handle_request()
-                    expected_requests.append("/namespaces/" + namespace + "/agents/provision")
+                    expected_requests.append(provision)
         else:
             prompt(rb"Type UPLOAD ", "no stock-verified upload prompt")
             (staged,) = scratch.glob("occ-import-*")
@@ -245,6 +345,29 @@ def verify(occ, archive, case, instruction=None):
         assert not select.select([server], [], [], 0)[0], "unexpected additional request"
         assert all(os.fsencode(p) not in terminal + stdout for p in (root, archive)), "private path disclosed"
         assert key_material.encode() not in terminal + stdout, "fixture key disclosed"
+        if action:
+            (posted, original), = posts
+            request = json.loads(posted)["requestId"]
+            diagnostic = terminal[end_review:]
+            status_route = ("GET " + provision + "/" + work.replace(":", "%3A")).encode()
+            if action == "resume":
+                assert_work_result(child.returncode, stdout, diagnostic, sink="ok", fmt=fmt, reply="matched",
+                                   request=request, work=work, state="queued", route=status_route)
+                # Reuse this origin, key and file. Replay needs no interactive input or new preview.
+                cmd = cmd[:cmd.index("--apply")] + ["--resume", receipt]
+                child = start_cli(stack, cmd, root, scratch, subprocess.DEVNULL, subprocess.PIPE, stdout_sink(stack, sink))
+                server.handle_request()
+                stdout, diagnostic = child.communicate(timeout=60)
+                stdout = stdout or b""
+                assert requests == [*expected_requests, provision] and not select.select([server], [], [], 0)[0]
+                assert posts == [(posted, original), (posted, original)], "replay changed the submitted request or receipt"
+            assert private_receipt() == original, "original private receipt changed after submission"
+            assert not list(scratch.iterdir())
+            assert all(v not in stdout + diagnostic for v in
+                       (b"private-status-marker", key_material.encode(), os.fsencode(root), os.fsencode(archive)))
+            assert_work_result(child.returncode, stdout, diagnostic, sink=sink, fmt=fmt, reply=work_reply,
+                               request=request, work=work, state="running" if action == "resume" else "queued", route=status_route)
+            return
         if applying:
             assert not list(scratch.iterdir()) and (not activation or instruction not in stdout)
             if case in ("include-activate", "apply-name-conflict"):
@@ -285,7 +408,8 @@ def verify(occ, archive, case, instruction=None):
             assert (b"private backup cleanup failed" in terminal) == deny_cleanup
             assert (b"local temporary directory" in terminal) == deny_cleanup
             assert ((staged / "backup.tar.gz").is_file() if deny_cleanup else not list(scratch.iterdir()))
-            assert b"/dev/full" not in terminal and b"/dev/stdout" not in terminal
+            assert os.fsencode(os.devnull) not in terminal and b"/dev/stdout" not in terminal
+            assert b"bad file descriptor" not in terminal and b"broken pipe" not in terminal
             return
         if case == "clean":
             assert child.returncode == 0 and not list(scratch.iterdir())
@@ -324,7 +448,7 @@ if __name__ == "__main__":
         sys.exit("run the cleanup contract with Python assertions enabled")
     cases = ("clean", "json", "table", "yaml", "target", "archive", "namespace", "envelope", "cancel")
     cases += ("stdout-full", "stdout-full-cleanup", "stdout-pipe", "preview-name-conflict",
-              "preview-name-near-match") + apply_cases
+              "preview-name-near-match") + apply_cases + tuple(work_cases)
     selected = sys.argv[3:] or cases
     assert all(case in cases for case in selected)
     with tempfile.TemporaryDirectory() as tmp:

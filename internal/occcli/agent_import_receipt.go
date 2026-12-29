@@ -102,7 +102,12 @@ func (app *application) sendGatewayReceipt(client *occclient.Client, origin, ns 
 	if err := h.check(ns, b.RequestID); err != nil {
 		return err
 	}
-	return app.printItems(map[string]any{"requestId": b.RequestID, "workId": h.WorkID, "status": h.Status}, false, []column{{title: "REQUEST", key: "requestId"}, {title: "WORK", key: "workId"}, {title: "STATUS", key: "status"}})
+	fields := map[string]any{"requestId": b.RequestID, "workId": h.WorkID, "status": h.Status}
+	columns := []column{{title: "REQUEST", key: "requestId"}, {title: "WORK", key: "workId"}, {title: "STATUS", key: "status"}}
+	if err := app.printConfirmedGatewayImport(fields, columns); err != nil {
+		return fmt.Errorf("could not write confirmed provisioning work %s to stdout; keep the original receipt. %s", h.WorkID, h.statusLookup(ns))
+	}
+	return nil
 }
 
 // Project only receipt-bound identity and recorded state, never a response URL,
@@ -118,7 +123,12 @@ func (h gatewayWorkHandle) check(ns, request string) error {
 		return errors.New("no matching provisioning handle in OCC response; keep and resume the same receipt")
 	}
 	if h.Status == "failed" {
-		return fmt.Errorf("Gateway import provisioning failed; keep the receipt. As the initiating actor, inspect GET /namespaces/%s/agents/provision/%s on the original OCC origin; replay does not restart failed work", ns, strings.Replace(h.WorkID, ":", "%3A", 1))
+		return fmt.Errorf("Gateway import provisioning failed; keep the receipt. %s; replay does not restart failed work", h.statusLookup(ns))
 	}
 	return nil
+}
+
+// Only use the validated Namespace and work ID, never a server-supplied URL.
+func (h gatewayWorkHandle) statusLookup(ns string) string {
+	return fmt.Sprintf("As the initiating actor, inspect GET /namespaces/%s/agents/provision/%s on the original OCC origin", ns, strings.Replace(h.WorkID, ":", "%3A", 1))
 }

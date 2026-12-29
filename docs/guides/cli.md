@@ -128,16 +128,15 @@ occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIV
 
 Check the destination, Source and SHA-256. Type `UPLOAD` and its fresh code to send the **entire backup, including secrets**. A missing route or stock Compute refuses transfer. Do not bypass either. Preview creates no Agent.
 
-If cleanup fails after confirmation, check your private temporary directory. Use the displayed GET route to inspect the existing preview. Do not upload again.
+After confirmed preview cleanup fails, check your private temporary directory and inspect the displayed GET route. Do not reupload.
 
-Use `--apply PREVIEW_ID --receipt NEW_FILE` at the same destination before expiry. Add `--development` only for development provisioning. Review history omissions and files; Enter omits. To activate instructions, supply the matching `--archive`, read the quoted contents and type each file’s fresh `ACTIVATE` phrase. Confirm with the final `APPLY` phrase and code.
-Review ends at preview expiry, not the HTTP timeout.
+Use `--apply PREVIEW_ID --receipt NEW_FILE` at the same destination. Review ends at preview expiry, not the HTTP timeout. Add `--development` only for development provisioning. Review history omissions and files; Enter omits. For activation, supply the matching `--archive`, read the quoted instructions and type each file’s fresh `ACTIVATE` phrase. Confirm with `APPLY` and its code.
 
-The CLI saves a private receipt before provisioning. After an uncertain reply,
-use `--resume FILE` with the original destination and key, not a new Apply.
-For confirmed failed work, keep the receipt and read the displayed status route
-as the initiating actor. Replay does not restart the job.
-See [transfer and receipt handling](../flows/gateway-import.md#6-consent-to-preview-apply-or-resume).
+Keep the private receipt saved before provisioning. Uncertain reply: use `--resume FILE`
+with the original destination and key, not a new Apply. Failed work or failed stdout
+after confirmation: as the initiating actor, inspect stderr’s GET route on the
+original OCC origin. Replay does not restart failed work.
+See [receipt handling](../flows/gateway-import.md#6-consent-to-preview-apply-or-resume).
 
 ## Install the CLI and start a local stack
 
