@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-29"
-last_updated_session: "authoring-run/25c9e288-1263-4211-93b9-ff8d325c22da"
+last_updated_session: "authoring-run/c1276a2f-cf6a-4f2d-b069-84ea1fef9fd1"
 ---
 
 # Agent provisioning flow
@@ -88,7 +88,7 @@ Before queueing, OCC validates Namespace repository selections. Like Agent creat
 
 OCC stores the request and fingerprint in `agent_provisioning_work`, then queues `controller_work` with `work_kind = 'provisioning'`. For the same actor, Namespace and request ID, identical inputs return existing work; changed inputs conflict.
 
-Gateway import accepts a preview reference. If its owner refuses the choices, reopen the current preview and submit the choices it offers. Refusal does not spend the preview. Shipped Drivers cannot supply protected selection; Apply refuses rather than provisioning an empty Agent.
+Gateway import checks for committed work under the Namespace lock before selection and again if Compute refuses. Only a current matching preview permits corrected choices. [PostgreSQL](../../packages/occ/src/state/postgres-provisioning.ts) checks consumption, preview expiry and staging retention on lookup and again when admission spends the preview. If unavailable, Apply requires a new preview and request ID. Bundled Compute Drivers cannot supply protected selection.
 
 `202`: `data.provisioning` gives the work ID and status URL. Public progress includes result IDs and safe errors, never input values or backend credentials.
 
@@ -168,11 +168,11 @@ Requests have no delete API; Agent deletion removes its requests. Agent-less req
 
 ## Debugging and Verification
 
-- `tests/integration/postgres-agent-provisioning-import.test.ts` checks cleanup after a lost reply and after receipt but before OCC records the Configuration.
+- [Import recovery cases](../../tests/integration/postgres-agent-provisioning-import-recovery.test.ts) cover Apply expiry, exact replay and Configuration cleanup.
 - Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). Before handoff, POST an empty body to its `/retry` URL. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
 - Configuration compensation rechecks the initiator, Namespace, transactional IAM, selected Driver and live claim. It reads no staging or Sources.
 - Status skips repository, Plugin, image, Compute and Harness admission checks. For Source-backed jobs, it checks the ready Namespace Source, TokenService owner, selected Sandbox and exact caller and existing Agent grants. Forward retry revalidates the plan, including Agent repositories before lifecycle checks.
-- After Source retirement, the initiator can read or replay cleanup-only imports. For terminal expiry, GET, exact replay and retry without a recoverable Configuration effect use the saved deadline marker. Without it, OCC matches the saved rejection code and exact expiry guidance for that Agent state. These paths check Driver identities and current grants, not Compute credential methods. Before the first write, they check grants on the saved Source references even after retirement. With a retained Agent, OCC checks its Source grant. Retry checks lifecycle before returning expiry; it does not requeue the job. Deleted Sources or ServiceAccounts on other failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry within the recovery rules above. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
+- After Source retirement, the initiator can read or replay cleanup-only imports. For permanent deadline rejection without a recoverable Configuration effect, GET, exact replay and retry use the [worker’s saved deadline marker](../../packages/occ/src/agent-provisioning-worker.ts), not the error message. These paths check Driver identities and current grants, not Compute credential methods. Before the first write, they check grants on the saved Source references even after retirement. With a retained Agent, OCC checks its Source grant. Retry checks lifecycle before returning expiry; it does not requeue the job. Deleted Sources or ServiceAccounts on other failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry within the recovery rules above. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
 - Inspect `worker.completed`, `worker.error`, the `agent_provisioning` work metric and PostgreSQL job state (`occ.controller_work`, `occ.agent_provisioning_work`).
 - `tests/integration/postgres-agent-provisioning.test.ts` covers persisted admission, deduplication, safe retry, retained outputs and authorization.
 - Console tests cover channel Source selection, reuse after failure and deployment navigation. The Kubernetes fixture proves Driver handoff, not native enrollment, model execution or Slack replies.
@@ -191,6 +191,8 @@ Requests have no delete API; Agent deletion removes its requests. Agent-less req
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 06:41: Distinguish expired Apply from correctable choices and trace terminal deadline reads. (authoring-run/c1276a2f-cf6a-4f2d-b069-84ea1fef9fd1 - 25bbfd8c2c40da64cb5f601c45cf77b8046d0d0f)
 
 - 2026-12-29 05:02: Trace retry refusal after terminal import expiry. (authoring-run/25c9e288-1263-4211-93b9-ff8d325c22da - b1bdf31886970b740324ff54ec125190578d5029)
 

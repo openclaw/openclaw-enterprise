@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -15,7 +16,7 @@ import { assertApiError } from "../helpers/api-error.ts";
 import { controllerIAMConfiguration } from "../helpers/default-users-iam.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { makeWorkDue } from "../helpers/postgres-worker-revision-queue.ts";
-import { waitFor } from "../helpers/wait-for.ts";
+import { callbackGate, waitFor, within } from "../helpers/wait-for.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   createFixture,
@@ -23,6 +24,7 @@ import {
   provisioningError,
   provisioningBody,
   readPendingEffect,
+  refuseProvisioningWithoutGatewayRouting,
   required,
   storedProvisioningCounts,
   type WorkerEvent,
@@ -36,6 +38,7 @@ interface ImportFixtureOptions {
   unsupported?: boolean;
   leaseDurationMs?: number;
   retentionSeconds?: number;
+  previewSeconds?: number;
   gatewayClient?: ReturnType<typeof workspaceGatewayClient>;
   retryMemberNamespace?: string;
 }
@@ -46,6 +49,7 @@ async function prepareImport(
     unsupported = false,
     leaseDurationMs = 30_000,
     retentionSeconds = 10,
+    previewSeconds = retentionSeconds,
     gatewayClient,
     retryMemberNamespace,
   }: ImportFixtureOptions = {},
@@ -91,14 +95,15 @@ async function prepareImport(
   const installationId = required(
     await fixture.state.read((s) => s.installations.getInstallation()),
   ).id;
-  const deadline = required(
+  const deadlines = required(
     (
-      await fixture.pool.query<{ at: Date }>(
-        "SELECT clock_timestamp() + $1::int * interval '1 second' AS at",
-        [retentionSeconds],
+      await fixture.pool.query<{ expires: Date; retained: Date }>(
+        `SELECT at + $1::int * interval '1 second' AS expires,
+                at + $2::int * interval '1 second' AS retained FROM (SELECT clock_timestamp() AS at) t`,
+        [previewSeconds, retentionSeconds],
       )
     ).rows[0],
-  ).at.toISOString();
+  );
   const preview = {
     installationId,
     namespaceId: ns,
@@ -106,8 +111,8 @@ async function prepareImport(
     sourceId,
     previewId: "preview:" + randomUUID(),
     restoreId: randomUUID(),
-    expiresAt: deadline,
-    stagingRetainedUntil: deadline,
+    expiresAt: deadlines.expires.toISOString(),
+    stagingRetainedUntil: deadlines.retained.toISOString(),
     name: "Import recovery",
     inventoryDigest: "d".repeat(64),
     compute: { id: compute.id, implementation: compute.implementation },
@@ -255,6 +260,15 @@ test(
     };
     const send = (optionIds: string[]) =>
       fixture.request("POST", provision, { body: { ...body, optionIds } });
+    const mismatched = await fixture.request("POST", provision, {
+      body: { ...body, inventoryDigest: "f".repeat(64) },
+    });
+    assertApiError(mismatched, 409, "RESOURCE_CONFLICT");
+    assert.equal(
+      provisioningError(mismatched).message,
+      "No current confirmed Gateway import matches this request.",
+    );
+
     const malformed = await send(["omit/2"]);
     assertApiError(malformed, 400, "INVALID_REQUEST");
     assert.ok(provisioningError(malformed).details?.some(({ path }) => path === "/optionIds/0"));
@@ -296,6 +310,170 @@ test(
       "Compute refused this Gateway import selection. Reopen the current preview and submit the choices it offers.",
       "selection refusal must tell the operator how to submit current choices without exposing staging",
     );
+  },
+);
+
+// Observe the unspent row independently of the OCC lookup. A missing row, timeout or
+// early refusal cannot stand in for the database deadline or for reaching the named phase.
+async function expiredApply(
+  t: TestContext,
+  phase: "initial lookup" | "selection refusal" | "atomic consume",
+) {
+  const refusedInFlight = phase === "selection refusal";
+  const { fixture, compute, backend, preview, ns, body, provision } = await prepareImport(t, {
+    previewSeconds: refusedInFlight ? 4 : phase === "initial lookup" ? 1 : 8,
+    retentionSeconds: refusedInFlight ? 8 : 90,
+  });
+  const reached = callbackGate(phase);
+  const release = Promise.withResolvers<void>();
+  let selections = 0;
+  const select = required(compute.selectInitialStateWorkspace).bind(compute);
+  compute.selectInitialStateWorkspace = async (...args) => {
+    selections++;
+    if (refusedInFlight) {
+      reached.resolve();
+      await release.promise;
+      throw new Error("Protected staging item: workspace/private.md");
+    }
+    return select(...args);
+  };
+  if (phase === "atomic consume") {
+    // Block the real preflight after Compute returned a valid manifest, not inside selection.
+    const validate = backend.driver.validate.bind(backend.driver);
+    backend.driver.validate = async (configuration) => {
+      await validate(configuration);
+      reached.resolve();
+      await release.promise;
+    };
+  }
+  const send = async () => {
+    const response = await fixture.request("POST", provision, { body });
+    if (response.status === 202) {
+      const accepted = fixture.readResponse(AgentProvisioningResponse, response);
+      fixture.cancelQueuedWorkAtTeardown(
+        accepted.data.provisioning.workId,
+        "Unexpected admission after expiry",
+      );
+    }
+    return response;
+  };
+  const pending = phase === "initial lookup" ? undefined : send();
+  try {
+    if (pending) {
+      await reached.reached();
+    }
+    await waitFor(
+      "the unspent preview to reach its first database deadline",
+      async () => {
+        const { rows } = await fixture.pool.query<{
+          unspent: boolean;
+          preview_live: boolean;
+          staging_live: boolean;
+        }>(
+          `SELECT consumed_at IS NULL AS unspent, expires_at > clock_timestamp() AS preview_live,
+                  staging_retained_until > clock_timestamp() AS staging_live
+           FROM occ.gateway_import_previews
+           WHERE installation_id=$1 AND namespace_id=$2 AND actor_id=$3 AND preview_id=$4`,
+          [preview.installationId, ns, preview.actorId, preview.previewId],
+        );
+        const row = required(rows[0], "the exact preview row must still exist");
+        assert.equal(row.unspent, true);
+        // The producer never retains staging for less time than the preview is valid.
+        // On refusal, release only after staging itself has expired. For the other
+        // phases, isolate preview expiry while the same staging is still retained.
+        if (refusedInFlight) {
+          assert.ok(row.staging_live || !row.preview_live);
+          return (!row.preview_live && !row.staging_live) || undefined;
+        }
+        assert.equal(row.staging_live, true, "staging must still be retained");
+        return !row.preview_live || undefined;
+      },
+      { timeoutMs: 15_000, intervalMs: 100 },
+    );
+  } finally {
+    release.resolve();
+    await pending;
+  }
+  const response = await (pending ?? send());
+  assertApiError(response, 409, "RESOURCE_CONFLICT");
+  assert.equal(selections, phase === "initial lookup" ? 0 : 1);
+  assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 0, agents: 0 });
+  const error = provisioningError(response);
+  assert.equal(error.details, undefined);
+  assert.equal(
+    error.message,
+    "The confirmed Gateway import preview is unavailable. Obtain a new preview and submit it with a new request ID.",
+    phase + " must direct the operator to a new preview and request ID",
+  );
+}
+
+test(
+  "Apply requires a new preview when the confirmation expired before lookup",
+  options,
+  async (t) => {
+    await expiredApply(t, "initial lookup");
+  },
+);
+
+test(
+  "Apply requires a new preview when staging expires during a refused selection",
+  options,
+  async (t) => {
+    await expiredApply(t, "selection refusal");
+  },
+);
+
+test(
+  "Apply requires a new preview when confirmation expires after successful selection",
+  options,
+  async (t) => {
+    await expiredApply(t, "atomic consume");
+  },
+);
+
+test(
+  "a refused in-flight selection replays the exact import committed by another Apply",
+  options,
+  async (t) => {
+    const { fixture, compute, ns, body, provision } = await prepareImport(t, {
+      retentionSeconds: 60,
+    });
+    const reached = callbackGate("the first exact Apply to enter selection");
+    const release = Promise.withResolvers<void>();
+    let selections = 0;
+    const select = required(compute.selectInitialStateWorkspace).bind(compute);
+    compute.selectInitialStateWorkspace = async (...args) => {
+      if (++selections === 1) {
+        reached.resolve();
+        await release.promise;
+        throw new Error("Protected staging is gone");
+      }
+      return select(...args);
+    };
+    const send = () => fixture.request("POST", provision, { body });
+    const pending = send();
+    let accepted;
+    try {
+      await reached.reached();
+      const response = await within(
+        send(),
+        "a competing Apply must not wait on protected selection",
+      );
+      assert.equal(response.status, 202);
+      accepted = fixture.readResponse(AgentProvisioningResponse, response).data.provisioning;
+      fixture.cancelQueuedWorkAtTeardown(accepted.workId, "Concurrent Apply case complete");
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    const replay = await pending;
+    assert.equal(replay.status, 202, "committed exact work takes priority over spent staging");
+    assert.deepEqual(
+      fixture.readResponse(AgentProvisioningResponse, replay).data.provisioning,
+      accepted,
+    );
+    assert.equal(selections, 2);
+    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 1, agents: 0 });
   },
 );
 
@@ -1294,8 +1472,10 @@ async function retiredSourceBeforeWrite(t: TestContext, operation: "status" | "r
   assert.equal(terminal.record.status, "failed");
   assert.equal(terminal.record.progress.importCleanupOnly, undefined);
   assert.equal(terminal.record.progress.importSender, undefined);
+  assert.equal(terminal.record.progress.importDeadlineReached, true);
   assert.equal(f.calls("POST").length, 0);
   const before = await f.status();
+  assert.equal(Object.hasOwn(before, "importDeadlineReached"), false);
   assert.equal(before.workId, f.workId);
   assert.deepEqual(before.error, {
     code: "PROVISIONING_REJECTED",
@@ -1366,6 +1546,50 @@ test(
   options,
   async (t) => {
     await retiredSourceBeforeWrite(t, "replay");
+  },
+);
+
+test(
+  "an earlier Compute refusal does not become a terminal expiry read when staging expires",
+  options,
+  async (t) => {
+    const f = required(await admitted(t, { gatewayClient: workspaceGatewayClient() }));
+    const validate = required(f.compute.validateAgentProvisioning);
+    refuseProvisioningWithoutGatewayRouting(f.compute);
+    const failed = await f.pass();
+    assert.equal(failed.gatewayRestoreExpired, undefined);
+    assert.equal(failed.record.status, "failed");
+    assert.equal(failed.work?.state, "failed_permanent");
+    assert.equal(failed.work.reasonCode, "PROVISIONING_REJECTED");
+    assert.equal(failed.record.progress.importDeadlineReached, undefined);
+    assert.deepEqual(failed.record.progress.error, {
+      code: "PROVISIONING_REJECTED",
+      message: "The Compute Driver cannot provision this execution mode or gateway configuration.",
+    });
+    f.compute.validateAgentProvisioning = validate;
+    assert.equal(
+      (await f.fixture.request("DELETE", `/namespaces/${f.ns}/credential-sources/${f.sourceId}`))
+        .status,
+      204,
+    );
+    assert.equal(
+      await f.fixture.state.read((s) => s.credentialSources.findCredentialSource(f.ns, f.sourceId)),
+      undefined,
+    );
+    await f.expire();
+    const before = await f.job();
+    for (const response of [
+      await f.fixture.request("GET", f.url),
+      await f.fixture.request("POST", f.provision, { body: f.body }),
+      await f.retry(),
+    ]) {
+      assertApiError(response, 409, "RESOURCE_CONFLICT");
+      assert.equal(
+        provisioningError(response).message,
+        `Credential source ${f.sourceId}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`,
+      );
+    }
+    assert.deepEqual(await f.job(), before, "ordinary rejection remains terminal");
   },
 );
 
