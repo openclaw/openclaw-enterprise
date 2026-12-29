@@ -59,7 +59,7 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
   ) => requirement(iamAction, resourceKind, scope, condition);
 
   if (isAgentAutomationOperation(operationId)) {
-    return [primary(), requirement("administer", "agent", "requested", "service_api_key")];
+    return [primary(), requirement("manage_automations", "agent", "requested", "service_api_key")];
   }
   switch (operationId) {
     case "getNamespaceAuditCapturePolicy":

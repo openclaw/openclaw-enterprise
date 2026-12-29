@@ -33867,6 +33867,7 @@
                                                 { "const": "administer", "type": "string" },
                                                 { "const": "read_logs", "type": "string" },
                                                 { "const": "manage_policy", "type": "string" },
+                                                { "const": "manage_automations", "type": "string" },
                                                 { "const": "read_audit", "type": "string" },
                                                 { "const": "publish_plugins", "type": "string" },
                                                 { "const": "read_audit_content", "type": "string" },
@@ -36787,7 +36788,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/automations": {
       "get": {
-        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "listAgentAutomations",
         "parameters": [
           {
@@ -36943,7 +36944,7 @@
         "x-openclaw-permissions": [
           { "action": "operate", "resourceKind": "agent", "scope": "requested" },
           {
-            "action": "administer",
+            "action": "manage_automations",
             "condition": "service_api_key",
             "resourceKind": "agent",
             "scope": "requested"
@@ -36951,7 +36952,7 @@
         ]
       },
       "post": {
-        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "createAgentAutomation",
         "parameters": [
           {
@@ -37183,7 +37184,7 @@
         "x-openclaw-permissions": [
           { "action": "operate", "resourceKind": "agent", "scope": "requested" },
           {
-            "action": "administer",
+            "action": "manage_automations",
             "condition": "service_api_key",
             "resourceKind": "agent",
             "scope": "requested"
@@ -37193,7 +37194,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/automations/{automationId}": {
       "delete": {
-        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "deleteAgentAutomation",
         "parameters": [
           {
@@ -37324,7 +37325,7 @@
         "x-openclaw-permissions": [
           { "action": "operate", "resourceKind": "agent", "scope": "requested" },
           {
-            "action": "administer",
+            "action": "manage_automations",
             "condition": "service_api_key",
             "resourceKind": "agent",
             "scope": "requested"
@@ -37332,7 +37333,7 @@
         ]
       },
       "get": {
-        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "getAgentAutomation",
         "parameters": [
           {
@@ -37482,7 +37483,7 @@
         "x-openclaw-permissions": [
           { "action": "operate", "resourceKind": "agent", "scope": "requested" },
           {
-            "action": "administer",
+            "action": "manage_automations",
             "condition": "service_api_key",
             "resourceKind": "agent",
             "scope": "requested"
@@ -37490,7 +37491,7 @@
         ]
       },
       "patch": {
-        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "updateAgentAutomation",
         "parameters": [
           {
@@ -37729,7 +37730,7 @@
         "x-openclaw-permissions": [
           { "action": "operate", "resourceKind": "agent", "scope": "requested" },
           {
-            "action": "administer",
+            "action": "manage_automations",
             "condition": "service_api_key",
             "resourceKind": "agent",
             "scope": "requested"
@@ -37739,7 +37740,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/automations/{automationId}/runs": {
       "get": {
-        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs administer permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "listAgentAutomationRuns",
         "parameters": [
           {
@@ -37907,7 +37908,7 @@
         "x-openclaw-permissions": [
           { "action": "operate", "resourceKind": "agent", "scope": "requested" },
           {
-            "action": "administer",
+            "action": "manage_automations",
             "condition": "service_api_key",
             "resourceKind": "agent",
             "scope": "requested"
@@ -56590,6 +56591,7 @@
                                     { "const": "administer", "type": "string" },
                                     { "const": "read_logs", "type": "string" },
                                     { "const": "manage_policy", "type": "string" },
+                                    { "const": "manage_automations", "type": "string" },
                                     { "const": "read_audit", "type": "string" },
                                     { "const": "publish_plugins", "type": "string" },
                                     { "const": "read_audit_content", "type": "string" },
@@ -56763,6 +56765,7 @@
                             { "const": "administer", "type": "string" },
                             { "const": "read_logs", "type": "string" },
                             { "const": "manage_policy", "type": "string" },
+                            { "const": "manage_automations", "type": "string" },
                             { "const": "read_audit", "type": "string" },
                             { "const": "publish_plugins", "type": "string" },
                             { "const": "read_audit_content", "type": "string" },
@@ -56850,6 +56853,7 @@
                                   { "const": "administer", "type": "string" },
                                   { "const": "read_logs", "type": "string" },
                                   { "const": "manage_policy", "type": "string" },
+                                  { "const": "manage_automations", "type": "string" },
                                   { "const": "read_audit", "type": "string" },
                                   { "const": "publish_plugins", "type": "string" },
                                   { "const": "read_audit_content", "type": "string" },
@@ -57187,6 +57191,7 @@
                                   { "const": "administer", "type": "string" },
                                   { "const": "read_logs", "type": "string" },
                                   { "const": "manage_policy", "type": "string" },
+                                  { "const": "manage_automations", "type": "string" },
                                   { "const": "read_audit", "type": "string" },
                                   { "const": "publish_plugins", "type": "string" },
                                   { "const": "read_audit_content", "type": "string" },

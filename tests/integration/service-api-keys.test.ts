@@ -467,7 +467,7 @@ test("service API keys authenticate scoped automation without replacing sessions
     };
     const targets = [id, `agt_${randomUUID()}`];
     async function assertCronDenied(
-      action: "administer" | "operate",
+      action: "manage_automations" | "operate",
       credentials: Record<string, string>,
       restrictionIds: string[],
     ) {
@@ -504,20 +504,29 @@ test("service API keys authenticate scoped automation without replacing sessions
         }
       }
     }
-    // The key has operate. Even the administrator's cookie cannot supply administer.
-    await assertCronDenied("administer", { ...headers, cookie: session.cookie }, []);
-    assert.equal((await request("GET", base, { headers: {} })).status, 401);
-    const foreign = base.replace(namespaceId, stringField(tenantB.data, "id"));
-    assert.equal((await request("GET", foreign, { headers })).status, 403);
-    // The same verified key can now learn that there is no running revision.
-    const { role, binding } = grantRole(policy, principal.id, {
+    // An existing key with both administer and operate still needs explicit opt-in.
+    const legacy = grantRole(policy, principal.id, {
       id: "cron-admin",
       namespaceId,
       permissions: { agent: ["administer"] },
     });
     try {
+      await assertCronDenied("manage_automations", { ...headers, cookie: session.cookie }, []);
+    } finally {
+      policy.bindings.splice(policy.bindings.indexOf(legacy.binding), 1);
+      policy.roles.splice(policy.roles.indexOf(legacy.role), 1);
+    }
+    assert.equal((await request("GET", base, { headers: {} })).status, 401);
+    const foreign = base.replace(namespaceId, stringField(tenantB.data, "id"));
+    assert.equal((await request("GET", foreign, { headers })).status, 403);
+    // A Namespace-wide grant makes the second authorization check apply to absent IDs too.
+    const { role, binding } = grantRole(policy, principal.id, {
+      id: "cron-management",
+      namespaceId,
+      permissions: { agent: ["manage_automations"] },
+    });
+    try {
       assert.equal((await request("GET", base, { headers })).status, 503);
-      // Namespace-wide administer alone must not reveal whether the requested Agent exists.
       restrict(policy, "read", "agent", { namespaceId });
       const restriction = restrict(policy, "operate", "agent", { namespaceId });
       await assertCronDenied("operate", headers, [restriction.id]);

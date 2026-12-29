@@ -242,7 +242,7 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
     const resource: ResourceRef = { kind: "agent", id: agentId, namespaceId };
     // Check both permissions before looking up the Agent, including when it does not exist.
     if (action === "service_automation") {
-      await authorize(principalId, "administer", resource);
+      await authorize(principalId, "manage_automations", resource);
       action = "operate";
     }
     if (action === "browser") {
