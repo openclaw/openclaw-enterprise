@@ -129,6 +129,9 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"0<x && (elapsed) > (sample() != limit).",
 		"0<x && ticks > (cycles >> 2).",
 		"0<x && ticks > (base ** +.25e-2).",
+		"0<x && (elapsed > timeout + 2).",
+		"low<sample || (rate >= max(base, drift) ** 2).",
+		"min<load && ((ticks) > (delay + (offset * 2)) / count).",
 	} {
 		if hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("omitted comparison %q", input)
@@ -191,6 +194,11 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"0<x && elapsed > (max(base,,2)).",
 		"0<x && elapsed > (timeout ** 2 < limit).",
 		"0<x && (elapsed > (timeout ** 2).",
+		"0<x && (elapsed > timeout + ).",
+		"0<x && (elapsed > timeout + 2",
+		"0<x && (elapsed > timeout + 2). Later: <details open>.",
+		"0<x && (elapsed > timeout + 2 < maximum).",
+		"0<x && (elapsed > max(base,)).",
 	} {
 		if !hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("did not omit markup %q", input)

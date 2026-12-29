@@ -112,6 +112,17 @@ export const workspaceSpanExpected = {
   omit: [...workspaceProseExpected.omit, "memory/zzzzzz-later.txt", "memory/zzzzzz-missing.txt"],
 };
 
+export const workspaceGroupExpected = {
+  activate: [...workspaceSpanExpected.activate],
+  copy: [
+    ...workspaceSpanExpected.copy,
+    ["memory/zzzzzzz-arithmetic.txt", "imported/zzzzzzz-arithmetic.txt"],
+    ["memory/zzzzzzz-call.txt", "imported/zzzzzzz-call.txt"],
+    ["memory/zzzzzzz-nested.txt", "imported/zzzzzzz-nested.txt"],
+  ],
+  omit: [...workspaceSpanExpected.omit, "memory/zzzzzzz-later.txt", "memory/zzzzzzz-missing.txt"],
+};
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -460,6 +471,32 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       isDeepStrictEqual(
         JSON.parse(spanResult.stdout),
         expectedReport(spanFiles, workspaceSpanExpected),
+      ),
+    );
+
+    // Change only the workspace after the span archive passes. Keep each
+    // comparison separate so an unrelated exclusion cannot mask its result.
+    stage = "group setup";
+    const groupFiles = new Map(spanFiles);
+    for (const [name, body] of [
+      ["memory/zzzzzzz-arithmetic.txt", "0<x && (elapsed > timeout + 2).\n"],
+      ["memory/zzzzzzz-call.txt", "low<sample || (rate >= max(base, drift) ** 2).\n"],
+      ["memory/zzzzzzz-later.txt", "0<x && (elapsed > timeout + 2). Later: <details open>.\n"],
+      ["memory/zzzzzzz-missing.txt", "0<x && (elapsed > timeout + ).\n"],
+      ["memory/zzzzzzz-nested.txt", "min<load && ((ticks) > (delay + (offset * 2)) / count).\n"],
+    ]) {
+      groupFiles.set(name, { body, mode: 0o600 });
+      await writeFile(join(workspace, name), body, { flag: "wx", mode: 0o600 });
+    }
+    stage = "group capture";
+    const group = await capture(source, home, "conformance-group.tar.gz", original);
+    stage = "group review";
+    const groupResult = await review(home, group);
+    assert.equal(groupResult.stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(groupResult.stdout),
+        expectedReport(groupFiles, workspaceGroupExpected),
       ),
     );
   } catch {

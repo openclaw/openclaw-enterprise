@@ -463,7 +463,6 @@ func reviewPairedTail(data []byte) bool {
 	if !take(">=") && !take(">") {
 		return false
 	}
-	comparisonDepth := depth
 operand:
 	for {
 		skipSign()
@@ -474,7 +473,9 @@ operand:
 		if !term(reviewBoundName) {
 			return false
 		}
-		for depth > comparisonDepth {
+		// The bound continues inside any open group, including one that
+		// started before the comparison operator.
+		for depth > 0 {
 			switch {
 			case take(")"):
 				depth--
@@ -498,10 +499,7 @@ operand:
 				continue operand
 			}
 		}
-		for depth > 0 && take(")") {
-			depth--
-		}
-		return depth == 0
+		return true
 	}
 }
 
