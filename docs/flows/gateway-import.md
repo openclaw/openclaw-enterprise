@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/51dede9e-f117-448a-bf88-07156ad5f1be
+last_updated_session: authoring-run/17337de2-1171-46ab-9429-61119cf73607
 ---
 
 # Gateway backup check flow
@@ -190,10 +190,11 @@ Cleanup precedes output. Review does not select or restore any file.
   sign and at least one exponent digit. A single underscore can separate
   digits, as in `0<x && (margin >= -.12_50E+3)`. Parentheses can wrap the
   second comparison or its operands. Punctuation can follow a complete bound,
-  as in `0<x && delay >= 1e-3: check the queue`. Inside a parenthesized
-  bound, review reads adjacent operator characters between operands without
-  evaluating the expression. It accepts `(timeout ** 2)`, but not `(timeout **)`.
-  Each group must close before the end of the bound.
+  as in `0<x && delay >= 1e-3: check the queue`. When a group wraps the comparison or its right
+  operand, review reads the bound through the closing parenthesis. Both
+  `(elapsed > timeout + 2)` and `elapsed > (timeout ** 2)` qualify.
+  An operator without a following operand or a missing closing parenthesis
+  does not qualify.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -268,6 +269,10 @@ checks provider-side validity or compares runtime image versions.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 03:18: Combine grouped workspace comparisons with Gateway import preparation. (authoring-run/17337de2-1171-46ab-9429-61119cf73607 - f8b7fb824a8125f4f59183d3e7791c85a972088a)
+
+- 2026-12-29 02:38: Read the entire bound inside a grouped comparison. (authoring-run/63209f77-6b54-43b2-a0b9-ff9d850c1dee - b5c65be0081f38f654c5d1ba837907d053e1652d)
 
 - 2026-12-29 01:47: Combine workspace operator review with Gateway import preparation. (authoring-run/51dede9e-f117-448a-bf88-07156ad5f1be - 2ac30a88a10ce30a74f552d4a08b678eb2cfbbe4)
 
