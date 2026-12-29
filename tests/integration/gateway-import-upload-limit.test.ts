@@ -24,9 +24,11 @@ import {
   type FixtureRequest,
 } from "./occ-api-injected-fixture.ts";
 
-async function previewFixture(t: TestContext, namespaceName: string) {
+type PreviewOptions = Pick<Parameters<typeof createInjectedControllerFixture>[0], "modelOptions">;
+
+async function previewFixture(t: TestContext, namespaceName: string, options: PreviewOptions = {}) {
   const fixture = await createInjectedControllerFixture(
-    { computeDriver: createProvisioningCapableComputeDriver() },
+    { ...options, computeDriver: createProvisioningCapableComputeDriver() },
     {
       wrapPlatformState: (state) => state,
       invokeApplication(factory, { backendSummaries, ...options }) {
@@ -58,10 +60,12 @@ async function previewFixture(t: TestContext, namespaceName: string) {
 }
 
 test("Gateway destination commitments round-trip the reviewed Source and Sandbox", async (t) => {
-  const { fixture, namespace, source } = await previewFixture(t, "preview-binding");
+  const model = await modelAdmission(t);
+  const { fixture, namespace, source } = await previewFixture(t, "preview-binding", {
+    modelOptions: model.options,
+  });
   const controller = fixture.controller;
   assert.ok(controller && fixture.platformState);
-  const model = await modelAdmission(t);
   model.install(controller);
   const sandbox = controller.selectedDriver("sandbox");
   const stored = await fixture.platformState.read((state) =>
