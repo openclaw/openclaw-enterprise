@@ -128,7 +128,10 @@ interface ProvisioningRequestDependencies {
     ControllerAuthority,
     "authorize" | "canRead" | "authorizeAgentPrincipal" | "holdAuthority"
   >;
-  readonly runtimeCredentials: Pick<AgentRuntimeCredentials, "runtimeCredentialComputeDriver">;
+  readonly runtimeCredentials: Pick<
+    AgentRuntimeCredentials,
+    "selectedComputeDriver" | "runtimeCredentialComputeDriver"
+  >;
   readonly settings: Pick<
     ConfigurationOperations,
     "selectedDriver" | "validateConfigurationContent" | "authorizeBindings"
@@ -313,7 +316,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         return replay;
       }
       // Never disclose provider errors that might contain inventory or staging details.
-      throw new ResourceStateConflictError("Compute refused this Gateway import selection.");
+      throw new ResourceStateConflictError(
+        "Compute refused this Gateway import selection. Reopen the current preview and submit the choices it offers.",
+      );
     }
     const configuration = normalizeProvisioningConfiguration(preview.configuration);
     if (
@@ -1060,7 +1065,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       // Compensation reads neither staging nor Sources; it cannot admit any forward operation.
       return;
     }
-    const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
+    const compute = terminalExpiryRead
+      ? runtimeCredentials.selectedComputeDriver()
+      : runtimeCredentials.runtimeCredentialComputeDriver("provision");
     await admitNetworkProxy(
       compute,
       plan.networkProxy,
@@ -1083,7 +1090,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       acceptedDrivers.configuration !== configurationDriver.id ||
       acceptedDrivers.iam !== dependencies.selectedIAM().id ||
       compute.validateAgentProvisioning === undefined ||
-      compute.getAgentRuntimeCredentialStatus === undefined ||
+      (!terminalExpiryRead && compute.getAgentRuntimeCredentialStatus === undefined) ||
       (!restore &&
         (configurationDriver.createExact === undefined ||
           configurationDriver.inspectExact === undefined))
@@ -1288,16 +1295,25 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     }
     // Retry repeats the full check, native support, plugin policy, the Compute plan and Harness
     // authentication checks included, after its lifecycle checks.
+    // Exact replay reads the same terminal result as GET. A different failure does not
+    // become an expiry result just because staging has since expired.
+    const { importDeadlineReached, error } = found.record.progress;
+    const savedError = asRecord(error);
+    const terminalExpiryRead =
+      operation !== "retry" &&
+      found.gatewayRestoreExpired === true &&
+      found.record.status === "failed" &&
+      found.work?.state === "failed_permanent" &&
+      found.work.reasonCode === "PROVISIONING_REJECTED" &&
+      (importDeadlineReached === true ||
+        // Workers before the deadline marker saved an exact code and Agent-specific guidance.
+        (importDeadlineReached === undefined &&
+          savedError?.code === "PROVISIONING_REJECTED" &&
+          savedError.message === gatewayImportExpiryGuidance(found.record.agentId)));
+    const readOperation = terminalExpiryRead ? "status" : operation;
     await authorizeProvisioningRecord(state, principalId, found.record, {
-      ...(operation === "replay" ? { replayOnly: true } : { statusRead: operation }),
-      // A different failure does not become an expiry result as the job ages.
-      terminalExpiryRead:
-        operation !== "retry" &&
-        found.gatewayRestoreExpired === true &&
-        found.record.status === "failed" &&
-        found.work?.state === "failed_permanent" &&
-        found.work.reasonCode === "PROVISIONING_REJECTED" &&
-        asRecord(found.record.progress.error)?.message === gatewayImportExpiryGuidance(),
+      ...(readOperation === "replay" ? { replayOnly: true } : { statusRead: readOperation }),
+      terminalExpiryRead,
       cleanupOnly: Boolean(
         (found.gatewayRestoreExpired || found.record.progress.importCleanupOnly === true) &&
         importConfigurationEffect(found.record),
