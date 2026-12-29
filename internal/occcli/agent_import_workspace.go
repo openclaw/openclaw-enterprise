@@ -1054,7 +1054,7 @@ func hasReviewMarkup(data []byte) bool {
 			}
 			left, _ := utf8.DecodeLastRune(bytes.TrimRight(expression.text[begin:at], " \t\n\f\r"))
 			operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
-			if !operand || !reviewExpression(expression.text[at+name[1]:end], reviewPairedTail) {
+			if !operand || !reviewExpression(expression.text[offset(i):end], reviewPairedTail) {
 				if seen == nil {
 					seen = make([]bool, len(data)+1)
 				}
