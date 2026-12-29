@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/cb79b6c5-cd2b-426c-83f8-e889649f6077
+last_updated_session: authoring-run/2997b460-1e15-4d13-a374-679ce2364d96
 ---
 
 # Gateway backup check flow
@@ -121,7 +121,7 @@ If present, `env.shellEnv` requires `enabled: false`; only `timeoutMs`, a nonneg
 - **Text:** Invalid UTF-8 or NUL in a candidate stops review. Except for tab, carriage return and line feed, C0 controls omit a candidate or bootstrap file, as do DEL, C1 controls and Unicode format characters (`Cf`).
 - **Names:** Regular `.md` and `.txt` files under `docs/` or `memory/` allow letters, digits, spaces, underscores and hyphens; names start with a letter or digit. Filename stems allow 96 characters; parent components allow 255 bytes. Reserved stems or directories below either root, including `claude` and `gemini` (case-insensitive), cause omission.
 - **Content:** Review excludes nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Attributes can be Boolean, quoted, unquoted or punctuated (`@change`). Names alone do not indicate sensitivity.
-- **Comparisons:** Text can include `latency < 20 ms` or paired comparisons using `&&` or `||` with `>` or `>=`. Names may start with digits (`12_items`, `1east`). Signed decimals allow a leading point; exponents require digits after `e` or `E` and an optional sign. Single underscores separate digits: `0<x && (margin >= -.12_50E+3)`. Either operand allows arithmetic, calls and nested parentheses: `0<x && (elapsed + 2 > timeout)` and `0<x && max(base, drift) >= budget + 2`. Review checks, but does not evaluate, both operands; missing terms or closing parentheses fail. Punctuation, a separate note such as `(see queue notes)`, or a next-line Markdown list can follow a complete bound. Whitespace before call arguments does not end it. Later tags still cause omission.
+- **Comparisons:** Text can include `latency < 20 ms` or paired comparisons using `&&` or `||` with `>` or `>=`. Names may start with digits (`12_items`, `1east`). Signed decimals allow a leading point; exponents require digits after `e` or `E` and an optional sign. Single underscores separate digits: `0<x && (margin >= -.12_50E+3)`. Either operand allows arithmetic, calls and nested parentheses: `0<x && (elapsed + 2 > timeout)` and `0<x && max(base, drift) >= budget + 2`. Review checks, but does not evaluate, both operands; missing terms or closing parentheses fail. Punctuation can end a complete bound. A spaced call such as `max (base - 1, drift)` differs from a detached note such as `(see queue notes (section 2))`. On the next line, `- 2 * factor` continues the calculation; `- > Retry once` starts a list item. Later tags still cause omission.
 
 `classifyWorkspaceFile` distinguishes inactive bootstrap files from [document candidates](../guides/cli.md#review-workspace-files-locally). Collisions fail: `docs/notes/week 1.md` and `memory/notes/week 1.md` both map to `imported/notes/week 1.md`. After cleanup, review reports relative paths, sizes, digests and omission counts without selecting or restoring files.
 
@@ -174,7 +174,11 @@ An unconfirmed reply warrants only exact resume, not a restart. For confirmed fa
 
 ## Changelog
 
+- 2026-12-29 06:55: Combine workspace comparison and Apply recovery guidance. (authoring-run/2997b460-1e15-4d13-a374-679ce2364d96 - 7d7b04120658d8190853b3e055e7f1363d520a69)
+
 - 2026-12-29 06:51: Distinguish correctable choices, unavailable previews and conflicting work. (authoring-run/cb79b6c5-cd2b-426c-83f8-e889649f6077 - 8258a3d85c55a26b4ab90fd1b9dab229c4827141)
+
+- 2026-12-29 06:43: Distinguish expression continuations from nested notes and quoted list items. (authoring-run/887bc13a-15da-4c09-a4a0-0d2837f5ebfa - 23e0e26bef2143eb9d59ce9e2b6e375d19cc4af5)
 
 - 2026-12-29 06:06: Document detached notes and lists. (authoring-run/185427b5-0881-4414-ac91-b18a87e34f31 - c9976339822a51ee6dcb4071f755942da71c25fa)
 

@@ -339,7 +339,6 @@ const (
 	reviewAttrValue  = `(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+)`
 	reviewURILink    = `<[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>]*>`
 	reviewEmailLink  = `<[^\s<>]+@[^\s<>]+>`
-	reviewProseWords = `\pL[\pL\pM]*(?:['’-][\pL\pM]+)*[ \t]+\pL`
 )
 
 var (
@@ -351,10 +350,6 @@ var (
 	// so trailing prose stays available to the surrounding grammar.
 	reviewMiddleName = regexp.MustCompile(`^[\pL\pM\pN_.:-]*[\pL\pM\pN_]`)
 	reviewBoundName  = regexp.MustCompile(`^[\pL\pN_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?`)
-	// Two words without an operator distinguish a note from a spaced call.
-	// A list marker needs a new line and text, not just an arithmetic operator.
-	reviewNote = regexp.MustCompile(`^[ \t\r\n]+\([ \t]*` + reviewProseWords + `[^()<>\r\n]*\)`)
-	reviewList = regexp.MustCompile(`^[ \t]*[\r\n][ \t\r\n]*[-+*][ \t]+(?:` + reviewProseWords + `|(?:\*{1,2}|\x60|\[)[\pL\pN]|\[[ xX]\])`)
 )
 
 // Classify the whole name-shaped token before reading a decimal. A word
@@ -422,6 +417,37 @@ nameScan:
 	return i
 }
 
+func reviewOperator(c rune) bool {
+	return c != '<' && (unicode.Is(unicode.Sm, c) || strings.ContainsRune("!%&*/?^-|", c))
+}
+
+// Once a token cannot continue the expression, require text in the list
+// item or balanced note. Start at that token, never at an earlier offset.
+func reviewDetachedText(data []byte, depth int) bool {
+	hasText := false
+	for len(data) != 0 {
+		c, size := utf8.DecodeRune(data)
+		data = data[size:]
+		switch {
+		case c == '<', depth == 0 && (c == '\r' || c == '\n'):
+			return false
+		case depth > 0 && c == '(':
+			depth++
+		case depth > 0 && c == ')':
+			depth--
+			if depth == 0 {
+				return hasText
+			}
+		case unicode.IsLetter(c) || unicode.IsNumber(c):
+			if depth == 0 {
+				return true
+			}
+			hasText = true
+		}
+	}
+	return false
+}
+
 // Read just the tokens that distinguish a paired comparison from a start
 // tag. The cursor moves forward, never past another '<'. Parentheses need
 // only a depth counter, not a recursive expression parser.
@@ -429,10 +455,11 @@ func reviewPairedTail(data []byte) bool {
 	const space = " \t\n\f\r"
 	// Keep the gap after each token: spaces can separate a note, while a
 	// Markdown list starts on a new line. Failed matches leave it untouched.
-	var afterToken []byte
+	var gap []byte
 	advance := func(size int) {
-		afterToken = data[size:]
-		data = bytes.TrimLeft(afterToken, space)
+		rest := data[size:]
+		data = bytes.TrimLeft(rest, space)
+		gap = rest[:len(rest)-len(data)]
 	}
 	advance(0)
 	take := func(token string) bool {
@@ -453,21 +480,24 @@ func reviewPairedTail(data []byte) bool {
 	if !take("&&") && !take("||") {
 		return false
 	}
-	skipSign := func() {
-		if !take("+") {
-			take("-")
-		}
-	}
+	skipSign := func() bool { return take("+") || take("-") }
 	// Only leading groups on the left can wrap the entire comparison.
 	// Groups opened in a call or after an infix operator must close on that side.
 	wrappers := 0
 	readSide := func(name *regexp.Regexp, left bool) bool {
 		depth := 0
 		first := true
+		// Only a spaced call or a fresh-line bullet after a complete top-level
+		// bound can introduce prose. A sign, explicit group, comma or infix
+		// inside that continuation commits it to the expression grammar.
+		possibleProse := false
 	operand:
 		for {
-			skipSign()
+			if skipSign() {
+				possibleProse = false
+			}
 			for take("(") {
+				possibleProse = false
 				if left && first {
 					wrappers++
 				} else {
@@ -476,15 +506,22 @@ func reviewPairedTail(data []byte) bool {
 				skipSign()
 			}
 			if !term(name) {
-				return false
+				// A failed numeric token or missing argument is never prose.
+				c, _ := utf8.DecodeRune(data)
+				return possibleProse && !(c >= '0' && c <= '9') && !strings.ContainsRune(".,)", c) &&
+					(depth == 0 || !reviewOperator(c)) && reviewDetachedText(data, depth)
 			}
 			first = false
 			for {
 				grouped := depth > 0 || wrappers > 0
+				spaced := len(gap) != 0
 				switch {
 				case grouped && take(")"):
 					if depth > 0 {
 						depth--
+						if depth == 0 {
+							possibleProse = false
+						}
 					} else {
 						wrappers--
 					}
@@ -492,15 +529,15 @@ func reviewPairedTail(data []byte) bool {
 					continue operand
 				case left && len(data) > 0 && data[0] == '>':
 					return depth == 0
-				case !left && !grouped && len(data) < len(afterToken) &&
-					(reviewNote.Match(afterToken) || reviewList.Match(afterToken)):
-					return true
 				case take("("): // Argument list after a complete term.
+					possibleProse = !left && spaced && (!grouped || possibleProse)
 					if !take(")") {
 						depth++
 						continue operand
 					}
+					possibleProse = false
 				case grouped && take(","):
+					possibleProse = false
 					continue operand
 				default:
 					// A question or exclamation can end a sentence after a
@@ -512,13 +549,19 @@ func reviewPairedTail(data []byte) bool {
 					// On the left, reserve the comparator and tag attribute
 					// delimiters. Neither side can scan across a new '<'.
 					tail := bytes.TrimLeftFunc(data, func(c rune) bool {
-						return c != '<' && !(left && strings.ContainsRune(">=!?", c)) &&
-							(unicode.Is(unicode.Sm, c) || strings.ContainsRune("!%&*/?^-|", c))
+						return !(left && strings.ContainsRune(">=!?", c)) && reviewOperator(c)
 					})
-					if len(tail) == len(data) {
-						return !left && !grouped
+					size := len(data) - len(tail)
+					if size == 0 {
+						return (!left && !grouped) || (possibleProse && reviewDetachedText(data, depth))
 					}
-					advance(len(data) - len(tail))
+					// At the start of a line a standalone bullet can introduce
+					// text instead of an operand. Keep numeric and grouped starts
+					// on the expression path, including malformed ones.
+					bullet := !left && !grouped && size == 1 && strings.ContainsRune("-+*", rune(data[0])) &&
+						bytes.ContainsAny(gap, "\r\n")
+					advance(size)
+					possibleProse = bullet && len(gap) != 0 && !bytes.ContainsAny(gap, "\r\n\f")
 					continue operand
 				}
 			}

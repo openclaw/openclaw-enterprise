@@ -155,6 +155,29 @@ export const workspaceDetachedExpected = {
   ],
 };
 
+export const workspaceCompleteExpected = {
+  activate: [...workspaceDetachedExpected.activate],
+  copy: [
+    ...workspaceDetachedExpected.copy,
+    ["memory/zzzzzzzzzz-aside.txt", "imported/zzzzzzzzzz-aside.txt"],
+    ["memory/zzzzzzzzzz-bullet.txt", "imported/zzzzzzzzzz-bullet.txt"],
+    ["memory/zzzzzzzzzz-continued.txt", "imported/zzzzzzzzzz-continued.txt"],
+    ["memory/zzzzzzzzzz-quoted.txt", "imported/zzzzzzzzzz-quoted.txt"],
+    ["memory/zzzzzzzzzz-translated.txt", "imported/zzzzzzzzzz-translated.txt"],
+  ],
+  omit: [
+    ...workspaceDetachedExpected.omit,
+    "memory/zzzzzzzzzz-call-gap.txt",
+    "memory/zzzzzzzzzz-cross.txt",
+    "memory/zzzzzzzzzz-dangling.txt",
+    "memory/zzzzzzzzzz-group.txt",
+    "memory/zzzzzzzzzz-later.txt",
+    "memory/zzzzzzzzzz-number.txt",
+    "memory/zzzzzzzzzz-pending.txt",
+    "memory/zzzzzzzzzz-unclosed.txt",
+  ],
+};
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -595,6 +618,58 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       isDeepStrictEqual(
         JSON.parse(detachedResult.stdout),
         expectedReport(detachedFiles, workspaceDetachedExpected),
+      ),
+    );
+
+    // Capture the same stock workspace again only after the 70-file control
+    // passes. Each addition isolates one classification in the private report.
+    stage = "complete setup";
+    const completeFiles = new Map(detachedFiles);
+    for (const [name, body] of [
+      ["memory/zzzzzzzzzz-aside.txt", "0<x && elapsed > timeout (see queue notes (section 2)).\n"],
+      ["memory/zzzzzzzzzz-bullet.txt", "0<x && elapsed > timeout\n- > Retry once\n"],
+      [
+        "memory/zzzzzzzzzz-continued.txt",
+        "0<x && elapsed > max (base - 1, drift)\n- 2 * factor.\n",
+      ],
+      [
+        "memory/zzzzzzzzzz-quoted.txt",
+        'low<sample || rate >= max (base - 1, drift) * 2 ("high load" note).\n',
+      ],
+      [
+        "memory/zzzzzzzzzz-translated.txt",
+        "min<load || latence >= plafond\r\n  + «Relancer la tâche».\n",
+      ],
+      [
+        "memory/zzzzzzzzzz-call-gap.txt",
+        "0<x && elapsed > max (base - drift,) (see notes (section 2)).\n",
+      ],
+      ["memory/zzzzzzzzzz-cross.txt", "0<x && elapsed > timeout (see notes <queue (section 2)).\n"],
+      ["memory/zzzzzzzzzz-dangling.txt", "0<x && elapsed > timeout\n- max (base - 1, drift) *\n"],
+      ["memory/zzzzzzzzzz-group.txt", "0<x && (elapsed > timeout (see notes (section 2))).\n"],
+      [
+        "memory/zzzzzzzzzz-later.txt",
+        "0<x && elapsed > timeout\n- > Retry once; open <details open>.\n",
+      ],
+      ["memory/zzzzzzzzzz-number.txt", "0<x && elapsed > timeout\n- .25E-.\n"],
+      ["memory/zzzzzzzzzz-pending.txt", "0<x && elapsed > timeout +\n- > Retry once\n"],
+      [
+        "memory/zzzzzzzzzz-unclosed.txt",
+        '0<x && elapsed > timeout (see "queue notes" (section 2).\n',
+      ],
+    ]) {
+      completeFiles.set(name, { body, mode: 0o600 });
+      await writeFile(join(workspace, name), body, { flag: "wx", mode: 0o600 });
+    }
+    stage = "complete capture";
+    const complete = await capture(source, home, "conformance-complete.tar.gz", original);
+    stage = "complete review";
+    const completeResult = await review(home, complete);
+    assert.equal(completeResult.stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(completeResult.stdout),
+        expectedReport(completeFiles, workspaceCompleteExpected),
       ),
     );
   } catch {
