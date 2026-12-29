@@ -37,8 +37,8 @@ values belong in the response. Apply names the original preview; it does not
 accept replacement counts or a review digest.
 
 Before upload, OCC checks [protected Compute staging](../drivers/compute.md#property-import-preview),
-worker-capable Sandbox support, and the Drivers that Apply needs for workspace
-selection, receipt verification and Configuration recovery. If these are unavailable,
+worker-capable Sandbox support, and the Drivers that Apply needs for transactional
+Namespace policy, workspace selection, receipt verification and Configuration recovery. If these are unavailable,
 ask the Installation operator to verify support. If the preview expired, create
 a new preview before Apply. On a verified version mismatch, select an image
 matching the source OpenClaw package or upgrade a separate source copy and
@@ -64,7 +64,10 @@ summary, allowed preferences, fixed report decisions and private file options.
 Keep the source evidence in protected custody. `read` must
 verify the original actor, Installation, Namespace, Source binding, target,
 deadlines and digests without renewing them. `discard` uses the original owner
-tuple even if a reservation reply was lost. See the [HTTP flow](../../flows/gateway-import-preview.md).
+tuple even if a reservation reply was lost. If the final preview save may have
+committed, OCC reports an unknown outcome; do not retry automatically. Compute
+retains staging for its original lifetime. Losing the HTTP response after commit
+does not delete it. See the [HTTP flow](../../flows/gateway-import-preview.md).
 
 `selectInitialStateWorkspace` validates the complete choice list against an owner-scoped
 preview in protected storage. It returns a digest, not files or permission to start.

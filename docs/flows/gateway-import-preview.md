@@ -1,7 +1,7 @@
 ---
 created: "2026-12-28"
 updated: "2026-12-29"
-last_updated_session: authoring-run/5a952629-fa45-40c9-9f6a-aae29de0bc5e
+last_updated_session: authoring-run/0d303b01-e723-4e11-a4e4-a21f9dcf8b8d
 ---
 
 # Gateway import preview flow
@@ -28,9 +28,11 @@ graph TD
   Reserve -->|Unavailable| Refuse["Refuse before consuming archive bytes"]
   Reserve -->|Ready| Stream["Count and hash one upload into protected staging"]
   Stream --> Verify["Compute verifies evidence; OCC rechecks authority and pins"]
-  Verify -->|Confirmed| Freeze["Save nonsecret preview and audit event"]
+  Verify -->|Confirmed| Freeze["Save preview pins and stage the success audit"]
   Verify -->|Failed| Discard["Compute discards staging and retries cleanup"]
-  Freeze --> Result["Return owner-only review data"]
+  Freeze -->|Definite rollback| Discard
+  Freeze -->|Commit outcome unknown| Retain["Report uncertainty; leave staging under Compute custody"]
+  Freeze -->|Commit acknowledged| Result["Return owner-only review data"]
   GET["Original owner requests preview"] --> Read["Reauthorize; compare stored and private evidence"]
   Read -->|Unused and unchanged| Result
 ```
@@ -49,9 +51,10 @@ request framing on other routes.
 session authority, checks both create grants and locks the ready Source in its
 Namespace. It checks the Source preset, selected model, available name and
 Dedicated OpenClaw topology. Configuration and Compute use ordinary provisioning
-validators. After Source authorization, OCC checks that Compute supports workspace
-selection, receipt verification and runtime credential status, and that Configuration
-supports recovery. If a capability is missing, OCC refuses before reservation.
+validators. After exact Source authorization, OCC checks that the selected IAM
+Driver can manage Namespace policy in the platform transaction, as Apply requires.
+It also checks Compute workspace selection, receipt verification and runtime
+credential status, and Configuration recovery. If a capability is missing, OCC refuses before reservation.
 Compute must register cleanup before creating a reservation and
 return its exact owner, protected capacity, immutable image and two deadlines.
 
@@ -69,10 +72,15 @@ It validates `sourceReview` before returning Compute's commitment and exclusion
 counts. Table names, source values and the underlying history stay private.
 Only allowed preferences can enter the destination Configuration.
 
-The final transaction rechecks the original binding and saves the preview and
-audit event through `packages/occ/src/state/postgres-provisioning.ts:insertGatewayImportPreview`.
-It contains no paths, options or source contents. Failure or cancellation requests
-discard. Compute must retry unresolved cleanup independently after a crash.
+The final transaction rechecks the binding and writes the preview through
+`packages/occ/src/state/postgres-provisioning.ts:insertGatewayImportPreview`.
+PostgreSQL stages the mutation audit on the same unit of work. Only an
+acknowledged commit queues it for delivery as a success. Neither the preview
+row nor the audit contains file paths, options or source contents. If reservation loses
+its reply or the save definitely fails, OCC requests discard. If PostgreSQL may
+have committed the save, OCC reports an unknown outcome instead of returning a
+preview or discarding its staging. A disconnect after commit does not revoke the
+preview. Compute still owns expiry and retries unresolved cleanup after a crash.
 
 ### 3. Read or refuse without changing custody
 
@@ -88,6 +96,7 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 - A refusal before any bytes can mean that Compute lacks protected custody or the selected Sandbox cannot support the target. Changing the archive does not fix placement.
 - `tests/integration/kubernetes-compute-provisioning-api-case.ts` sends only request headers and waits for stock staging refusal. `tests/integration/postgres-agent-provisioning-member.test.ts` checks denial of another member's Source.
 - `tests/integration/gateway-import-http-stream.test.ts` keeps a real upload socket open through expiry and checks that the reader releases it for the final response.
+- `tests/integration/postgres-gateway-import-freeze.test.ts` checks the preview row, success audit and immediate-discard decision around a lost COMMIT reply and cancellation. It starts at the verified metadata boundary; it does not stage a backup.
 - These cases do not prove encrypted storage, conversion, key destruction, a successful preview or first start. Those require a qualified provider and a real backup.
 
 ## Related docs
@@ -100,6 +109,8 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 03:16: Trace the IAM prerequisite and staging custody across final commit. (authoring-run/0d303b01-e723-4e11-a4e4-a21f9dcf8b8d - c6a1b9213b)
 
 - 2026-12-29 02:23: Distinguish the gzip transport default from ordinary JSON and the protected reservation quota. (authoring-run/5a952629-fa45-40c9-9f6a-aae29de0bc5e - 19ba529c30)
 

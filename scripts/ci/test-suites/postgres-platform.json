@@ -12,6 +12,7 @@
     "tests/integration/postgres-password-sign-in-limit.test.ts",
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
+    "tests/integration/postgres-gateway-import-freeze.test.ts",
     "tests/integration/postgres-agent-provisioning-import.test.ts",
     "tests/integration/postgres-agent-provisioning-import-recovery.test.ts",
     "tests/integration/postgres-agent-provisioning-ownership.test.ts",
@@ -669,6 +670,15 @@
       "path": "tests/integration/postgres-agent-provisioning-ownership.test.ts",
       "expectedTests": [
         "guided provisioning grants the requester ownership of the Agent and Configuration"
+      ],
+      "ownership": {
+        "scenario": "agent/first-start"
+      }
+    },
+    {
+      "path": "tests/integration/postgres-gateway-import-freeze.test.ts",
+      "expectedTests": [
+        "Gateway import releases staging only when the final preview definitely did not commit"
       ],
       "ownership": {
         "scenario": "agent/first-start"

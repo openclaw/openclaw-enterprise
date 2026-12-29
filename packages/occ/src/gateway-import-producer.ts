@@ -22,6 +22,7 @@ import type { ProvisioningRequestDependencies } from "./agent-provisioning-reque
 import {
   canonicalProvisioningJson,
   normalizeProvisioningConfiguration,
+  supportsProvisioningIAM,
 } from "./agent-provisioning.ts";
 import { refuseTakenAgentName } from "./agent-drafts.ts";
 import {
@@ -40,6 +41,7 @@ import {
   supportsGatewayImportSelection,
   type FrozenGatewayImportPreview,
 } from "./gateway-import.ts";
+import { freezeGatewayImportPreview } from "./gateway-import-freeze.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
 
@@ -276,6 +278,7 @@ type ProducerDependencies = Pick<
   | "transactions"
   | "harness"
   | "settings"
+  | "selectedIAM"
   | "sandboxPolicy"
   | "runtimeCredentials"
   | "modelPolicyAgent"
@@ -327,6 +330,7 @@ export function createGatewayImportProducer(
     const sandbox = d.sandboxPolicy.sandboxDriver();
     if (
       !compute.importPreview ||
+      !supportsProvisioningIAM(d.selectedIAM()) ||
       !sandbox ||
       !supportsGatewayImportSelection(compute) ||
       !isGatewayConfigurationRecovery(d.settings.selectedDriver().gatewayImportRecovery) ||
@@ -435,7 +439,7 @@ export function createGatewayImportProducer(
     await validateConfig(namespaceId, initial, compute);
     const driver = compute.importPreview!;
     signal.throwIfAborted();
-    try {
+    async function reserveAndStage() {
       const { reservation } = await driverResult(() => driver.reserve(target, signal));
       verifiedReservation(target, reservation, Date.now());
       const deadline = AbortSignal.timeout(
@@ -529,14 +533,34 @@ export function createGatewayImportProducer(
       const data = verifiedResult(target, reservation, result.evidence, digest);
       const config = configuration(data.model, result.evidence.preferences);
       await validateConfig(namespaceId, config, compute);
-      await d.transactions.transact(async (state) => {
+      return { active, config, data, reservation };
+    }
+
+    async function discardAfterFailure(error: unknown): Promise<never> {
+      // Compute registered cleanup before reserve's first effect, even if its reply was lost.
+      try {
+        await driver.discard(owner, AbortSignal.timeout(5000));
+      } catch {
+        // Compute retries unresolved cleanup independently.
+      }
+      throw error;
+    }
+
+    const { active, config, data, reservation } =
+      await reserveAndStage().catch(discardAfterFailure);
+    await freezeGatewayImportPreview({
+      transactions: d.transactions,
+      signal: active,
+      audit,
+      discardAfterFailure,
+      async verifiedPreview(state): Promise<FrozenGatewayImportPreview> {
         const fresh = await authorizeTarget(owner, metadata, config, state);
         if (fresh.compute !== compute || !isDeepStrictEqual(fresh.target, target)) {
           throw refused("changed");
         }
         active.throwIfAborted();
         verifiedReservation(target, reservation, Date.now());
-        const frozen: FrozenGatewayImportPreview = {
+        return {
           ...owner,
           name: data.name,
           sourceId: data.sourceId,
@@ -546,22 +570,12 @@ export function createGatewayImportProducer(
           stagingRetainedUntil: reservation.stagingRetainedUntil,
           restoreId: reservation.restoreId,
           imageDigest: data.imageDigest,
-          archiveDigest: digest!,
+          archiveDigest: data.archiveDigest,
           inventoryDigest: data.inventoryDigest,
         };
-        await state.provisioning.insertGatewayImportPreview(frozen);
-        await state.audit.append(audit(data.previewId));
-      });
-      active.throwIfAborted();
-      return data;
-    } catch (error) {
-      // reserve registers an independently reconciled cleanup obligation before its first effect.
-      // This fast path also covers a lost reserve reply; retry does not depend on this process.
-      await Promise.resolve()
-        .then(() => driver.discard(owner, AbortSignal.timeout(5000)))
-        .catch(() => {});
-      throw error;
-    }
+      },
+    });
+    return data;
   }
 
   async function getGatewayImportPreview(

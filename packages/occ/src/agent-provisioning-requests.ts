@@ -65,6 +65,7 @@ import {
   provisioningProgress,
   provisioningSources,
   requireProvisioningRequestId,
+  supportsProvisioningIAM,
   validExecutionMode,
   type AgentProvisioningConfigurationInput,
   type AgentProvisioningDeploymentProgress,
@@ -1027,7 +1028,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       principalId,
       !plan.gatewayManagedMode,
     );
-    if (dependencies.selectedIAM().namespacePolicyTransaction !== "platform-unit-of-work") {
+    if (!supportsProvisioningIAM(dependencies.selectedIAM())) {
       throw new DependencyUnavailableError(
         "Agent provisioning requires transactional Namespace policy management.",
       );
