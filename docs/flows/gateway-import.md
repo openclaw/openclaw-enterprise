@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/3e03b331-c001-44c3-8d30-eb7cb4724d59
+last_updated_session: authoring-run/74ceefa7-507f-4ee7-b3f3-6150dffb8b27
 ---
 
 # Gateway backup check flow
@@ -147,7 +147,7 @@ If present, `env.shellEnv` requires `enabled: false`; only `timeoutMs`, a nonneg
   character (`Cf`) omits the document or bootstrap file.
 - **Names:** Under `docs/` and `memory/`, regular `.md` and `.txt` candidates use letters, digits, spaces, underscores or hyphens; each name starts with a letter or digit. The filename stem allows 96 characters; parent names allow 255 bytes each. Reserved stems or directory names below either root (including `claude` and `gemini`, case-insensitive) cause omission.
 - **Content:** Review excludes nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Boolean attributes, quoted or unquoted values and punctuation in attribute names (such as `@change`) still count as markup. Names alone do not indicate sensitivity.
-- **Comparisons:** Ordinary text can include numbers and comparisons: `latency < 20 ms`, or paired bounds with `&&` or `||` and `>` or `>=`. Complete names can start with digits (`12_items`, `1east`). Signed decimals may start with a point; exponents use `e` or `E`, optional sign and at least one digit. Single underscores may separate digits: `0<x && (margin >= -.12_50E+3)`. Punctuation may follow a complete bound: `0<x && delay >= 1e-3: check the queue`. Parentheses may wrap the second comparison or its operands. Review reads through the closing parenthesis in both `(elapsed > timeout + 2)` and `elapsed > (timeout ** 2)`; missing operands or closing parentheses do not qualify.
+- **Comparisons:** Ordinary text can include numbers and comparisons: `latency < 20 ms`, or paired bounds with `&&` or `||` and `>` or `>=`. Complete names can start with digits (`12_items`, `1east`). Signed decimals may start with a point; exponents use `e` or `E`, optional sign and at least one digit. Single underscores may separate digits: `0<x && (margin >= -.12_50E+3)`. Punctuation may follow a complete bound: `0<x && delay >= 1e-3: check the queue`. Review reads both sides without evaluating them. Either side can contain arithmetic, calls or nested parentheses, as in `0<x && (elapsed + 2 > timeout)` and `0<x && max(base, drift) >= budget + 2`. A missing term or closing parenthesis does not qualify.
 
 `classifyWorkspaceFile` separates inactive bootstrap files from ordinary [document candidates](../guides/cli.md#review-workspace-files-locally). Review checks destination collisions: `docs/notes/week 1.md` and `memory/notes/week 1.md` both map to `imported/notes/week 1.md`. After cleanup it reports relative paths, sizes and digests; other files contribute only to omission counts. It neither selects nor restores files.
 
@@ -211,7 +211,11 @@ Resume replays exactly the saved request. After an uncertain response, keep the 
 
 ## Changelog
 
+- 2026-12-29 04:21: Combine transfer consent with two-sided workspace review. (authoring-run/74ceefa7-507f-4ee7-b3f3-6150dffb8b27 - e143d90e561ec8ec296a8399d2ec96bd00ab9c8a)
+
 - 2026-12-29 04:14: Separate interactive consent, request timeouts and failed-work recovery. (authoring-run/3e03b331-c001-44c3-8d30-eb7cb4724d59 - 040ff4a025b89af071761985bda2ea62838f3c49)
+
+- 2026-12-29 03:44: Read both sides of a paired comparison before offering a document copy. (authoring-run/c5175ef4-210d-43d0-b760-5a13278c8573 - cc7bb3f1ea75703cf0cc4d6266f41afad2151fc1)
 
 - 2026-12-29 03:26: Condense preparation, file review and transfer consent. (authoring-run/41f534b2-5371-4e4c-9912-8bab1f932217 - 0b9f410e4a8b3d6c38dc65c4b2dd350f433b264b)
 

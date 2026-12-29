@@ -446,61 +446,70 @@ func reviewPairedTail(data []byte) bool {
 			take("-")
 		}
 	}
-	depth := 0
-	skipSign()
-	for take("(") {
-		depth++
-		skipSign()
-	}
-	if !term(reviewMiddleName) {
-		return false
-	}
-	// A group closed here wraps the operand; one left open wraps the
-	// comparison and must close after the bound.
-	for depth > 0 && take(")") {
-		depth--
-	}
-	if !take(">=") && !take(">") {
-		return false
-	}
-operand:
-	for {
-		skipSign()
-		for take("(") {
-			depth++
+	// Only leading groups on the left can wrap the entire comparison.
+	// Groups opened in a call or after an infix operator must close on that side.
+	wrappers := 0
+	readSide := func(name *regexp.Regexp, left bool) bool {
+		depth := 0
+		first := true
+	operand:
+		for {
 			skipSign()
-		}
-		if !term(reviewBoundName) {
-			return false
-		}
-		// The bound continues inside any open group, including one that
-		// started before the comparison operator.
-		for depth > 0 {
-			switch {
-			case take(")"):
-				depth--
-			case take("("): // Argument list after a complete operand.
-				if !take(")") {
+			for take("(") {
+				if left && first {
+					wrappers++
+				} else {
 					depth++
+				}
+				skipSign()
+			}
+			if !term(name) {
+				return false
+			}
+			first = false
+			for {
+				grouped := depth > 0 || wrappers > 0
+				switch {
+				case grouped && take(")"):
+					if depth > 0 {
+						depth--
+					} else {
+						wrappers--
+					}
+				case left && take(">>"):
+					continue operand
+				case left && len(data) > 0 && data[0] == '>':
+					return depth == 0
+				case take("("): // Argument list after a complete term.
+					if !take(")") {
+						depth++
+						continue operand
+					}
+				case grouped && take(","):
+					continue operand
+				default:
+					// A question or exclamation can end a sentence after a
+					// complete bound. Inside a group it is not prose.
+					if !left && !grouped && len(data) > 0 && (data[0] == '?' || data[0] == '!') &&
+						!bytes.HasPrefix(data, []byte("!=")) {
+						return true
+					}
+					// On the left, reserve the comparator and tag attribute
+					// delimiters. Neither side can scan across a new '<'.
+					tail := bytes.TrimLeftFunc(data, func(c rune) bool {
+						return c != '<' && !(left && strings.ContainsRune(">=!?", c)) &&
+							(unicode.Is(unicode.Sm, c) || strings.ContainsRune("!%&*/?^-|", c))
+					})
+					if len(tail) == len(data) {
+						return !left && !grouped
+					}
+					data = bytes.TrimLeft(tail, space)
 					continue operand
 				}
-			case take(","):
-				continue operand
-			default:
-				// Consume adjacent operator glyphs as one token. Never
-				// cross a tag start or whitespace on the way to the next term.
-				tail := bytes.TrimLeftFunc(data, func(c rune) bool {
-					return c != '<' && (unicode.Is(unicode.Sm, c) || strings.ContainsRune("!%&*/?^-|", c))
-				})
-				if len(tail) == len(data) {
-					return false
-				}
-				data = bytes.TrimLeft(tail, space)
-				continue operand
 			}
 		}
-		return true
 	}
+	return readSide(reviewMiddleName, true) && (take(">=") || take(">")) && readSide(reviewBoundName, false)
 }
 
 func hasReviewMarkup(data []byte) bool {
