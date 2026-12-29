@@ -9,7 +9,7 @@ import (
 
 // The existing offline preparation path still checks the opened file against
 // Lstat. Remote transfer needs descriptor-relative file and permission checks.
-func openImportArchive(path string) (*os.File, error) { return os.Open(path) }
+func openImportArchive(path string, _ bool) (*os.File, error) { return os.Open(path) }
 func openGatewayReceipt(string) (*os.File, *os.File, error) {
 	return nil, nil, errors.New("secure Gateway import receipts require Linux or macOS")
 }

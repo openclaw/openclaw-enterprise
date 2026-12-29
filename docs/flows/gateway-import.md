@@ -1,19 +1,18 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/626f13e6-8b27-458f-82e8-39176c25a0fe
+last_updated_session: authoring-run/4026f0f8-bc22-4837-a249-eb0e0df79b22
 ---
 
 # Gateway backup check flow
 
 ## Overview
 
-`occ agent import` prepares or transfers a Gateway backup. The diagram shows preparation.
+`occ agent import` prepares or transfers a Gateway backup.
 
 ## Entry Points
 
-- `internal/occcli/cli.go:agentCommand` registers the command.
-- `internal/occcli/agent_import.go:agentImportCommand` requires the archive for preparation, upload and instruction activation. Apply reads the owned preview; resume reads the receipt. Only [offline review](#4-review-captured-workspace-files) needs no OCC Namespace access.
+- `internal/occcli/agent_import.go:agentImportCommand` requires an archive for preparation, upload and activation. Apply reads the owned preview; resume reads the receipt. Only [offline review](#4-review-captured-workspace-files) needs no Namespace access.
 
 ## Flow
 
@@ -58,19 +57,19 @@ graph TD
 
 ### 1. Check the destination
 
-Windows cannot sync the receipt directory: enrollment stops before client setup. Existing Source checks work. `internal/occcli/agent_import_source.go:preflightImportEnrollment` refuses an existing receipt and checks Source create access by listing usable Connection Templates; none selects the destination.
+Windows refuses enrollment before client setup because it cannot sync receipt directories. Existing Source checks work. `internal/occcli/agent_import_source.go:preflightImportEnrollment` rejects existing receipts and lists usable Connection Templates to check Source create access, not select a destination.
 
 `internal/occclient/client.go:GetNamespace` must return the requested ready Namespace. Backup checks and Source preparation read Installation capabilities; settings preview uses `GetNamespaceAgentCapabilities` with Agent create access. Both `openclaw` and `agentProvisioning` must advertise `dedicated` in `executionModes`. Restore an unavailable Sandbox; otherwise inspect the printable single-line Dedicated refusal or check both Drivers.
 
-Denial stops archive access. `internal/occcli/refusals.go:withRefusalHint` identifies the failed read: changing Namespaces cannot fix an Installation-scope refusal. Success does not establish create permission.
+Denial stops archive access. `internal/occcli/refusals.go:withRefusalHint` identifies the failed read. Switching Namespaces cannot fix Installation denial; successful reads do not grant create access.
 
 ### 2. Verify without uploading
 
-`internal/occcli/agent_import_archive.go:verifyImportSnapshot` resolves relative temporary paths from the working directory and stages a private copy. Before filtering, count all tar entries (16,384 including directories). The 4 GiB expanded limit includes bytes after the terminator.
+`internal/occcli/agent_import_archive.go:stageGatewayArchive` verifies regular-file identity before copying. Linux and macOS open the final entry without blocking or following links. Preparation permits linked parents; protected transfers do not. Resolve relative scratch from the working directory. Count all entries (16,384 including directories) and expanded bytes (4 GiB including trailing data).
 
-`internal/occcli/agent_import.go:verifyGatewayBackupIn` runs the verifier without the OCC key, discards diagnostics and limits its JSON report to 1 MiB. Missing inventory, checkpoints, symlinks and unknown versions fail. Verified SQLite inventory may be empty. The verified manifest requires `options.onlyConfig: false` and `postgresSnapshots: []`; older inventories can omit PostgreSQL captures. Cleanup failure stops the command.
+`internal/occcli/agent_import.go:verifyGatewayBackupIn` withholds the OCC key, discards diagnostics and caps verifier JSON at 1 MiB. Reject missing inventories, checkpoints, symlinks and unknown versions. Empty verified SQLite inventories qualify. Require `options.onlyConfig: false` and `postgresSnapshots: []`; older manifests can omit captures. Cleanup failure stops reporting.
 
-`internal/occcli/output.go:printItems` reports Namespace, backup version, verification and placement, not image-version equality or provisioning.
+`internal/occcli/output.go:printItems` reports Namespace, version, verification and placement, not image compatibility or provisioning.
 
 ### 3. Validate an unsaved Agent
 
@@ -153,6 +152,8 @@ Resume unconfirmed work; do not restart. For failed work, derive the initiatorâ€
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 17:51: Describe local archive opening. (authoring-run/4026f0f8-bc22-4837-a249-eb0e0df79b22 - eb731a20f5f4bcbb5474021e30ad7209901b19ab)
 
 - 2026-12-29 13:21: Combine CLI recovery with empty and quoted table-cell review. (authoring-run/626f13e6-8b27-458f-82e8-39176c25a0fe - c427fa0438246490c3e15abffe1a35cf1614c503)
 

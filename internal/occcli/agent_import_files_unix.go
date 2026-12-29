@@ -99,13 +99,19 @@ func openGatewayReceipt(path string) (*os.File, *os.File, error) {
 	return os.NewFile(uintptr(fd), "gateway-receipt"), dir, nil
 }
 
-func openImportArchive(path string) (*os.File, error) {
-	dir, name, e := gatewayParent(path, false)
-	if e != nil {
-		return nil, e
+func openImportArchive(path string, protected bool) (*os.File, error) {
+	// Local preparation follows ordinary directory paths. Transfers pin a
+	// link-free parent. Apply the same final-entry flags in both modes.
+	parent := unix.AT_FDCWD
+	if protected {
+		dir, name, err := gatewayParent(path, false)
+		if err != nil {
+			return nil, err
+		}
+		defer dir.Close()
+		parent, path = int(dir.Fd()), name
 	}
-	defer dir.Close()
-	fd, e := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, e := unix.Openat(parent, path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if e != nil {
 		return nil, errors.New("cannot open regular local backup without following links")
 	}

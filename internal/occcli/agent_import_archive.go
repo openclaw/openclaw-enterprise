@@ -216,11 +216,7 @@ func stageGatewayArchive(ctx context.Context, archive, staged string, protected 
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxArchiveBytes {
 		return errors.New("select a regular backup file of at most 1 GiB, not a link")
 	}
-	opener := os.Open
-	if protected {
-		opener = openImportArchive
-	}
-	in, err := opener(archive)
+	in, err := openImportArchive(archive, protected)
 	if err != nil {
 		return errors.New("cannot open the local backup")
 	}
