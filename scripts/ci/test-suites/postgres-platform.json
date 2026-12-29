@@ -13,6 +13,7 @@
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
     "tests/integration/postgres-gateway-import-freeze.test.ts",
+    "tests/integration/postgres-gateway-import-preview-audit.test.ts",
     "tests/integration/postgres-agent-provisioning-import.test.ts",
     "tests/integration/postgres-agent-provisioning-import-recovery.test.ts",
     "tests/integration/postgres-agent-provisioning-ownership.test.ts",
@@ -679,6 +680,15 @@
       "path": "tests/integration/postgres-gateway-import-freeze.test.ts",
       "expectedTests": [
         "Gateway import releases staging only when the final preview definitely did not commit"
+      ],
+      "ownership": {
+        "scenario": "agent/first-start"
+      }
+    },
+    {
+      "path": "tests/integration/postgres-gateway-import-preview-audit.test.ts",
+      "expectedTests": [
+        "creating a Gateway preview audits the Namespace and retains Agent-create authorization"
       ],
       "ownership": {
         "scenario": "agent/first-start"

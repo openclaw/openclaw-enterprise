@@ -1,7 +1,7 @@
 ---
 created: "2026-12-28"
 updated: "2026-12-29"
-last_updated_session: authoring-run/d6e8ae4b-d187-42db-9446-081418f0a9d5
+last_updated_session: authoring-run/671baefa-1a77-461f-a4b2-b05f5068ee8c
 ---
 
 # Gateway import preview flow
@@ -84,7 +84,9 @@ Only allowed preferences can enter the destination Configuration.
 
 The final transaction rechecks the binding and writes the preview through
 `packages/occ/src/state/postgres-provisioning.ts:insertGatewayImportPreview`.
-PostgreSQL stages the mutation audit on the same unit of work. Only an
+PostgreSQL stages the mutation audit on the same unit of work. Its affected resource
+is the Namespace, with the preview ID in the event details. Its authorization
+remains Agent create in that Namespace. Only an
 acknowledged commit queues it for delivery as a success. Neither the preview
 row nor the audit contains file paths, options or source contents. If reservation loses
 its reply or the save definitely fails, OCC requests discard. If PostgreSQL may
@@ -120,6 +122,8 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 17:59: Distinguish the preview mutation target from its authorization. (authoring-run/671baefa-1a77-461f-a4b2-b05f5068ee8c - 4bd98ee506)
 
 - 2026-12-29 05:38: Trace Fetch refusal before reservation and the HTTP listener remedy. (authoring-run/d6e8ae4b-d187-42db-9446-081418f0a9d5 - 33434f9e6f)
 
