@@ -151,6 +151,11 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"0<x && elapsed > timeout (voir (section 2)).",
 		"0<x && elapsed > timeout (備考：再確認。).",
 		"0<x && elapsed > timeout\r\n  * «Relancer une fois».",
+		"0<x && elapsed > timeout (Check *disk!*).",
+		"0<x && elapsed > timeout (Check *I/O* and **disk & queue**).",
+		"0<x && elapsed > timeout\n- Check **disk & queue**.",
+		"0<x && elapsed > timeout (Review, **storage** and [queues](notes.md)).",
+		"0<x && elapsed > timeout (***Recheck*** the queue).",
 	} {
 		if hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("omitted comparison %q", input)
@@ -254,6 +259,10 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"0<x && elapsed > max (base..).",
 		"0<x && elapsed > timeout\n- **",
 		"0<x && elapsed > timeout\n- (2 +).",
+		"0<x && elapsed > timeout\n- scale *gain +",
+		"0<x && elapsed > timeout\n- scale *gain*(2 +)",
+		"0<x && elapsed > timeout\n- scale *gain*.25E-",
+		"0<x && elapsed > timeout\n (Check **disk**)",
 	} {
 		if !hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("did not omit markup %q", input)
