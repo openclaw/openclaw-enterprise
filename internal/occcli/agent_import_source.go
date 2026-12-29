@@ -288,7 +288,7 @@ func importSourceRefusal(err error, namespace string) (event, remedy string) {
 		return "", ""
 	}
 	if denied.Status == http.StatusUnauthorized && denied.Code == "UNAUTHENTICATED" &&
-		denied.Message == "A valid session cookie or service API key is required: the credential sent is missing, invalid, expired, or revoked. Sign in again, or use a current service API key." {
+		denied.Message == importAuthRequired {
 		return `{"event":"unauthenticated"}`,
 			"OCC rejected the service key before TokenService custody. Keep the receipt and ask an Installation administrator for a new service key"
 	}

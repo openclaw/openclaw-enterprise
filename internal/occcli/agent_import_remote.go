@@ -2,6 +2,7 @@ package occcli
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
@@ -9,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"regexp"
 	"runtime"
@@ -227,8 +227,9 @@ func (app *application) remoteGatewayImport(cmd *cobra.Command, o gatewayRemoteI
 		return errors.New("upload preview needs --archive FILE, --name NAME, --model openai/MODEL and --source-id ID; no receipt or deployment mode")
 	}
 	var preview *importPreview
-	ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
-	defer cancel()
+	// Human review follows command cancellation. The client starts its HTTP
+	// timeout only when we send the confirmed request.
+	ctx := cmd.Context()
 	index := reviewArchiveIndex{entries: map[string]reviewEntry{}}
 	_, err = inspectImportSnapshot(ctx, archive, &index, true, func(staged string, _ gatewayArchiveHeader, _ []byte) error {
 		file, err := os.Open(staged)
@@ -251,14 +252,14 @@ func (app *application) remoteGatewayImport(cmd *cobra.Command, o gatewayRemoteI
 			if _, err := fmt.Fprintf(tty, "Upload the complete verified backup (%d bytes, SHA-256 %s), including any archived secrets, to %q, Namespace %s, name %q, model %s, Source %s. No Agent will be created.\n", info.Size(), digest, origin, ns, target.Name, target.Model, target.SourceID); err != nil {
 				return err
 			}
-			return confirmImport(tty, "Type UPLOAD to transfer this backup, or press Enter to cancel: ", "UPLOAD")
+			return confirmImport(ctx, tty, "UPLOAD", "transfer this backup")
 		})
 		if err != nil {
 			return err
 		}
 		raw, err := client.WithContext(ctx).CreateGatewayImportPreview(ns, target, io.LimitReader(file, info.Size()), info.Size())
 		if err != nil {
-			return gatewayRequestError(err)
+			return gatewayOperationError(importPreviewRequest, ns, err)
 		}
 		preview, err = parseImportPreview(raw, ns)
 		if err != nil {
@@ -307,36 +308,35 @@ func withImportTerminal(ctx context.Context, cmd *cobra.Command, review func(*te
 		io.Reader
 		io.Writer
 	}{reader, out}, "")
-	return review(tty)
+	err = review(tty)
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return err
 }
-func confirmImport(tty *term.Terminal, prompt, want string) error {
-	tty.SetPrompt(prompt)
+
+// Call only after displaying the evidence for this action. Every confirmation,
+// including a second file activation, needs a response unique to this prompt.
+func confirmImport(ctx context.Context, tty *term.Terminal, action, purpose string) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return errors.New("cannot generate Gateway import confirmation")
+	}
+	want := fmt.Sprintf("%s %x", action, nonce)
+	// Write the prompt explicitly: ReadLine does not report prompt write errors.
+	tty.SetPrompt("")
+	if _, err := fmt.Fprintf(tty, "Type %s to %s, or press Enter to cancel: ", want, purpose); err != nil {
+		return errors.New("cannot display Gateway import confirmation")
+	}
 	s, err := tty.ReadLine()
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
 	if err != nil || s != want {
 		return errors.New("Gateway import canceled")
 	}
 	return nil
-}
-func gatewayRequestError(err error) error {
-	var api *occclient.APIError
-	if !errors.As(err, &api) {
-		return err
-	}
-	// Never reproduce raw controller, proxy or Driver messages (including a redirect Location).
-	if api.Status == http.StatusConflict && api.Code == "RESOURCE_CONFLICT" {
-		fields := map[string]string{}
-		for _, d := range api.Details {
-			if d.Code == "INVALID_VALUE" {
-				fields[d.Path] = d.Message
-			}
-		}
-		reason := fields["/importPreview"]
-		if reason == "version_mismatch" && backupRelease.MatchString(fields["/sourceVersion"]) && backupRelease.MatchString(fields["/targetVersion"]) {
-			return fmt.Errorf("backup version %s differs from target %s; select a matching image or upgrade a separate source copy and create a new verified backup", fields["/sourceVersion"], fields["/targetVersion"])
-		}
-		if slices.Contains([]string{"unavailable", "capacity", "quota", "expired", "changed", "unsupported_layout", "invalid_archive", "incomplete_history"}, reason) {
-			return fmt.Errorf("OCC refused Gateway import: %s (HTTP 409)", reason)
-		}
-	}
-	return fmt.Errorf("OCC refused Gateway import (HTTP %d); check destination access and protected import support", api.Status)
 }

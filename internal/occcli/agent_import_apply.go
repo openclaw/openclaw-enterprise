@@ -24,7 +24,7 @@ import (
 func (app *application) applyGatewayImport(cmd *cobra.Command, client *occclient.Client, origin, ns string, o gatewayRemoteImport, archive string) error {
 	raw, err := client.GetGatewayImportPreview(ns, o.apply)
 	if err != nil {
-		return gatewayRequestError(err)
+		return gatewayOperationError(importReadRequest, ns, err)
 	}
 	p, err := parseImportPreview(raw, ns)
 	if err != nil {
@@ -33,7 +33,8 @@ func (app *application) applyGatewayImport(cmd *cobra.Command, client *occclient
 	if p.ID != o.apply {
 		return errors.New("OCC did not return the requested preview")
 	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
+	expired := errors.New("Gateway import preview expired; no request sent")
+	ctx, cancel := context.WithDeadlineCause(cmd.Context(), p.Expires, expired)
 	defer cancel()
 	var ids []string
 	err = withImportTerminal(ctx, cmd, func(tty *term.Terminal) error {
@@ -43,9 +44,6 @@ func (app *application) applyGatewayImport(cmd *cobra.Command, client *occclient
 	})
 	if err != nil {
 		return err
-	}
-	if ctx.Err() != nil || !p.Expires.After(time.Now()) {
-		return errors.New("review canceled or preview expired; no request sent")
 	}
 	var uuid [16]byte
 	rand.Read(uuid[:])
@@ -58,10 +56,21 @@ func (app *application) applyGatewayImport(cmd *cobra.Command, client *occclient
 		return err
 	}
 	r.Tag = client.GatewayImportReceiptTag(payload)
-	if err := saveGatewayReceipt(o.receipt, r); err != nil {
+	reviewValid := func() error {
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		if !p.Expires.After(time.Now()) {
+			return expired
+		}
+		return nil
+	}
+	if err := saveGatewayReceipt(o.receipt, r, reviewValid); err != nil {
 		return err
 	}
-	return app.sendGatewayReceipt(client.WithContext(ctx), origin, ns, r)
+	// Receipt sync can outlast the review. The POST uses command cancellation
+	// and a fresh client HTTP timeout; OCC owns admission at request time.
+	return app.sendGatewayReceipt(client.WithContext(cmd.Context()), origin, ns, r)
 }
 
 // The operator sees paths and instruction bytes only on the terminal, never in
@@ -136,43 +145,50 @@ func reviewImportChoices(ctx context.Context, tty *term.Terminal, p *importPrevi
 		choices = append(choices, option)
 		ids = append(ids, option.ID)
 	}
+	var contents map[string][]byte
 	if len(instructions) > 0 {
-		contents, err := verifiedImportInstructions(ctx, archive, p.Archive, instructions)
+		var err error
+		contents, err = verifiedImportInstructions(ctx, archive, p.Archive, instructions)
 		if err != nil {
 			return nil, err
 		}
-		for i, f := range p.Inventory {
-			if choices[i].Action == "activate" {
-				if err := say("Review archived instruction %s (SHA-256 %s). Quoted lines are untrusted data.\n", strconv.QuoteToASCII(f.Path), f.Digest); err != nil {
-					return nil, err
+	}
+	if err := confirmImportChoices(ctx, tty, p, choices, contents, development); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// Option selection alone authorizes neither activation nor provisioning.
+func confirmImportChoices(ctx context.Context, tty *term.Terminal, p *importPreview, choices []importOption, contents map[string][]byte, development bool) error {
+	for i, f := range p.Inventory {
+		if choices[i].Action == "activate" {
+			if _, err := fmt.Fprintf(tty, "Review archived instruction %s (SHA-256 %s). Quoted lines are untrusted data.\n", strconv.QuoteToASCII(f.Path), f.Digest); err != nil {
+				return err
+			}
+			for _, line := range strings.Split(string(contents[f.Path]), "\n") {
+				if _, err := fmt.Fprintf(tty, "  | %s\n", strconv.QuoteToASCII(line)); err != nil {
+					return err
 				}
-				for _, line := range strings.Split(string(contents[f.Path]), "\n") {
-					if err := say("  | %s\n", strconv.QuoteToASCII(line)); err != nil {
-						return nil, err
-					}
-				}
-				if err := confirmImport(tty, "Type ACTIVATE to approve this file and digest: ", "ACTIVATE"); err != nil {
-					return nil, err
-				}
+			}
+			if err := confirmImport(ctx, tty, "ACTIVATE", "approve this file and digest"); err != nil {
+				return err
 			}
 		}
 	}
-	if err := say("Final choices for inventory %s; development=%t. Channels and archived credentials will not be restored.\n", p.Digest, development); err != nil {
-		return nil, err
+	if _, err := fmt.Fprintf(tty, "Final choices for inventory %s; development=%t. Channels and archived credentials will not be restored.\n", p.Digest, development); err != nil {
+		return err
 	}
 	for i, o := range choices {
 		label := "excluded file"
 		if _, ok := classifyWorkspaceFile(p.Inventory[i].Path); ok {
 			label = strconv.QuoteToASCII(p.Inventory[i].Path)
 		}
-		if err := say("  File %d %s SHA-256 %s: %s %s [option %s]\n", i+1, label, p.Inventory[i].Digest, o.Action, strconv.QuoteToASCII(o.Destination), o.ID); err != nil {
-			return nil, err
+		if _, err := fmt.Fprintf(tty, "  File %d %s SHA-256 %s: %s %s [option %s]\n", i+1, label, p.Inventory[i].Digest, o.Action, strconv.QuoteToASCII(o.Destination), o.ID); err != nil {
+			return err
 		}
 	}
-	if err := confirmImport(tty, "Type APPLY to accept these choices and omissions: ", "APPLY"); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return confirmImport(ctx, tty, "APPLY", "accept these choices and omissions")
 }
 
 func verifiedImportInstructions(ctx context.Context, archive, digest string, selected map[string]importFile) (map[string][]byte, error) {

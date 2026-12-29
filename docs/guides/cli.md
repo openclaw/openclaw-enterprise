@@ -128,21 +128,21 @@ occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIV
   --name "$NAME" --model "$MODEL" --source-id "$SOURCE_ID"
 ```
 
-Check the destination, Source and SHA-256. Type `UPLOAD` to authorize sending the
-**entire backup, including secrets**. Stock Compute cannot reserve protected
-staging and refuses before archive bytes are sent. Do not bypass refusal.
-A successful preview does not create an Agent.
+Check the destination, Source and SHA-256. Type the displayed `UPLOAD` phrase,
+including its fresh code, to send the **entire backup, including secrets**.
+Stock Compute refuses before transfer; do not bypass it. Preview creates no Agent.
 
-For your unexpired preview, use `--apply PREVIEW_ID --receipt NEW_FILE` with the
+Use `--apply PREVIEW_ID --receipt NEW_FILE` for your unexpired preview at the
 same destination. Add `--development` only for development provisioning. Review
-history omissions and choose an option per file; Enter omits it. To activate an
-instruction file, supply the matching local `--archive`, read the quoted contents
-and type `ACTIVATE` for that file.
+history omissions and each file; Enter omits. To activate instructions, supply
+the matching local `--archive`, read the quoted contents and type each file’s
+fresh `ACTIVATE` phrase. Type the final `APPLY` phrase and code to accept.
+Review ends at preview expiry, not the HTTP timeout.
 
-Type `APPLY` to accept the omissions and choices. The CLI saves a new private
-receipt before requesting provisioning. If the response is lost, use `--resume FILE`
-with the original destination and service key to replay the request. Do not start
-a second Apply. Neither a preview nor a receipt proves that Compute restored data.
+The CLI saves a private receipt before provisioning. After an uncertain reply,
+use `--resume FILE` with the original destination and key, not a new Apply.
+For confirmed failed work, keep the receipt and read the displayed status route
+as the initiating actor. Replay does not restart the job.
 See [transfer and receipt handling](../flows/gateway-import.md#6-consent-to-preview-apply-or-resume).
 
 ## Install the CLI and start a local stack

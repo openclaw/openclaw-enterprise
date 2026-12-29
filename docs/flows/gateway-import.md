@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/41f534b2-5371-4e4c-9912-8bab1f932217
+last_updated_session: authoring-run/3e03b331-c001-44c3-8d30-eb7cb4724d59
 ---
 
 # Gateway backup check flow
@@ -185,9 +185,11 @@ validates the key with the provider or compares runtime image versions.
 
 ### 6. Consent to preview, Apply or resume
 
-Upload stages and verifies the full archive with the same reader. The operator checks destination, Source and SHA-256, then types `UPLOAD`. `internal/occclient/gateway_import.go:gatewayImportHTTP` sends headers without redirects. Only OCC HTTP 103 with exactly one `x-occ-import-ready: reserved` value releases archive bytes; automatic HTTP 100 and transport timeouts do not. With the preview producer installed, stock Compute refuses before this signal.
+Upload verifies a private copy. After displaying the target and digest, the CLI requests a fresh `UPLOAD` phrase. Only HTTP 103 with exactly one `x-occ-import-ready: reserved` releases bytes in `internal/occclient/gateway_import.go:gatewayImportHTTP`; automatic 100 and timeouts do not. Stock Compute refuses before reservation.
 
-Apply fetches the owned preview, validates the inventory commitment, displays fixed omission counts and source-review digest, then prompts for each file. Enter omits. Bootstrap activation requires the digest-matched local archive, quoted instruction review and separate `ACTIVATE` per file. After final `APPLY`, the CLI saves a new private receipt bound to origin and key before posting the six-field request to ordinary provisioning. Resume replays exactly that request without reopening the archive or changing selections. Neither receipt nor upload consent proves Compute restored anything.
+Apply checks the owned preview inventory and displays the source-review digest and omission counts. Enter omits a file. Each bootstrap activation requires the matching archive, quoted instruction bytes and a fresh `ACTIVATE` phrase. A separate `APPLY` phrase follows final selections. Review uses command cancellation and preview expiry, not the HTTP timeout. After terminal restoration, the CLI saves the private origin- and key-bound receipt before POST with a fresh request timeout.
+
+Resume replays exactly the saved request. After an uncertain response, keep the receipt. For confirmed failed work, `internal/occcli/agent_import_receipt.go:sendGatewayReceipt` directs the initiator to the status route for the validated Namespace and work ID, not a URL from the response.
 
 ## Debugging and Verification
 
@@ -208,6 +210,8 @@ Apply fetches the owned preview, validates the inventory commitment, displays fi
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 04:14: Separate interactive consent, request timeouts and failed-work recovery. (authoring-run/3e03b331-c001-44c3-8d30-eb7cb4724d59 - 040ff4a025b89af071761985bda2ea62838f3c49)
 
 - 2026-12-29 03:26: Condense preparation, file review and transfer consent. (authoring-run/41f534b2-5371-4e4c-9912-8bab1f932217 - 0b9f410e4a8b3d6c38dc65c4b2dd350f433b264b)
 

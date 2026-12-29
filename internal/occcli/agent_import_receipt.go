@@ -9,6 +9,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
 )
@@ -37,26 +38,17 @@ var safeWorkID = regexp.MustCompile("^agent-provisioning:[a-f0-9]{32}$")
 
 const maxGatewayReceipt = 256 << 10
 
-func saveGatewayReceipt(path string, r gatewayReceipt) error {
+func saveGatewayReceipt(path string, r gatewayReceipt, ready func() error) error {
 	data, err := json.Marshal(r)
 	if err != nil || len(data) > maxGatewayReceipt {
 		return errors.New("cannot encode complete Gateway receipt")
 	}
-	file, parent, err := openGatewayReceipt(path, true)
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	defer file.Close()
-	if _, err = file.Write(data); err != nil || file.Chmod(0400) != nil || file.Sync() != nil || file.Close() != nil || parent.Sync() != nil {
-		return errors.New("could not sync private receipt; no provisioning request sent")
-	}
-	return nil
+	return publishGatewayReceipt(path, data, ready)
 }
 
 func readGatewayReceipt(path string) (gatewayReceipt, error) {
 	var r gatewayReceipt
-	file, parent, err := openGatewayReceipt(path, false)
+	file, parent, err := openGatewayReceipt(path)
 	if err != nil {
 		return r, err
 	}
@@ -78,7 +70,7 @@ func readGatewayReceipt(path string) (gatewayReceipt, error) {
 
 func (app *application) sendGatewayReceipt(client *occclient.Client, origin, ns string, r gatewayReceipt) error {
 	payload, e := json.Marshal(r.gatewayReceiptPayload)
-	if e != nil || origin != r.Origin || ns != r.Namespace || !occclient.IsTypedID(r.Installation, "ins_") || !validImportSourceName(r.Actor) || !hmac.Equal([]byte(r.Tag), []byte(client.GatewayImportReceiptTag(payload))) {
+	if e != nil || origin != r.Origin || ns != r.Namespace || !occclient.IsTypedID(ns, "ns_") || !occclient.IsTypedID(r.Installation, "ins_") || !validImportSourceName(r.Actor) || !hmac.Equal([]byte(r.Tag), []byte(client.GatewayImportReceiptTag(payload))) {
 		return errors.New("receipt does not match the destination, authenticating service key or saved request")
 	}
 	b := r.Request
@@ -98,17 +90,35 @@ func (app *application) sendGatewayReceipt(client *occclient.Client, origin, ns 
 	}
 	result, err := client.ApplyGatewayImport(ns, body)
 	if err != nil {
-		return fmt.Errorf("%w; keep the receipt; use --resume with the same destination and service key, not a new --apply", gatewayRequestError(err))
+		return fmt.Errorf("%w; keep the original receipt", gatewayOperationError(importApplyRequest, ns, err))
 	}
 	var reply struct {
-		Provisioning struct {
-			RequestID string `json:"requestId"`
-			WorkID    string `json:"workId"`
-			Status    string `json:"status"`
-		} `json:"provisioning"`
+		Provisioning gatewayWorkHandle `json:"provisioning"`
 	}
-	if json.Unmarshal(result, &reply) != nil || reply.Provisioning.RequestID != b.RequestID || !safeWorkID.MatchString(reply.Provisioning.WorkID) || !slices.Contains([]string{"queued", "running", "succeeded", "failed"}, reply.Provisioning.Status) {
+	if json.Unmarshal(result, &reply) != nil {
 		return errors.New("no matching provisioning handle in OCC response; keep and resume the same receipt")
 	}
-	return app.printItems(map[string]any{"requestId": b.RequestID, "workId": reply.Provisioning.WorkID, "status": reply.Provisioning.Status}, false, []column{{title: "REQUEST", key: "requestId"}, {title: "WORK", key: "workId"}, {title: "STATUS", key: "status"}})
+	h := reply.Provisioning
+	if err := h.check(ns, b.RequestID); err != nil {
+		return err
+	}
+	return app.printItems(map[string]any{"requestId": b.RequestID, "workId": h.WorkID, "status": h.Status}, false, []column{{title: "REQUEST", key: "requestId"}, {title: "WORK", key: "workId"}, {title: "STATUS", key: "status"}})
+}
+
+// Project only receipt-bound identity and recorded state, never a response URL,
+// error, or progress message. The status route independently checks the initiator.
+type gatewayWorkHandle struct {
+	RequestID string `json:"requestId"`
+	WorkID    string `json:"workId"`
+	Status    string `json:"status"`
+}
+
+func (h gatewayWorkHandle) check(ns, request string) error {
+	if !occclient.IsTypedID(ns, "ns_") || !occclient.IsTypedID(request, "req_") || h.RequestID != request || !safeWorkID.MatchString(h.WorkID) || !slices.Contains([]string{"queued", "running", "succeeded", "failed"}, h.Status) {
+		return errors.New("no matching provisioning handle in OCC response; keep and resume the same receipt")
+	}
+	if h.Status == "failed" {
+		return fmt.Errorf("Gateway import provisioning failed; keep the receipt. As the initiating actor, inspect GET /namespaces/%s/agents/provision/%s on the original OCC origin; replay does not restart failed work", ns, strings.Replace(h.WorkID, ":", "%3A", 1))
+	}
+	return nil
 }

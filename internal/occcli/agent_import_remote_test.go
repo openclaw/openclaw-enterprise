@@ -61,11 +61,11 @@ func TestGatewayImportReplayProtectsRequestAndDestination(t *testing.T) {
 		t.Fatal(e)
 	}
 	path := filepath.Join(dir, "confirmation.json")
-	if err := saveGatewayReceipt(path, r); err != nil {
+	if err := saveGatewayReceipt(path, r, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	original, _ := os.ReadFile(path)
-	if err := saveGatewayReceipt(path, r); err == nil {
+	if err := saveGatewayReceipt(path, r, func() error { return nil }); err == nil {
 		t.Fatal("overwrote immutable receipt")
 	}
 	run := func(key, ns, url string) error {
@@ -146,7 +146,7 @@ func TestGatewayImportPrivateFileBoundaries(t *testing.T) {
 		if _, err := readGatewayReceipt(p); err == nil {
 			t.Fatal("read receipt alias")
 		}
-		if err := saveGatewayReceipt(p, gatewayReceipt{}); err == nil {
+		if err := saveGatewayReceipt(p, gatewayReceipt{}, func() error { return nil }); err == nil {
 			t.Fatal("wrote receipt alias")
 		}
 	}
@@ -185,7 +185,7 @@ func TestGatewayImportTransportDoesNotFollowRedirects(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = c.WithContext(context.Background()).CreateGatewayImportPreview(testNamespaceID, target, bytes.NewReader(archive), int64(len(archive)))
-	if err == nil || forwarded.Load() || strings.Contains(gatewayRequestError(err).Error(), "private-marker") {
+	if err == nil || forwarded.Load() || strings.Contains(gatewayOperationError(importPreviewRequest, testNamespaceID, err).Error(), "private-marker") {
 		t.Fatal("upload redirected or location disclosed")
 	}
 }
@@ -276,5 +276,103 @@ func TestGatewayImportArchiveWaitsForReservation(t *testing.T) {
 				t.Fatal("preview transport failed to finish")
 			}
 		})
+	}
+}
+
+// Exercise the public disposition vocabulary, not a simulated successful import.
+// An ambiguous reply must never supply a permission, release, path or retry direction.
+func TestGatewayImportRecoveryDiagnostics(t *testing.T) {
+	for reason, step := range map[string]string{
+		"unavailable": "protected staging", "capacity": "protected capacity", "quota": "staging limits",
+		"expired": "fresh preview", "changed": "verify the destination", "invalid_archive": "openclaw backup verify",
+		"unsupported_layout": "full SQLite backup", "incomplete_history": "preserve",
+	} {
+		api := &occclient.APIError{Status: 409, Code: "RESOURCE_CONFLICT", Message: "private-detail", Details: []occclient.ConfigurationErrorDetail{{Code: "INVALID_VALUE", Path: "/importPreview", Message: reason}}}
+		got := gatewayOperationError(importPreviewRequest, testNamespaceID, api).Error()
+		if !strings.Contains(got, step) || strings.Contains(got, "private-detail") {
+			t.Errorf("%s missing safe recovery", reason)
+		}
+		api.Details = append(api.Details, api.Details[0])
+		if !strings.Contains(gatewayOperationError(importPreviewRequest, testNamespaceID, api).Error(), "not confirmed") {
+			t.Errorf("%s accepted ambiguous details", reason)
+		}
+	}
+	const hidden = "private-detail"
+	unconfirmed := []error{errors.New(hidden), &occclient.APIError{Status: 503, Code: "DEPENDENCY_UNAVAILABLE", Message: hidden},
+		&occclient.APIError{Status: 403, Code: "FORBIDDEN", Message: genericRefusal + hidden},
+		&occclient.APIError{Status: 401, Code: "UNAUTHENTICATED", Message: hidden, Location: "https://example.test/" + hidden}}
+	for _, e := range unconfirmed {
+		got := gatewayOperationError(importApplyRequest, testNamespaceID, e).Error()
+		if !strings.Contains(got, "not confirmed") || !strings.Contains(got, "--resume") || strings.Contains(got, hidden) {
+			t.Fatal("lost, redirected or unrecognized response misclassified")
+		}
+	}
+	api := &occclient.APIError{Status: 401, Code: "UNAUTHENTICATED", Message: importAuthRequired}
+	if !strings.Contains(gatewayOperationError(importApplyRequest, testNamespaceID, api).Error(), "bound to the original service key") {
+		t.Fatal("replay suggested a new receipt identity")
+	}
+	if !strings.Contains(gatewayOperationError(importPreviewRequest, testNamespaceID, api).Error(), "current service key") {
+		t.Fatal("preview lacks authentication remedy")
+	}
+	api.Status, api.Code, api.Message = 403, "FORBIDDEN", admittedNamespacePrefix+testNamespaceID+"; this request is outside it. Ask an Installation administrator to run it."
+	other := "ns_22222222-2222-4222-8222-222222222222"
+	if !strings.Contains(gatewayOperationError(importApplyRequest, other, api).Error(), "do not retarget") {
+		t.Fatal("missing Namespace boundary")
+	}
+	api.Message += " " + hidden
+	if !strings.Contains(gatewayOperationError(importApplyRequest, other, api).Error(), "not confirmed") {
+		t.Fatal("accepted a near-match scope refusal")
+	}
+}
+
+func TestGatewayImportCanceledPublicationLeavesNoReceipt(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "confirmation.json")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err = saveGatewayReceipt(target, gatewayReceipt{}, func() error {
+		if _, e := os.Lstat(target); e == nil {
+			cancel()
+		} else if !errors.Is(e, os.ErrNotExist) {
+			return e
+		}
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation before handoff, got %v", err)
+	}
+	files, e := os.ReadDir(dir)
+	if e != nil || len(files) != 0 {
+		t.Fatal("canceled receipt publication left private state")
+	}
+	if e = saveGatewayReceipt(target, gatewayReceipt{}, func() error { return context.DeadlineExceeded }); !errors.Is(e, context.DeadlineExceeded) {
+		t.Fatal("expired review published a receipt")
+	}
+	if _, e = os.Lstat(target); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("expired review left a receipt")
+	}
+}
+
+// Test display of typed work state. Only a real destination run qualifies
+// the server's 202/replay behavior; no HTTP server supplies these inputs.
+func TestGatewayImportFailedHandleGuidance(t *testing.T) {
+	work := "agent-provisioning:" + strings.Repeat("1", 32)
+	h := gatewayWorkHandle{RequestID: importTestReq, WorkID: work, Status: "failed"}
+	err := h.check(testNamespaceID, importTestReq)
+	path := "GET /namespaces/" + testNamespaceID + "/agents/provision/agent-provisioning%3A" + strings.Repeat("1", 32)
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "keep the receipt") || strings.Contains(err.Error(), "not confirmed") {
+		t.Fatal("accepted failed work did not identify its authorized status route")
+	}
+	for _, bad := range []gatewayWorkHandle{
+		{importTestReq, work + "/wrong", "failed"},
+		{"req_22222222-2222-4222-8222-222222222222", work, "failed"},
+		{importTestReq, work, "unexpected"},
+	} {
+		if err := bad.check(testNamespaceID, importTestReq); err == nil || strings.Contains(err.Error(), "GET /") || !strings.Contains(err.Error(), "same receipt") {
+			t.Fatal("unverified handle supplied a route or lost replay guidance")
+		}
 	}
 }

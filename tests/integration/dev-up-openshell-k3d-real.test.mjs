@@ -1037,10 +1037,10 @@ test(
     timeout: 1_200_000,
   },
   async () => {
-    const { root, environment, state, inventory } = await kubernetesProfile();
+    const { root, inventory, verifierPath: getVerifier } = await kubernetesProfile();
     const directory = await mkdtemp(join(root, "workspace-review-"));
     try {
-      const verifierPath = await gatewayVerifierPath(directory, environment, state);
+      const verifierPath = await getVerifier();
       await verifyGatewayWorkspace({ occ, root: directory, verifierPath, inventory });
       const before = await inventory();
       await verifyImplicitMainWorkspace({ occ, root: directory, verifierPath });

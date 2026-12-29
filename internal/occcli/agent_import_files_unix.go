@@ -3,6 +3,7 @@
 package occcli
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -74,7 +75,7 @@ func protectedImportScratch(path string) (string, error) {
 	return root, nil
 }
 
-func openGatewayReceipt(path string, create bool) (*os.File, *os.File, error) {
+func openGatewayReceipt(path string) (*os.File, *os.File, error) {
 	dir, name, e := gatewayParent(path, true)
 	if e != nil {
 		return nil, nil, e
@@ -84,17 +85,13 @@ func openGatewayReceipt(path string, create bool) (*os.File, *os.File, error) {
 		dir.Close()
 		return nil, nil, errors.New("use an owned receipt directory not writable by others")
 	}
-	flags := unix.O_RDONLY
-	if create {
-		flags = unix.O_WRONLY | unix.O_CREAT | unix.O_EXCL
-	}
-	fd, e := unix.Openat(int(dir.Fd()), name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0600)
+	fd, e := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if e != nil {
 		dir.Close()
 		return nil, nil, errors.New("cannot open private Gateway receipt; apply needs a new file, resume needs the original")
 	}
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || int(st.Uid) != os.Geteuid() || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0077 != 0 || (!create && st.Mode&0200 != 0) || st.Mode&07000 != 0 || st.Nlink != 1 || st.Size > maxGatewayReceipt {
+	if unix.Fstat(fd, &st) != nil || int(st.Uid) != os.Geteuid() || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0077 != 0 || st.Mode&0200 != 0 || st.Mode&07000 != 0 || st.Nlink != 1 || st.Size > maxGatewayReceipt {
 		unix.Close(fd)
 		dir.Close()
 		return nil, nil, errors.New("Gateway receipt must be an owned, private read-only regular file with no other hard links within the size limit")
@@ -113,4 +110,72 @@ func openImportArchive(path string) (*os.File, error) {
 		return nil, errors.New("cannot open regular local backup without following links")
 	}
 	return os.NewFile(uintptr(fd), "gateway-backup"), nil
+}
+
+// Prepare on the receipt filesystem. Linkat (without replacement) publishes
+// only fully written bytes. Keep the parent and file pinned through the final
+// pre-dispatch check. Never remove a different entry during rollback.
+func publishGatewayReceipt(path string, data []byte, ready func() error) (err error) {
+	if err = ready(); err != nil {
+		return err
+	}
+	dir, name, e := gatewayParent(path, true)
+	if e != nil {
+		return e
+	}
+	defer dir.Close()
+	dfd := int(dir.Fd())
+	var parent unix.Stat_t
+	if unix.Fstat(dfd, &parent) != nil || int(parent.Uid) != os.Geteuid() || parent.Mode&0022 != 0 {
+		return errors.New("use an owned receipt directory not writable by others")
+	}
+	tmp := ".occ-import-" + rand.Text()
+	fd, e := unix.Openat(dfd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if e != nil {
+		return errors.New("cannot stage a private Gateway receipt")
+	}
+	file := os.NewFile(uintptr(fd), "pending-gateway-receipt")
+	defer file.Close()
+	var owned unix.Stat_t
+	if unix.Fstat(fd, &owned) != nil {
+		return errors.New("cannot verify staged receipt identity; inspect the private directory; no request sent")
+	}
+	unlinkOwned := func(n string) bool {
+		var current unix.Stat_t
+		return unix.Fstatat(dfd, n, &current, unix.AT_SYMLINK_NOFOLLOW) == nil && current.Ino == owned.Ino && current.Dev == owned.Dev && unix.Unlinkat(dfd, n, 0) == nil
+	}
+	var published bool
+	defer func() {
+		if err == nil {
+			return
+		}
+		clean := true
+		if published {
+			clean = unlinkOwned(name)
+		}
+		if tmp != "" && !unlinkOwned(tmp) {
+			clean = false
+		}
+		if !clean || dir.Sync() != nil {
+			err = errors.New("cannot confirm local receipt cleanup; no provisioning request sent; inspect the private directory before continuing")
+		}
+	}()
+	if _, e = file.Write(data); e != nil || file.Chmod(0400) != nil || file.Sync() != nil {
+		return errors.New("could not sync staged receipt; no provisioning request sent")
+	}
+	if err = ready(); err != nil {
+		return err
+	}
+	if unix.Linkat(dfd, tmp, dfd, name, 0) != nil {
+		return errors.New("cannot publish private Gateway receipt; Apply needs a new file")
+	}
+	published = true
+	if !unlinkOwned(tmp) {
+		return errors.New("cannot finish private receipt publication; no provisioning request sent")
+	}
+	tmp = ""
+	if file.Close() != nil || dir.Sync() != nil {
+		return errors.New("could not finish syncing the receipt; no provisioning request sent")
+	}
+	return ready()
 }
