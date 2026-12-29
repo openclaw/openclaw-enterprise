@@ -168,7 +168,7 @@ See [host relay diagnostics](docker.md#verify-host-routing-relay-diagnostics).
 
 Stop reusable environments. For disposable clusters, install Docker or Podman,
 k3d, kubectl, Helm and the [prerequisites](README.md#requirements-and-credentials).
-Run `pnpm cli:build`.
+The host-side backup verification control requires Python 3 (`python3`). Run `pnpm cli:build`.
 
 ```sh
 # Kubernetes: certutil, sandboxed Chromium, authorized model and key.

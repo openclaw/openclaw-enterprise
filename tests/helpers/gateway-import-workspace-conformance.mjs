@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 
+import cellsMatrix from "../fixtures/gateway-workspace-cells-matrix.json" with { type: "json" };
 import markdownMatrix from "../fixtures/gateway-workspace-markdown-matrix.json" with { type: "json" };
 import quantityMatrix from "../fixtures/gateway-workspace-quantity-matrix.json" with { type: "json" };
 import tableMatrix from "../fixtures/gateway-workspace-table-matrix.json" with { type: "json" };
@@ -216,6 +217,8 @@ export const workspaceQuantityExpected = matrixExpected(quantityMatrix, false);
 export const workspaceQuantityParentExpected = matrixExpected(quantityMatrix, true);
 export const workspaceTableExpected = matrixExpected(tableMatrix, false);
 export const workspaceTableParentExpected = matrixExpected(tableMatrix, true);
+export const workspaceCellsExpected = matrixExpected(cellsMatrix, false);
+export const workspaceCellsParentExpected = matrixExpected(cellsMatrix, true);
 
 function corpus(marker) {
   const files = new Map();
@@ -718,6 +721,7 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       ["matrix", markdownMatrix, workspaceMatrixExpected, "completed-workspace"],
       ["quantity", quantityMatrix, workspaceQuantityExpected, "matrix-workspace"],
       ["table", tableMatrix, workspaceTableExpected, "quantity-workspace"],
+      ["cells", cellsMatrix, workspaceCellsExpected, "table-workspace"],
     ]) {
       stage = `${variant} setup`;
       await rename(workspace, join(home, preceding));

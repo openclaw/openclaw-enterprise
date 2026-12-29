@@ -91,6 +91,14 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"| Limit |\n| --- |\n| 0<x && y>10 |\n+ 2 *",
 		"| Limit |\n| --- |\n| 0<x\n|| y>10 |",        // A leading logical OR continues the expression.
 		"A \\\\| B\n--- | ---\n0<x && y>10 | retry |", // An even backslash run leaves the separator active.
+		"| Limit | Notes |\n| --- | --- |\n| 0<x && y>10 ||",
+		"Limit | Notes\n:--- | ---:\n0<x || y>10||\n", // Logical OR and an empty final cell in one row.
+		"|| Limit | Notes |\n| --- | --- | --- |\n|| 0<x && y>10 | (retry now) |",
+		"Limit | Spare | Notes\n--- | :---: | ---:\n0<x && y>10||(wait for disk)",
+		"> | Limit |\n> | :---: |\n> | 0<x && y>10 |\n",
+		">> | Limit |\r\n> > | ---: |\r\n>> | 0<x\r\n> > || y>10 |", // The connector stays inside this quote.
+		"Rule | Spare | Notes\n--- | --- | ---\n0<x && y>(mask || fallback)||(wait for disk)",
+		"| Limit | Notes |\n| --- | --- |\n| 0<x && y>10\n|| mask * 2 ||", // Continue OR but close with an empty cell.
 		"Outside the window: now<start||now>end.",
 		"Warn when depth<minimum\n|| height>maximum.",
 		"Apply both limits: 0<x && y>=10.",
@@ -175,12 +183,23 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
-		"0<x && y>10 |",                              // Outside a table the pipe still needs an operand.
-		"| Limit |\n| --- |\n| 0<x && y>10 ||",       // Logical OR is not a cell boundary.
+		"0<x && y>10 |",                         // Outside a table the pipe still needs an operand.
+		"| Limit |\n| --- |\n| 0<x && y>10 ||",  // Logical OR is not a cell boundary.
+		"| Limit |\n| --- |\n| 0<x && y>10 |||", // A dangling OR before the outer pipe.
+		"Rule | Spare | Notes\n--- | --- | ---\n0<x && y>10 *||2",
+		"Rule | Spare | Notes\n--- | --- | ---\n0<x && y>max(2,||4)",
+		"| State | Limit |\n| --- | --- |\n| ready\n|| <x && y>10 |", // The empty first cell starts a new row.
+		"> | Rule | Notes |\n> | --- | --- |\n> | 0<x && y>10\n> || mask * | next |",
+		"> | Limit |\n> | --- |\n| 0<x && y>10 |", // A row outside the quote is not in its table.
+		"> | Limit |\n>> | --- |\n>> | 0<x && y>10 |",
+		"> | Limit |\n> | --- |\n> | 0<x && y>10 *\n2", // No factor from outside the quote.
+		"> | Limit |\n> | --- |\n> | 0<x && y>10 |\n> | <details open> |",
 		"| Limit | Next |\n| --- |\n| 0<x && y>10 |", // Mismatched header and divider.
 		"| Limit |\n| --x |\n| 0<x && y>10 |",
 		"| Limit |\n| --- |\n| 0<x && y>10\n+ 2 *\n", // No separator before the unfinished continuation.
 		"| Limit |\n| --- |\n| 0<x && y>10\n|| 2 *",
+		"| Limit |\n| --- |\n| 0<x && y>10\n\n+ 2 *",                   // Blank lines do not supply an endpoint outside quotes.
+		"> | Limit |\n> | --- |\n> | <details\n> | next |",             // The original quote marker can close an actual tag.
 		"State | Limit\n--- | ---\nready | 0<x && y>10 *\n2 | pending", // Do not take a factor from a new row.
 		"| Limit |\n| --- |\n\n0<x && y>10 |",
 		"A | B\n--- | ---\n0<x && y>max(2, | 4)",

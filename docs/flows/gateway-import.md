@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/a7cae906-ba03-449e-b5b4-e5a96bb3bc2c
+last_updated_session: authoring-run/fbf22b2c-0a22-4d1f-9171-565eae3e2245
 ---
 
 # Gateway backup check flow
@@ -181,10 +181,13 @@ Cleanup precedes output. Review does not select or restore any file.
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
   stars still continues a product. A note must close before another `<`.
-  In pipe tables with matching header and divider widths, a cell separator
-  or the start of a recognizable row ends the comparison's cell. Without
-  either, review reads across the line ending. An escaped pipe or `||` is
-  not a separator. Review still checks the entire document for tags.
+  In a pipe table, the header and divider must have the same width. Inside
+  a blockquote, the header, divider and rows must also have the same quote
+  depth. A cell separator or a new marked row ends the comparison's cell.
+  An unmarked line can continue the comparison. An escaped pipe is literal.
+  Review keeps `||` as an operator if the row
+  fits the divider width; otherwise, adjacent pipes can mark empty cells.
+  Review still checks the entire document for tags.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -220,6 +223,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 13:10: Distinguish empty cells and logical OR in plain and quoted tables. (authoring-run/fbf22b2c-0a22-4d1f-9171-565eae3e2245 - d0eb245fe0f658e6c52aef32962c5371fbf2854a)
 
 - 2026-12-29 11:45: Keep comparisons within Markdown table cells during workspace review. (authoring-run/a7cae906-ba03-449e-b5b4-e5a96bb3bc2c - 8a0f0da76d4d37c0783716269726d6859e07fd60)
 
