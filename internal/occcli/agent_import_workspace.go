@@ -107,7 +107,7 @@ func (index *reviewArchiveIndex) add(h *tar.Header) error {
 // The pinned producer includes the default state asset and records its workspace
 // as skipped(reason=covered). coveredBy is a display label, not an archive path.
 // The shared verified snapshot has already excluded PostgreSQL captures.
-func (index *reviewArchiveIndex) checkLayout(m workspaceManifest) error {
+func (index *reviewArchiveIndex) checkLayout(m workspaceManifest, resolvedIncludes bool) error {
 	state := m.Paths.State
 	workspace, agent := state+"/workspace", state+"/agents/main/agent"
 	if m.Schema != 1 || (m.Platform != "linux" && m.Platform != "darwin") || !m.Options.IncludeWorkspace ||
@@ -147,7 +147,13 @@ func (index *reviewArchiveIndex) checkLayout(m workspaceManifest) error {
 			if s.Source != agent || s.Reason != "covered" {
 				return errWorkspaceLayout
 			}
-		case "state", "config", "credentials":
+		case "config":
+			// Only activation can corroborate these rows against the verified
+			// archive using readArchivedIncludes. Offline review stays strict.
+			if !resolvedIncludes {
+				return errWorkspaceLayout
+			}
+		case "state", "credentials":
 			return errWorkspaceLayout
 		default:
 			if s.Source == workspace || strings.HasPrefix(s.Source, workspace+"/") {
@@ -216,8 +222,8 @@ func onlyWorkspaceKeys(m map[string]any, allowed ...string) bool {
 	return true
 }
 
-// Inspect authored JSON, not a runtime-resolved config: do not evaluate includes,
-// environment substitutions, profiles, plugins or legacy roster migrations.
+// Inspect archived JSON only. Do not apply environment substitutions, profiles,
+// plugins or legacy roster migrations.
 func checkWorkspaceConfig(config map[string]any, m workspaceManifest) error {
 	// Unrelated settings (for example, logging and channel options) do
 	// not change ownership. Reject legacy layout declarations instead.
@@ -780,11 +786,11 @@ func (app *application) reviewGatewayWorkspace(ctx context.Context, archive stri
 		if json.Unmarshal(data, &m) != nil {
 			return errWorkspaceLayout
 		}
-		if err := index.checkLayout(m); err != nil {
+		if err := index.checkLayout(m, false); err != nil {
 			return err
 		}
 		root := m.payload(m.Paths.Workspaces[0])
-		config, err := readGatewayConfig(ctx, staged, header, data, false)
+		config, _, err := readGatewayConfig(ctx, staged, header, data, false)
 		if err != nil {
 			return err
 		}

@@ -210,11 +210,11 @@ func verifiedImportInstructions(ctx context.Context, archive, digest string, sel
 		if json.Unmarshal(manifest, &m) != nil {
 			return errWorkspaceLayout
 		}
-		if err := index.checkLayout(m); err != nil {
+		config, resolvedIncludes, err := readGatewayConfig(ctx, staged, header, manifest, true)
+		if err != nil {
 			return err
 		}
-		config, err := readGatewayConfig(ctx, staged, header, manifest, false)
-		if err != nil {
+		if err := index.checkLayout(m, resolvedIncludes); err != nil {
 			return err
 		}
 		if err := checkWorkspaceConfig(config, m); err != nil {

@@ -1,23 +1,19 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/9d16ee68-ed32-45fe-a42f-1d2034df1dd3
+last_updated_session: authoring-run/d80a7851-a948-485a-8bf8-1a3bd7031d6a
 ---
 
 # Gateway backup check flow
 
 ## Overview
 
-`occ agent import` checks backups, validates unsaved settings, prepares OpenAI Sources or reviews workspace files. The diagram covers preparation, not upload, Apply or resume.
+`occ agent import` prepares or transfers a Gateway backup. The diagram covers preparation.
 
 ## Entry Points
 
 - `internal/occcli/cli.go:agentCommand` registers the command.
-- `internal/occcli/agent_import.go:agentImportCommand` requires an archive for
-  preparation and upload. Apply uses the owned preview; only instruction activation
-  needs the archive. Resume uses the saved receipt alone. All but
-  [offline workspace review](#4-review-captured-workspace-files) require an authorized
-  OpenClaw Control Plane (OCC) connection and Namespace.
+- `internal/occcli/agent_import.go:agentImportCommand` requires the archive for preparation, upload and instruction activation. Apply reads the owned preview; resume reads the receipt. Except for [offline review](#4-review-captured-workspace-files), each mode requires OCC access to the Namespace.
 
 ## Flow
 
@@ -78,14 +74,9 @@ A denied read stops before archive access. `internal/occcli/refusals.go:withRefu
 
 ### 3. Validate an unsaved Agent
 
-Settings preview reads the verified manifest's primary configuration. For `$include`, `internal/occcli/agent_import_includes.go:readArchivedIncludes` rescans the copy for explicit configuration assets or config files declared under state, workspace or the sole main Agent payload. Enclosing Agent or workspace directories must match manifest scope and file ownership. When workspace and the sole main Agent share a canonical directory, stock records only the workspace role. Alternate configured spellings cannot locate files: one canonical workspace row must match the sole main root.
+For `$include` in the verified primary configuration, `internal/occcli/agent_import_includes.go:readArchivedIncludes` reads explicit config assets or files declared under state, workspace or the sole main Agent. The manifest must establish directory and file ownership. A shared main/workspace directory has one canonical workspace row matching the main root; configured aliases cannot locate files.
 
-Preview resolves only archived POSIX names, never host links or undeclared payload
-files. Overlapping roots, conflicting skipped declarations, aliased tar members and
-missing, ambiguous, cyclic, non-JSON or unsupported references stop validation without
-exposing paths or values. Limits: 64 files, 10 include levels, 128 nested JSON levels
-and 256 visits including the root. Captured bytes, expansion counting repeat visits, and
-final encoded size each have a 4 MiB limit.
+Only archived POSIX paths qualify. Overlaps, conflicting declarations, aliases, missing files, cycles and unsupported references fail without exposing paths or values. Limits: 64 files, 10 include levels, 128 JSON levels, 256 visits including root. Captured, expanded (including repeat visits) and encoded bytes each stop at 4 MiB.
 
 `internal/occcli/agent_import_settings.go:projectGatewaySettings` accepts an implicit main or one native `agents.entries` key normalized to `main`. For legacy `agents.list`, normalize a copy and recapture. An ACP main also stops preview before draft validation.
 
@@ -138,12 +129,13 @@ After confirmation the CLI restores the terminal, exclusively creates a private 
 
 Upload verifies the private copy before interactive review. Confirm the target and digest with the fresh `UPLOAD` phrase. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes, not 100 or timeouts (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
 
-`internal/occcli/agent_import_remote.go:remoteGatewayImport` validates the 201 envelope, inventory, Namespace, target and archive digest before retaining the ID. Failed local cleanup then preserves the preview output with a nonzero exit.
+`internal/occcli/agent_import_remote.go:remoteGatewayImport` validates the 201 envelope, inventory, Namespace, target and archive digest before retaining the ID. Stdout or cleanup failure exits nonzero: inspect stderr’s GET route as the initiator; do not upload again.
 
-Apply checks the owned inventory and shows the history digest and omission counts. Enter omits. Bootstrap activation requires the matching archive, quoted contents and a fresh `ACTIVATE` phrase per file. Confirm final choices with `APPLY`. Cancellation or expiry ends review. After terminal restoration, save the origin- and key-bound receipt before posting with a fresh HTTP timeout.
+Apply shows the owned inventory and history omissions. Enter omits. `internal/occcli/agent_import_apply.go:verifiedImportInstructions` checks the archive digest, resolves [declared JSON includes](#3-validate-an-unsaved-agent), checks default workspace ownership, and matches each selected file’s metadata, bytes and digest. Review the quoted text and type a fresh `ACTIVATE` phrase per file, then `APPLY`. Cancellation or expiry stops submission. After terminal restoration, save the bound receipt before posting.
 
 Apply and resume: `internal/occcli/agent_import_receipt.go:sendGatewayReceipt`. Keep the original receipt. Confirmed conflicts:
 
+- **Duplicate Agent name (preview, Apply or resume):** choose an unused name and create a fresh preview. Do not replay the rejected receipt.
 - **Preview unavailable:** Apply a new preview with a new request ID.
 - **Choices refused:** review the current preview’s choices; confirm corrections with a new receipt.
 - **Inventory digest mismatch:** recheck the owned inventory. Do not edit the receipt or reuse mismatched evidence.
@@ -172,6 +164,8 @@ Resume unconfirmed work; do not restart. For failed work, derive the initiator�
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 11:56: Recover confirmed output, review archived includes before activation and distinguish duplicate names. (authoring-run/d80a7851-a948-485a-8bf8-1a3bd7031d6a - b12b25f90ca36222b86f95a82025b457cae17d06)
 
 - 2026-12-29 09:51: Clarify quantity emphasis. (authoring-run/9d16ee68-ed32-45fe-a42f-1d2034df1dd3 - d404e63da5bb6ee6acf3eff1da46dab34bb1b6d8)
 
