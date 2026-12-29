@@ -93,8 +93,16 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 	return version, config, nil
 }
 
-func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiveIndex, inspect func(string, gatewayArchiveHeader, []byte) error) (version string, err error) {
-	return inspectImportSnapshot(ctx, archive, index, false, inspect)
+func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiveIndex, inspect func(string, gatewayArchiveHeader, []byte) error) (string, error) {
+	version, err := inspectImportSnapshot(ctx, archive, index, false, inspect)
+	if err != nil {
+		return "", err
+	}
+	// Local preparation can be canceled while the staged copy is being removed.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return version, nil
 }
 
 // Secure remote transfers use the same stock verifier and inventory scan as

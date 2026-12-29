@@ -1,0 +1,67 @@
+[
+  {
+    "id": "borrow-factor",
+    "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 *||2 || (wait for disk) |",
+    "expect": "omit"
+  },
+  {
+    "id": "dangling-call",
+    "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || max(2,) || (wait for disk) |",
+    "expect": "omit"
+  },
+  {
+    "id": "escaped-pipe",
+    "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || fallback || (wait for disk \\| queue) |",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "four-separators",
+    "text": "A | B | C | D | E\n--- | --- | --- | --- | ---\n| 0<x && y>10 || fallback |||| (wait for disk) |",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "grouped-or",
+    "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || (wait for disk) || (mask || paused) |",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "later-markup",
+    "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || fallback || (wait for disk) |\n<details open>",
+    "expect": "omit"
+  },
+  {
+    "id": "literal-fields",
+    "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| east |   | west |",
+    "expect": "copy"
+  },
+  {
+    "id": "mirrored",
+    "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| (wait for disk) || 0<x && y>10 || fallback |",
+    "expect": "copy"
+  },
+  {
+    "id": "missing-left",
+    "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || fallback || <x && ready>10 |",
+    "expect": "omit"
+  },
+  {
+    "id": "quoted-row",
+    "text": "> | Limit | Spare | Notes |\r\n> | --- | --- | --- |\r\n> | 0<x && y>10 || fallback || (wait for disk) |",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "review-row",
+    "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || fallback || (wait for disk) |",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "single-column-or",
+    "text": "| Limit |\n| --- |\n| 0<x && y>10 ||",
+    "expect": "omit"
+  }
+]

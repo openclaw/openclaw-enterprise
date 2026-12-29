@@ -48,6 +48,7 @@ import { verifyGatewayStockIntegrity } from "../helpers/gateway-import-stock-int
 import {
   verifyGatewayWorkspace,
   verifyImplicitMainWorkspace,
+  verifyStockWorkspaceMatrix,
 } from "../helpers/gateway-import-workspace.mjs";
 import { verifyGatewayMixedBackup } from "../helpers/gateway-import-mixed-workspace.mjs";
 import { availablePort } from "../helpers/available-port.ts";
@@ -1136,6 +1137,9 @@ test(
     const directory = await mkdtemp(join(root, "workspace-review-"));
     try {
       const verifierPath = await getVerifier();
+      const beforeMatrices = await inventory();
+      await verifyStockWorkspaceMatrix({ occ, root: directory, verifierPath });
+      assert.deepEqual(await inventory(), beforeMatrices);
       await verifyGatewayWorkspace({ occ, root: directory, verifierPath, inventory });
       const before = await inventory();
       await verifyImplicitMainWorkspace({ occ, root: directory, verifierPath });

@@ -453,18 +453,21 @@ export async function verifyImplicitMainWorkspace({ occ, root, verifierPath }) {
     await rm(state, { recursive: true });
     await checkReview();
     await assert.rejects(review(fleet), { message: layoutRefusal });
-    await verifyStockWorkspaceConformance({
-      root: dir,
-      verifierPath,
-      review: (home, file) =>
-        withImportScratch(home, (TMPDIR) =>
-          execute(occ, ["agent", "import", "--review-workspace", "--archive", file, "-o", "json"], {
-            cwd: home,
-            env: { PATH: verifierPath, HOME: home, TMPDIR },
-          }),
-        ),
-    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+export async function verifyStockWorkspaceMatrix({ occ, root, verifierPath }) {
+  await verifyStockWorkspaceConformance({
+    root,
+    verifierPath,
+    review: (home, file) =>
+      withImportScratch(home, (TMPDIR) =>
+        execute(occ, ["agent", "import", "--review-workspace", "--archive", file, "-o", "json"], {
+          cwd: home,
+          env: { PATH: verifierPath, HOME: home, TMPDIR },
+        }),
+      ),
+  });
 }

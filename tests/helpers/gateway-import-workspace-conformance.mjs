@@ -7,6 +7,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 
 import cellsMatrix from "../fixtures/gateway-workspace-cells-matrix.json" with { type: "json" };
 import markdownMatrix from "../fixtures/gateway-workspace-markdown-matrix.json" with { type: "json" };
+import mixedMatrix from "../fixtures/gateway-workspace-mixed-matrix.json" with { type: "json" };
 import quantityMatrix from "../fixtures/gateway-workspace-quantity-matrix.json" with { type: "json" };
 import tableMatrix from "../fixtures/gateway-workspace-table-matrix.json" with { type: "json" };
 
@@ -220,6 +221,9 @@ export const workspaceTableParentExpected = matrixExpected(tableMatrix, true);
 export const workspaceCellsExpected = matrixExpected(cellsMatrix, false);
 export const workspaceCellsParentExpected = matrixExpected(cellsMatrix, true);
 
+export const workspaceMixedExpected = matrixExpected(mixedMatrix, false);
+export const workspaceMixedParentExpected = matrixExpected(mixedMatrix, true);
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -349,6 +353,24 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
     await writeFile(configPath, original);
     await execute("openclaw", ["config", "validate"], source);
     await rm(workspace, { recursive: true });
+    const checkMatrix = async (variant, rows, expected) => {
+      await mkdir(join(workspace, "docs"), { recursive: true, mode: 0o700 });
+      const files = new Map();
+      for (const row of rows) {
+        const name = "docs/" + row.id + ".md";
+        files.set(name, { body: row.text, mode: 0o600 });
+        await writeFile(join(workspace, name), row.text, { flag: "wx", mode: 0o600 });
+      }
+      stage = `${variant} capture`;
+      const archive = await capture(source, home, `conformance-${variant}.tar.gz`, original);
+      stage = `${variant} review`;
+      const result = await review(home, archive);
+      assert.equal(result.stderr, "");
+      assert.ok(isDeepStrictEqual(JSON.parse(result.stdout), expectedReport(files, expected)));
+    };
+    stage = "mixed setup";
+    await checkMatrix("mixed", mixedMatrix, workspaceMixedExpected);
+    await rename(workspace, join(home, "mixed-workspace"));
     const files = corpus(randomUUID());
     const expected = expectedReport(files);
     for (const [name, { body, mode }] of files) {
@@ -725,19 +747,7 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
     ]) {
       stage = `${variant} setup`;
       await rename(workspace, join(home, preceding));
-      await mkdir(join(workspace, "docs"), { recursive: true, mode: 0o700 });
-      const files = new Map();
-      for (const row of rows) {
-        const name = "docs/" + row.id + ".md";
-        files.set(name, { body: row.text, mode: 0o600 });
-        await writeFile(join(workspace, name), row.text, { flag: "wx", mode: 0o600 });
-      }
-      stage = `${variant} capture`;
-      const archive = await capture(source, home, `conformance-${variant}.tar.gz`, original);
-      stage = `${variant} review`;
-      const result = await review(home, archive);
-      assert.equal(result.stderr, "");
-      assert.ok(isDeepStrictEqual(JSON.parse(result.stdout), expectedReport(files, expected)));
+      await checkMatrix(variant, rows, expected);
     }
   } catch {
     // Never forward an exec error, assertion diff, archive manifest or private path.
