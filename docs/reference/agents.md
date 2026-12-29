@@ -1,6 +1,6 @@
 # Agents
 
-An Agent is a named workload with its own identity, revision history, and gateway in one [Namespace](namespaces.md). Its permissions do not cross Namespaces.
+Each Agent is a named workload with its own identity, revision history, and gateway. Permissions stay within its [Namespace](namespaces.md).
 
 A [Preset](presets.md) supplies draft launch settings.
 
@@ -9,19 +9,15 @@ A [Preset](presets.md) supplies draft launch settings.
 [versions](../guides/topics/agent-revisions.md), or
 [troubleshoot deployment](../guides/topics/agent-troubleshoot.md).
 
-Creation saves the identity and Namespace-owned Configuration. The Agent is `active` with desired runtime state `stopped`. Authorized [deployment](#identity-and-deployment) creates its first revision and starts it.
-
-For an existing standalone Gateway, see [Gateway import preview](agents/gateway-import-preview.md).
+Creation saves the identity and Namespace-owned Configuration. Agent status is `active`; desired runtime state is `stopped`. Authorized [deployment](#identity-and-deployment) creates and starts the first revision.
 
 ## Supported operations
 
-Under `/namespaces/:namespaceId/agents`, creation returns `201`, reads and updates `200`, and deployment, stop and deletion `202`. Deployment returns the saved `AgentRevision`; stop sets `desiredRuntimeState` to `stopped`. Lists require exact Agent `read`. See [API schemas and permissions](api.md).
+Under `/namespaces/:namespaceId/agents`: create returns `201`; read/update `200`; deploy/stop/delete `202`. Deploy returns the saved `AgentRevision`; stop sets `desiredRuntimeState` to `stopped`. Listing requires exact Agent `read`. See [API schemas and permissions](api.md).
 
-[Gateway import](../flows/agent-provisioning.md#2-occ-admits-one-job) requires a verified preview; bundled Compute Drivers refuse it. Correct choices on live previews. Unavailable preview or expired job: submit a new preview and request ID. Reusing a retained Agent’s name requires deletion.
+[Standalone Gateway import](../flows/agent-provisioning.md#2-occ-admits-one-job) requires a [verified preview](agents/gateway-import-preview.md); bundled Compute Drivers refuse import. Correct live preview choices. For an unavailable preview or expired job, use a new preview and request ID. Delete a retained Agent before reusing its name.
 
-PATCH accepts `platformDrivers` alone to select [Platform Drivers](drivers/platform.md) by ID.
-
-An Agent can select a [Gateway channel Network proxy](agents/network-proxy.md) for its next deployment.
+To select [Platform Drivers](drivers/platform.md) by ID, PATCH `platformDrivers` alone. Select a [Gateway channel Network proxy](agents/network-proxy.md) for the next deployment.
 
 Use the immutable `servicePrincipalId` from responses for [Namespace IAM bindings](authorization.md#manage-namespace-policy). Do not derive it from the Agent ID; create/update reject caller-supplied values.
 
@@ -36,10 +32,7 @@ Creation body:
 }
 ```
 
-Creation requires a `provisioning` or `ready` Namespace, a same-Namespace
-Configuration with `kind: "agent"`, Namespace Agent `create`, and exact
-Configuration `read`. See [Harness authentication](#harness-authentication)
-for credential permissions and [authorization](authorization.md) for grants.
+Create requires a `provisioning` or `ready` Namespace, a same-Namespace Configuration with `kind: "agent"`, Namespace Agent `create`, and exact Configuration `read`. See [credential permissions](#harness-authentication) and [grants](authorization.md).
 
 ### Unreadable saved settings
 
@@ -220,15 +213,11 @@ and the selected-only runtime contract.
 
 ## Workspace files
 
-An Agent's workspace holds `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and `USER.md`.
-See [Agent workspace files](agents/workspace-files.md) for request shapes,
-limits, permissions, and errors.
+See [workspace requests, limits, permissions, and errors](agents/workspace-files.md) for `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and `USER.md`.
 
 ### Initial contents at creation
 
-Creation accepts optional `initialWorkspaceFiles` and `workspaceDefaultsId`.
-First deployment applies them once; pending inputs have no read/update API. See
-[initial contents](agents/workspace-files.md#initial-contents-at-creation).
+Optional [initial contents](agents/workspace-files.md#initial-contents-at-creation) (`initialWorkspaceFiles`, `workspaceDefaultsId`) apply once at first deployment. Pending creation inputs have no read/update API.
 
 ### Live file access
 

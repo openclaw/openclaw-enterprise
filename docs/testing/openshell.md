@@ -12,9 +12,7 @@ From the repository root, use official OpenShell `v0.1.11`. See [test setup](#te
 
 ## Start a reusable development environment
 
-The [local OpenShell profile](../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile)
-starts a private k3d cluster, PostgreSQL, the OCE control plane, and the
-OpenShell Gateway. It does not create an Agent or require a model credential.
+The [local OpenShell profile](../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile) starts a private k3d cluster, PostgreSQL, the OCE control plane and the OpenShell Gateway. It creates no Agent and needs no model credential.
 
 ```sh
 go build -trimpath -o bin/occ ./cmd/occ
@@ -25,9 +23,7 @@ export OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell
 ./scripts/dev-up
 ```
 
-Retain one state directory per checkout and its environment. The launcher
-prints the API URL, kubeconfig, context, and service-key file; default Kubernetes
-configuration stays unchanged. Set `OCC_DEVELOPMENT_CONTAINER_ENGINE=docker` or `podman` if selection is ambiguous.
+Keep each checkout’s state directory and environment. Output: API URL, kubeconfig, context and service-key file. Default Kubernetes configuration stays unchanged. For ambiguous engine selection, set `OCC_DEVELOPMENT_CONTAINER_ENGINE=docker` or `podman`.
 
 Stop, including after partial startup:
 
@@ -35,9 +31,7 @@ Stop, including after partial startup:
 ./scripts/dev-down
 ```
 
-This deletes only the owned cluster and database. For Compose, set
-`OCC_DEVELOPMENT_CONTROL_PLANE=compose` before startup; the default follows the
-Compute Driver (Kubernetes here).
+This deletes only the owned cluster and database. The control plane follows the Compute Driver (default here: Kubernetes). For Compose, set `OCC_DEVELOPMENT_CONTROL_PLANE=compose` before startup.
 
 ## Model and Git on the same Agent
 
@@ -163,10 +157,7 @@ cannot prove a Linear tool call.
 
 [Host relay diagnostics](docker.md#verify-host-routing-relay-diagnostics).
 
-Stop reusable environments. Disposable clusters need Docker or Podman,
-k3d, kubectl, Helm and the [prerequisites](README.md#requirements-and-credentials).
-The terminal and backup checks require Python 3 (`python3`) with POSIX `pty` and `termios`.
-Run `pnpm cli:build`.
+Stop reusable environments. Disposable clusters need Docker or Podman, k3d, kubectl, Helm and the [prerequisites](README.md#requirements-and-credentials). Terminal and backup checks need Python 3 (`python3`) with POSIX `pty` and `termios`. Run `pnpm cli:build`.
 
 ```sh
 # Kubernetes: certutil, sandboxed Chromium, authorized model and key.
@@ -179,39 +170,23 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Verifier cache misses on the selected runtime require a running loopback registry, Skopeo,
-scratch for verified blobs and the uncompressed Docker archive, and engine space for layers.
+Selected-runtime verifier cache misses require a running loopback registry, Skopeo, scratch for verified blobs and the uncompressed Docker archive, and engine space for layers.
 
-Enrollment uses synthetic input. Absent previews: 409/403 without receipts.
-Wrong consent: no POST; fresh consent after 31 seconds: one. The observer rejects
-`Content-Encoding` or `Transfer-Encoding` before connecting upstream. It relays stock OCC’s
-100/409 and requires zero body bytes through EOF. Archive and inventory stay unchanged.
-An ephemeral k3d Pod verifies the mixed backup (PostgreSQL shared state, SQLite Agent
-data) before refusal, without host mounts, Services or service account tokens.
+Synthetic enrollment: absent preview, 409/403 without receipts; wrong consent, no POST; fresh consent after 31 seconds, one POST. The observer rejects `Content-Encoding` or `Transfer-Encoding` before connecting upstream. It relays stock OCC’s 100/409: zero body bytes through EOF, unchanged archive and inventory.
 
-Both profiles test setup, Workspace reconciliation and cleanup. Kubernetes tests
-OIDC browser access and a reply with `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`,
-never PATs. Compose needs neither credentials nor inference.
-Set `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman` to replace Docker.
+An ephemeral k3d Pod verifies mixed backups (PostgreSQL shared state, SQLite Agent data) before refusal. No host mounts, Services or service account tokens.
 
-To skip all five Compose builds, pin `OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE`
-under `127.0.0.1:<port>/openclaw-ci-first-images-<id>/controller` and
-`OCC_KUBERNETES_RUNTIME_IMAGE`. Both images must be locally inspectable and built
-and labeled at this revision. Never relabel. Unset both for source builds.
+Both profiles test setup, Workspace reconciliation and cleanup. Kubernetes tests OIDC browser access and a reply (`OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`, never PATs). Compose needs neither credentials nor inference. For Podman, set `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman`.
 
-Kubernetes writes image, source and assertion evidence to a new
-`OCC_TEST_NATIVE_BROWSER_RECEIPT` file in an existing directory or prints a
-temporary path. CI keeps all `native-browser-receipt-*` JSON for seven days
-without cookies, OAuth exchanges, model text or media.
-[Console review](../contributing/console-storybook.md#appearance-review) also requires screenshots and video.
+Skip five Compose builds: pin `OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE` under `127.0.0.1:<port>/openclaw-ci-first-images-<id>/controller` and pin `OCC_KUBERNETES_RUNTIME_IMAGE`. Both images must be locally inspectable, built and labeled at this revision. Never relabel. Unset both for source builds.
+
+Kubernetes records image, source and assertion evidence. Set `OCC_TEST_NATIVE_BROWSER_RECEIPT` to a new file in an existing directory or use the printed temporary path. CI keeps all `native-browser-receipt-*` JSON seven days: no cookies, OAuth exchanges, model text or media. [Console review](../contributing/console-storybook.md#appearance-review) also requires screenshots and video.
 
 ## OpenShell
 
 See [external OpenShell gateways](../guides/deploy/external-openshell-gateway.md).
 
-Use the [OpenShell coverage guide](openshell-coverage.md) to select a case for
-Gateway tool policy, model Source withdrawal, upstream outages, or Namespace
-bootstrap. The upstream outage case uses TokenService and the OpenShell Credential Proxy.
+[OpenShell coverage](openshell-coverage.md): Gateway tool policy, model Source withdrawal, Namespace bootstrap, and upstream outages using TokenService and the OpenShell Credential Proxy.
 
 <a id="external-chatgpt-authentication-boundary"></a>
 
