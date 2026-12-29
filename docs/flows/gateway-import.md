@@ -1,26 +1,26 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/49b7d097-400a-4b3c-aadd-8aa85857dc0e
+last_updated_session: authoring-run/41f534b2-5371-4e4c-9912-8bab1f932217
 ---
 
 # Gateway backup check flow
 
 ## Overview
 
-An operator checks a local Gateway archive against the selected Installation's
-provisioning prerequisites. The local check makes two OCC reads. Settings
-preview submits an unsaved draft to OCC. Source preparation checks an existing
-OpenAI Source or registers a fresh project key with TokenService. Workspace review inventories files locally without an OCC connection. No preparation mode uploads the archive,
-imports an Agent or approves a restore.
+Operators use `occ agent import` to check a backup, validate unsaved settings, prepare
+an OpenAI Credential Source or review workspace files. The diagram covers preparation
+only: no archive upload, Agent import or restore approval. Upload, Apply and resume
+require separate actions.
 
 ## Entry Points
 
 - `internal/occcli/cli.go:agentCommand` registers the command.
-- `internal/occcli/agent_import.go:agentImportCommand` requires an archive for preparation and upload.
-  Apply uses the owned preview and requires the archive only for instruction activation.
-  Resume uses only the saved receipt. All modes except offline workspace review need
-  an authorized OCC connection and Namespace.
+- `internal/occcli/agent_import.go:agentImportCommand` requires an archive for
+  preparation and upload. Apply uses the owned preview; only instruction activation
+  needs the archive. Resume uses the saved receipt alone. All but
+  [offline workspace review](#4-review-captured-workspace-files) require an authorized
+  OpenClaw Control Plane (OCC) connection and Namespace.
 
 ## Flow
 
@@ -65,219 +65,138 @@ graph TD
 
 ### 1. Check the destination
 
-Workspace review skips the destination and proceeds to [local review](#4-review-captured-workspace-files).
-On Windows, `agentImportCommand` refuses `--enroll-openai` before client setup,
-the key prompt or receipt creation. The CLI cannot sync the receipt directory
-there. This check does not block `--openai-source`.
-Fresh enrollment rejects an existing receipt.
-`internal/occcli/agent_import_source.go:preflightImportEnrollment` lists usable Connection Templates to check Source create access before prompting. No Template from that response selects the destination.
+Windows cannot sync the enrollment receipt directory, so `agentImportCommand` refuses
+`--enroll-openai` before client setup, key entry or receipt creation; `--openai-source`
+remains available.
+`internal/occcli/agent_import_source.go:preflightImportEnrollment` rejects existing
+receipts and lists usable Connection Templates to check Source create access. None
+selects the destination.
 
-`internal/occclient/client.go:GetNamespace` reads the requested Namespace.
-The CLI checks its ID and status. For preview, `internal/occclient/client.go:GetNamespaceAgentCapabilities`
-uses Agent create access in the selected Namespace. The backup check and Source preparation use
-`internal/occclient/client.go:GetInstallation` instead. Both `openclaw` and `agentProvisioning` must advertise
-`dedicated` in `executionModes`. The server derives those lists from the selected
-Drivers. If `openclaw.sandboxDriverUnavailable` is true, the CLI asks the
-operator to restore the selected Sandbox before retrying. When Dedicated
-OpenClaw is missing, the CLI shows the printable, single-line reason from
-`openclaw.settingRefusals.dedicated`, if present. Otherwise it asks the
-operator to check both Drivers. A denied read stops the command.
-`internal/occcli/refusals.go:withRefusalHint` names the denied read. A missing
-Namespace read grant stops the check before it reads the Installation. Changing
-the selected Namespace cannot fix an Installation scope refusal.
-The check does not establish permission to create resources.
+`internal/occclient/client.go:GetNamespace` reads the Namespace. Its ID must match and status must be ready. The backup check reads Namespace, then `internal/occclient/client.go:GetInstallation`. Source preparation also reads Installation capabilities. Settings preview uses `internal/occclient/client.go:GetNamespaceAgentCapabilities` with Namespace Agent create access.
+
+The selected Drivers must advertise `dedicated` in `executionModes` for both `openclaw` and `agentProvisioning`. If `openclaw.sandboxDriverUnavailable` is true, restore the selected Sandbox and retry. For missing Dedicated OpenClaw, the CLI shows the printable, single-line `openclaw.settingRefusals.dedicated` reason when available; otherwise check both Sandbox and Compute Drivers.
+
+A denied read stops preparation before archive access.
+`internal/occcli/refusals.go:withRefusalHint` names the denied Namespace or Installation
+read. Namespace denial prevents the Installation read; switching Namespaces cannot
+remedy an Installation-scope refusal. A successful backup check does not establish
+create permission.
 
 ### 2. Verify without uploading
 
-`internal/occcli/agent_import_archive.go:verifyImportSnapshot` copies the
-archive to a private directory. It resolves a relative temporary root from the
-operator's working directory before setting verifier paths. Each scan counts
-every tar entry, including directories, before filtering. Above 16,384 entries,
-the CLI stops before OpenClaw can index the inventory. The 4 GiB expanded-byte
-limit includes data after the tar terminator.
-It does not interpret the manifest until verification succeeds.
-`internal/occcli/agent_import.go:verifyGatewayBackupIn`
-runs OpenClaw there without an OCC service key. It discards diagnostics and
-limits the JSON report to 1 MiB. It rejects a missing inventory, a checkpoint,
-symbolic links or an unrecognized version. A verified SQLite inventory can be
-empty. The CLI checks `options.onlyConfig` in the same copy's manifest and
-requires `false`. It also requires an explicit empty `postgresSnapshots` array.
-The stock verifier can verify both engines. Legacy manifests can omit this array
-even when the archive contains PostgreSQL captures. Failure to remove the
-private directory stops the command.
+`internal/occcli/agent_import_archive.go:verifyImportSnapshot` resolves a relative
+temporary root against the working directory and stages a private copy. Before the
+verifier indexes anything, scans count all tar entries, directories included, before
+filtering (maximum 16,384). The 4 GiB expanded limit includes bytes after the tar
+terminator.
 
-In check mode, `internal/occcli/output.go:printItems` prints the selected Namespace, backup
-version, verification and placement results. The Installation response does
-not establish the runtime image's OpenClaw version. Version matching remains
-unchecked. No provisioning request follows.
+`internal/occcli/agent_import.go:verifyGatewayBackupIn` runs OpenClaw there without an
+OCC service key, discards diagnostics and caps the JSON report at 1 MiB. It rejects
+missing inventory, checkpoints, symbolic links and unknown versions; verified SQLite
+inventory may be empty. After verification the CLI interprets that copy’s manifest,
+requiring `options.onlyConfig: false` and an explicit empty `postgresSnapshots` array:
+stock verifies both engines, and a legacy manifest can omit the array even when the archive contains PostgreSQL captures. Failed private-directory cleanup stops the command.
+
+In check mode, `internal/occcli/output.go:printItems` reports Namespace, backup version,
+verification and placement. Installation metadata does not establish the runtime image’s
+OpenClaw version. The CLI neither checks version equality nor starts provisioning.
 
 ### 3. Validate an unsaved Agent
 
-Preview reads the primary configuration declared in the verified manifest.
-For `$include`, `internal/occcli/agent_import_includes.go:readArchivedIncludes`
-scans the same copy once more. It selects explicit configuration assets and
-config files explicitly declared under state, workspace or the sole main Agent
-payload. An enclosing covered Agent or workspace directory must match its
-manifest scope and the file's owner. If workspace and the sole main Agent
-share a canonical directory, stock records only the workspace role. A different
-configured spelling does not locate files: preview requires one canonical workspace
-row matching the sole main root and never resolves a link on the host.
-Overlapping asset roots, conflicting skipped declarations and tar members
-that alias a selected file are refused. Other payload files are not configuration. Resolution uses archived POSIX names
-only. Missing, ambiguous, cyclic, non-JSON or unsupported references stop
-preview before draft validation. No source path or value appears in the refusal.
+Settings preview reads the verified manifest's primary configuration. For `$include`, `internal/occcli/agent_import_includes.go:readArchivedIncludes` rescans the copy for explicit configuration assets or config files declared under state, workspace or the sole main Agent payload. Enclosing Agent or workspace directories must match manifest scope and file ownership. When workspace and the sole main Agent share a canonical directory, stock records only the workspace role. Alternate configured spellings cannot locate files: one canonical workspace row must match the sole main root.
 
-Include graphs allow 64 files, 10 include levels, 128 nested JSON levels and
-256 file visits including the root. Captured bytes, expansion bytes counting
-repeat visits, and the final encoded object each have a 4 MiB limit.
+Preview resolves only archived POSIX names, never host links or undeclared payload
+files. Overlapping roots, conflicting skipped declarations, aliased tar members and
+missing, ambiguous, cyclic, non-JSON or unsupported references stop validation without
+exposing paths or values. Limits: 64 files, 10 include levels, 128 nested JSON levels
+and 256 visits including the root. Captured bytes, expansion counting repeat visits, and
+final encoded size each have a 4 MiB limit.
 
-`internal/occcli/agent_import_settings.go:projectGatewaySettings` copies
-the effective verbosity and thinking preferences into a new document. It accepts
-a native `agents.entries` roster with one key normalized to `main`, or an implicit main.
-Legacy `agents.list` stops before draft validation: normalize a copy and recapture. Each setting overrides only its own default. A fallback list alone does not replace the default primary. The draft uses the operator's model and
-the native OpenClaw Harness. No archived endpoint or credential is a draft input.
-Preview refuses an ACP main Agent before it sends a native draft. It compares
-literal OpenAI model IDs. It marks aliases and other indirect model references
-as unresolved without loading source plugins or looking up a provider.
-It reports each scope with a configured per-model `agentRuntime.id`: defaults,
-main or both. Without either, it reports `agentRuntime.id` without a source path.
-It does not print model keys, resolve routing precedence or copy runtime IDs.
-The draft always uses `openclaw` for the selected model.
-The report marks each configured workspace and the main Agent directory as
-replaced. Neither the report nor the draft contains the source paths.
+`internal/occcli/agent_import_settings.go:projectGatewaySettings` accepts an implicit main or one native `agents.entries` key normalized to `main`. For legacy `agents.list`, normalize a copy and recapture. An ACP main also stops preview before draft validation.
 
-`internal/occclient/client.go:ValidateAgentCreate` posts the draft to the
-Namespace's `agents/validate` route. In `packages/occ/src/agent-drafts.ts:validateAgentCreate`,
-OCC checks Agent create access, the name, Configuration and topology. With a
-Source ID, OCC also checks operate access and Source readiness. Only an empty
-HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` does not establish model compatibility. No deployment follows.
+The draft copies effective verbosity and thinking; each main setting overrides its own
+default. Fallbacks alone do not replace the default primary model. Preview compares
+literal OpenAI model IDs; aliases and indirect references remain unresolved without
+source plugins or provider lookups. The draft uses the operator's model with the native
+`openclaw` Harness, never archived endpoints or credentials.
+
+The report names each scope configuring per-model `agentRuntime.id` (defaults, main or
+both); a bare field means neither. Preview does not print model keys, resolve routing
+precedence or copy runtime IDs. It marks each configured workspace and the main Agent
+directory as replaced, omitting source paths from draft and report.
+
+`internal/occclient/client.go:ValidateAgentCreate` posts to the Namespace’s
+`agents/validate` route. `packages/occ/src/agent-drafts.ts:validateAgentCreate` checks
+Agent create permission, name, Configuration and topology. With a Source ID it also
+checks operate permission and readiness, not model compatibility
+(`sourceAccessChecked`). Only an empty HTTP 204 permits reporting. No deployment
+follows.
 
 ### 4. Review captured workspace files
 
-`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` checks the
-archive index before verification. After verification, it reads the manifest
-and declared configuration from the same copy. The archive must end at the two-block tar terminator. The declared configuration must be a JSON object without `$include`; settings preview retains its separate include rules. The default workspace must
-belong to the state asset for one main Agent. `checkWorkspaceConfig` accepts an
-implicit main when the authored configuration omits `agents.entries` or sets it to
-`{}`. A null roster is not an empty roster. Explicit ownership requires one keyed
-main entry. Both use the same default path checks. If the config declares
-`env.shellEnv`, review requires `enabled: false`. Its only other accepted key is
-`timeoutMs`, a nonnegative safe integer. Review does not load a shell or apply
-source variables. Layout-changing `env.vars` names still stop review.
-Entry and size limits include omitted files and directories. A directory with
-a document suffix is not a file candidate.
+`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification, then reads the same copy’s manifest and declared configuration. The archive must end at the two-block tar terminator. Configuration must be a JSON object without `$include`, unlike settings preview. The default workspace must belong to the state asset for one main Agent. `checkWorkspaceConfig` applies the same default path checks to implicit main (absent `agents.entries` or `{}`, not null) and explicit ownership (one keyed main entry).
 
-`classifyWorkspaceFile` separates inactive bootstrap files from ordinary
-[document candidates](../guides/cli.md#review-workspace-files-locally).
-The CLI checks text and destination collisions, then reports relative paths,
-sizes and digests. Other files contribute only to the omission count.
-Cleanup precedes output. Review does not select or restore any file.
+If present, `env.shellEnv` requires `enabled: false`; only `timeoutMs`, a nonnegative safe integer, may accompany it. Review neither loads a shell nor applies source variables. Layout-changing `env.vars` names stop review.
 
-- Review accepts up to 16,384 archive entries and 4 MiB of path names. Each
-  printable ASCII path can have up to 1,024 bytes, 32 components and 255 bytes
-  per component. Links and ambiguous or conflicting paths stop review.
-- The workspace limit is 1,024 entries and 16 MiB total, including omissions.
-  Each file must fit in 1 MiB. Invalid UTF-8 or a NUL byte in a candidate stops
-  review. The root files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` have a
-  16 KiB limit each and remain inactive. In NUL-free text, review allows tab
-  (TAB), carriage return (CR) and line feed (LF). It omits a document or
-  bootstrap file containing any other C0 control, DEL, a C1 control or a
-  Unicode format character (`Cf`).
-- Under `docs/` and `memory/`, regular Markdown and text files can contain
-  numeric data and comparisons such as `latency < 20 ms` or `0<x && y>=10`.
-  Paired bounds can use `&&` or `||`, with either `>` or `>=`. Review
-  recognizes complete names that start with digits, such as `12_items` and `1east`.
-  A signed decimal can start with a point and use `e` or `E` with an optional
-  sign and at least one exponent digit. A single underscore can separate
-  digits, as in `0<x && (margin >= -.12_50E+3)`. Parentheses can wrap the
-  second comparison or its operands. Punctuation can follow a complete bound,
-  as in `0<x && delay >= 1e-3: check the queue`. When a group wraps the comparison or its right
-  operand, review reads the bound through the closing parenthesis. Both
-  `(elapsed > timeout + 2)` and `elapsed > (timeout ** 2)` qualify.
-  An operator without a following operand or a missing closing parenthesis
-  does not qualify.
-  File and directory names must start with a letter or digit. Use letters, digits, spaces,
-  underscores or hyphens before the `.md` or `.txt` suffix. Only the final
-  filename stem (the name without its suffix) has a 96-character limit;
-  each parent directory name can use up to 255 bytes. Review omits files if
-  their stem or any directory name below `docs/` or `memory/` is reserved,
-  including `claude` and `gemini` in any letter case.
-  Review excludes nested instructions, executables, tags, declarations,
-  comments, processing instructions, angle-bracket autolinks and fenced code.
-  A tag can contain boolean attributes or attributes with quoted or unquoted
-  values. Punctuation in an attribute name, as in `<input @change="refresh">`,
-  does not make the tag plain text. Review does not infer sensitivity from names.
-  For `docs/notes/week 1.md` it proposes `imported/notes/week 1.md`. A second
-  file at `memory/notes/week 1.md` would cause a conflict.
+- **Archive:** At most 16,384 entries and 4 MiB of path names. Each printable ASCII path
+  allows 1,024 bytes, 32 components and 255 bytes per component. Links and ambiguous or
+  conflicting paths stop review.
+- **Workspace:** At most 1,024 entries and 16 MiB, counting directories and omissions; 1 MiB per file. Directories with document suffixes are not candidates. Root bootstrap files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` remain inactive (16 KiB each).
+- **Text:** Invalid UTF-8 or NUL in a candidate stops review. Tab, carriage return and
+  line feed are allowed; any other C0 control, DEL, C1 control or Unicode format
+  character (`Cf`) omits the document or bootstrap file.
+- **Names:** Under `docs/` and `memory/`, regular `.md` and `.txt` candidates use letters, digits, spaces, underscores or hyphens; each name starts with a letter or digit. The filename stem allows 96 characters; parent names allow 255 bytes each. Reserved stems or directory names below either root (including `claude` and `gemini`, case-insensitive) cause omission.
+- **Content:** Review excludes nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Boolean attributes, quoted or unquoted values and punctuation in attribute names (such as `@change`) still count as markup. Names alone do not indicate sensitivity.
+- **Comparisons:** Ordinary text can include numbers and comparisons: `latency < 20 ms`, or paired bounds with `&&` or `||` and `>` or `>=`. Complete names can start with digits (`12_items`, `1east`). Signed decimals may start with a point; exponents use `e` or `E`, optional sign and at least one digit. Single underscores may separate digits: `0<x && (margin >= -.12_50E+3)`. Punctuation may follow a complete bound: `0<x && delay >= 1e-3: check the queue`. Parentheses may wrap the second comparison or its operands. Review reads through the closing parenthesis in both `(elapsed > timeout + 2)` and `elapsed > (timeout ** 2)`; missing operands or closing parentheses do not qualify.
+
+`classifyWorkspaceFile` separates inactive bootstrap files from ordinary [document candidates](../guides/cli.md#review-workspace-files-locally). Review checks destination collisions: `docs/notes/week 1.md` and `memory/notes/week 1.md` both map to `imported/notes/week 1.md`. After cleanup it reports relative paths, sizes and digests; other files contribute only to omission counts. It neither selects nor restores files.
 
 ### 5. Prepare credentials without restoring old settings
 
-`internal/occcli/agent_import_source.go:importOpenAISource` requires an explicit
-OCC origin and Namespace, Dedicated Proxy model delivery and the OpenAI preset.
-Enrollment refuses an existing readable Source name. The Source API checks
-create permission again on the write.
+`internal/occcli/agent_import_source.go:importOpenAISource` requires an explicit OCC
+origin and Namespace, Dedicated Proxy model delivery and the OpenAI preset. Enrollment
+rejects an existing readable Source name. After verification it reads only the manifest,
+not configuration or sign-ins. Cleanup precedes key entry or return of an existing
+Source ID.
 
-The CLI uses the same private snapshot as settings preview but reads only the
-manifest, not configuration or archived sign-ins. Cleanup must finish before
-the CLI prompts for a key or returns a Source ID.
+`internal/occcli/agent_import_source.go:enrollImportOpenAI` reads a fresh project key
+from the terminal without echo, editing or trimming. Control characters (including
+tabs), invalid UTF-8 and oversized input fail. Key entry alone does not authorize
+transfer. Only valid input triggers a fresh one-time phrase; echo stays off. Empty
+input, mismatch or interruption cancels without a receipt or Source.
 
-`internal/occcli/agent_import_source.go:enrollImportOpenAI` takes input from a
-terminal with echo disabled. The CLI reads the raw line without editing or
-trimming it. It rejects control characters such as tabs, invalid UTF-8 and
-oversized input. Completing the key line does not authorize transfer. Only a
-valid key triggers a fresh one-time confirmation phrase. Echo stays disabled
-while the operator types the exact phrase. Empty input, a nonmatching phrase
-or interruption cancels without a receipt or Source. The CLI restores the
-terminal before writing a receipt or sending
-a key through
-`internal/occclient/client.go:CreateCredentialSource`, with the built-in OpenAI
-preset and no Connection Template. The client does not follow redirects.
-Before the POST, it creates the private attempt receipt without replacing a file.
-It syncs both the receipt and its parent directory. A later invocation cannot
-overwrite the receipt. A confirmed response must identify a ready static OpenAI Source with the
-requested name in the selected Namespace.
-`packages/occ/src/managed-credential-sources.ts:enrollManagedCredentialSource`
-checks Create before it calls TokenService. If OCC returns the named denial for
-that grant and Namespace, the CLI records `denied` and asks for IAM review.
-For the service key refusal from `apps/controller/src/http/errors.ts:requestFailure`,
-`internal/occcli/agent_import_source.go:importSourceRefusal` recognizes the exact
-OCC HTTP 401 response. The CLI records `unauthenticated` and requests a new
-service key. Other failures, including unrecognized 401 and 403 responses, do not establish whether
-custody began. The CLI keeps the attempt receipt and does not retry.
+After exact confirmation the CLI restores the terminal, exclusively creates a private
+attempt receipt and syncs it and its parent directory. Later attempts cannot overwrite
+it. `internal/occclient/client.go:CreateCredentialSource` posts once, without redirects,
+using the built-in OpenAI preset and no Connection Template.
+`packages/occ/src/managed-credential-sources.ts:enrollManagedCredentialSource` rechecks
+Create before calling TokenService. Success requires a ready static OpenAI Source
+matching the requested name and Namespace.
 
-For an existing ID, `internal/occclient/client.go:GetCredentialSource` reads
-metadata without requesting key material. Neither path authorizes binding,
-checks provider-side validity or compares runtime image versions.
+`internal/occcli/agent_import_source.go:importSourceRefusal` distinguishes the named
+grant and Namespace denial (`denied`: request IAM review) from the exact service-key
+HTTP 401 in `apps/controller/src/http/errors.ts:requestFailure` (`unauthenticated`:
+obtain a new service key). Other failures, including unrecognized 401 or 403 responses,
+leave custody unknown. The CLI keeps the receipt without retrying.
+
+For an existing ID, `internal/occclient/client.go:GetCredentialSource` checks ready
+OpenAI Source metadata without retrieving the key. Neither path authorizes binding,
+validates the key with the provider or compares runtime image versions.
 
 ### 6. Consent to preview, Apply or resume
 
-The separate upload mode stages and verifies the full archive with the same reader.
-The operator checks the destination, Source and SHA-256 and types `UPLOAD`. The
-CLI sends headers to the selected OCC origin, without redirects. In
-`internal/occclient/gateway_import.go:gatewayImportHTTP`, the archive reader stays closed until
-OCC sends **103** with exactly one `x-occ-import-ready: reserved` value.
-An automatic 100 response or transport timeout does not release bytes.
-With the preview producer installed, stock Compute refuses before this signal.
+Upload stages and verifies the full archive with the same reader. The operator checks destination, Source and SHA-256, then types `UPLOAD`. `internal/occclient/gateway_import.go:gatewayImportHTTP` sends headers without redirects. Only OCC HTTP 103 with exactly one `x-occ-import-ready: reserved` value releases archive bytes; automatic HTTP 100 and transport timeouts do not. With the preview producer installed, stock Compute refuses before this signal.
 
-Apply fetches the owned preview, validates its inventory commitment, shows
-the fixed omission counts and source-review digest, and asks about each file.
-Enter omits. Activating a bootstrap file requires the digest-matched local
-archive, quoted instruction review and a separate confirmation. After final
-`APPLY`, the CLI persists a new private, origin- and key-bound receipt before
-posting the six-field request to ordinary provisioning. Resume replays that
-exact request without reopening the archive or obtaining new selections.
-Neither a CLI receipt nor an upload consent proves that Compute restored anything.
+Apply fetches the owned preview, validates the inventory commitment, displays fixed omission counts and source-review digest, then prompts for each file. Enter omits. Bootstrap activation requires the digest-matched local archive, quoted instruction review and separate `ACTIVATE` per file. After final `APPLY`, the CLI saves a new private receipt bound to origin and key before posting the six-field request to ordinary provisioning. Resume replays exactly that request without reopening the archive or changing selections. Neither receipt nor upload consent proves Compute restored anything.
 
 ## Debugging and Verification
 
-- Inspect `occ installation get -o json` if the target lacks Dedicated support.
-- On `404 NOT_FOUND` with `--source-id`, check the Namespace, Source ID and
-  operate access. OCC does not distinguish a hidden resource from a missing one.
-- Run `openclaw backup verify` privately for archive diagnostics. Do not publish
-  raw output. A successful check does not prove a complete workspace or usable
-  sessions.
-- Use the [OpenShell integration](../testing/openshell.md) for a real verifier
-  and the plain k3d profile for refusal before local file access.
+- For missing Dedicated support, inspect `occ installation get -o json`.
+- For `404 NOT_FOUND` with `--source-id`, check Namespace, Source ID and operate access. OCC hides the distinction between missing and inaccessible Sources.
+- Run `openclaw backup verify` privately; do not publish raw diagnostics. Success proves
+  neither workspace completeness nor session usability.
+- Use the [OpenShell integration](../testing/openshell.md) for a real verifier and plain
+  k3d for refusal before local file access.
 
 ## Related docs
 
@@ -289,6 +208,8 @@ Neither a CLI receipt nor an upload consent proves that Compute restored anythin
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 03:26: Condense preparation, file review and transfer consent. (authoring-run/41f534b2-5371-4e4c-9912-8bab1f932217 - 0b9f410e4a8b3d6c38dc65c4b2dd350f433b264b)
 
 - 2026-12-29 03:19: Combine grouped workspace comparisons with consented preview, Apply and receipt replay. (authoring-run/49b7d097-400a-4b3c-aadd-8aa85857dc0e - c04cdd78f5c954534411d206db426b6080c9f057)
 
