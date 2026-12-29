@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: "2026-12-28"
-last_updated_session: "authoring-run/82d78145-15f4-4aa1-a7e3-21c51c9cae3e"
+updated: "2026-12-29"
+last_updated_session: "authoring-run/02be2e21-33e6-4ca6-9d4e-8d26f3dff58a"
 ---
 
 # Agent provisioning flow
@@ -163,7 +163,7 @@ Admission, status and retry return the stored client `requestId`, not HTTP `meta
 `apps/controller/src/console/agents/provisioning-job.mts:provisioningJob` parses replies for
 `apps/controller/src/console/agents/create.mts:submitProvisioningAttempt`. A malformed present `agentId` or `revisionId` makes even `failed` uncertain. Create retains the job URL and request, disables Create and offers `/retry` without a recovery link. If retry refuses an unknown outcome, resend the original request ID.
 
-`packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` rejects forward retry after lifecycle changes, handoff or import expiry. Expiry never restarts provisioning. For an outstanding Configuration operation, an authorized initiator can requeue only inspection and cleanup, even after attempts run out. Otherwise the original status and retry explain the next action. Use a new preview and request ID. Delete a retained Agent before reusing its name or choose another name.
+`packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` rejects forward retry after lifecycle changes, handoff or import expiry. Expiry never restarts provisioning. For a confirmed reservation in queue backoff, the initiator can authorize cleanup without resetting attempts or making work due. A duplicate keeps the same grant. If a worker already holds an unapproved reservation claim, wait for the attempt to finish and retry. Exhausted work can still be requeued for inspection and cleanup only. Otherwise the original status and retry explain the next action. Use a new preview and request ID. Delete a retained Agent before reusing its name or choose another name.
 
 With valid IDs, a missing, empty or non-string message does not invalidate a failure:
 `ProvisioningFailure` shows “Provisioning did not complete.” and retains the code and applicable
@@ -192,7 +192,7 @@ does not permit redispatch. Exception: ordinary provisioning Configuration creat
 are [resent](configuration-driver.md#2-resolve-singleton-state-and-select-drivers) only if
 fresh admission still permits the write. An expired Gateway import can inspect and settle
 its recorded exact target, and compensate a confirmed but unrecorded Configuration.
-It cannot start or resend a write or hand off a revision.
+It cannot start or resend a write or hand off a revision. If transport inspection fails or reports no credential after the database deadline, OCC fails the import with retained-Agent guidance. It keeps the unresolved target and owner; absence is not a receipt. A positive inspection can still record the original receipt.
 For imports, [the selected Configuration Driver](../reference/drivers/configuration.md) owns dispatch evidence. Before the first call, OCC pins the selected Driver and its original operation to the job. Only that live sender can report definite non-dispatch. A lost reply, an unconfirmed reservation or a missing object remains unresolved. Never resend that create. A positive inspection recovers an opaque, bounded receipt; OCC records it and marks cleanup before asking the same Driver to conditionally delete the unchanged document. A failed delete retains the receipt. Namespace deletion waits until the owner confirms deletion or authoritative absence with that receipt. A changed target, missing owner, or legacy write without evidence stays held. If the original sender confirms an empty reservation and never sent the document, its receipt permits only conditional cleanup on authorized retry. Status and exact request replay disclose no private receipt.
 
 Provisioning blocks conflicting edits and manual deployment. Stale workers
@@ -234,6 +234,8 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 00:50: Explain cleanup authorization during backoff and unobserved transport after expiry. (authoring-run/02be2e21-33e6-4ca6-9d4e-8d26f3dff58a - 7db40130af37cf90466b6735efd2c9cf211dc2cc)
 
 - 2026-12-28 21:49: Document reserved-only compensation and read-only recovery after Source retirement. (authoring-run/82d78145-15f4-4aa1-a7e3-21c51c9cae3e - b8fb883d5c1d2ce661b507fe447e8b0c46724f59)
 

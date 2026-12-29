@@ -266,7 +266,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       // A previous dispatch may have landed before the Gateway import expired. Read and
       // settle only that exact effect before deciding whether the job may advance.
       if (record.revisionId === undefined) {
-        record = await reconcileProvisioningEffect(record, runEffect);
+        record = await reconcileProvisioningEffect(claim, record, runEffect);
       }
       if (record.plan.gatewayRestore !== undefined) {
         await transactions.transact((state) => state.provisioning.requireLiveGatewayJob(claim));
@@ -310,7 +310,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
             );
           if (provisioningPendingEffectMatches(record, effect)) {
             await inspectProvisioningTransportEffect(
-              claim.idempotencyKey,
+              claim,
               record,
               effect,
               namespace,
@@ -408,8 +408,18 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     if (observed?.status === "cancelled") {
       return Object.freeze({ outcome: "permanent" as const, code: "PROVISIONING_CANCELLED" });
     }
+    const expired = error instanceof GatewayImportDeadlineError;
     let code = "PROVISIONING_DEPENDENCY_UNAVAILABLE";
     if (
+      expired &&
+      observed?.plan.gatewayRestore &&
+      observed.agentId &&
+      provisioningPendingEffectMatches(observed, { kind: "transport", targetId: observed.agentId })
+    ) {
+      // Reject the expired import, not the unresolved external write. The failure
+      // checkpoint below retains its owner and target for Agent lifecycle cleanup.
+      code = "PROVISIONING_REJECTED";
+    } else if (
       observed?.progress.pendingEffect !== undefined &&
       readProvisioningEffectReceipt(observed) === undefined
     ) {
@@ -443,7 +453,6 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     const authorizationDenied =
       error instanceof AuthorizationDeniedError && !(error instanceof DependencyUnavailableError);
     let message = provisioningFailureMessage(code, error);
-    const expired = error instanceof GatewayImportDeadlineError;
     if (expired && observed?.plan.gatewayRestore) {
       message = gatewayImportExpiryGuidance(observed.agentId);
     }
@@ -1017,7 +1026,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
   }
 
   async function inspectProvisioningTransportEffect(
-    workId: string,
+    claim: ClaimedWork,
     record: Readonly<AgentProvisioningRecord>,
     effect: ProvisioningEffectTarget & { readonly kind: "transport" },
     namespace: Readonly<Namespace>,
@@ -1035,16 +1044,26 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         "The Compute Driver does not support exact provisioning recovery.",
       );
     }
-    return runEffect(async () => {
-      const status = await runtimeCredentialOperation(() =>
-        driver.getAgentRuntimeCredentialStatus!({ namespace, agent }),
-      );
-      if (!runtimeCredentialStatus(status).transportConfigured) {
-        throw new DependencyUnavailableError(
-          "The pending transport provisioning effect outcome is unknown.",
+    return runEffect(async (signal) => {
+      try {
+        const status = await runtimeCredentialOperation(() =>
+          driver.getAgentRuntimeCredentialStatus!({ namespace, agent }),
         );
+        if (!runtimeCredentialStatus(status).transportConfigured) {
+          throw new DependencyUnavailableError(
+            "The pending transport provisioning effect outcome is unknown.",
+          );
+        }
+      } catch (error) {
+        // A failed read cannot settle the transport. Judge expiry after that read,
+        // on the database clock and under the original worker claim.
+        if (record.plan.gatewayRestore) {
+          signal.throwIfAborted();
+          await transactions.transact((state) => state.provisioning.requireLiveGatewayJob(claim));
+        }
+        throw error;
       }
-      return settleProvisioningEffect(workId, record, effect);
+      return settleProvisioningEffect(claim.idempotencyKey, record, effect);
     });
   }
 
@@ -1215,6 +1234,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
    * its settle window. Other work, and work whose effect is already settled, is unchanged.
    */
   async function reconcileProvisioningEffect(
+    claim: ClaimedWork,
     record: Readonly<AgentProvisioningRecord>,
     runEffect: RunEffect,
   ): Promise<Readonly<AgentProvisioningRecord>> {
@@ -1269,7 +1289,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       return record;
     }
     return inspectProvisioningTransportEffect(
-      record.workId,
+      claim,
       record,
       { kind: "transport", targetId: pending.targetId },
       namespace,

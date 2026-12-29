@@ -685,11 +685,16 @@
         "expired import never publishes after a delayed backend reservation",
         "authorized retry removes only the unchanged confirmed import reservation",
         "confirmed import reservation preserves edits and replacements but settles absence",
+        "only the initiator can authorize confirmed reservation cleanup during backoff",
+        "a racing worker claim refuses reservation cleanup permission and cancellation stays terminal",
         "a lost reservation response authorizes neither deletion nor settlement on absence",
         "lost import claim cannot record a late Configuration reply or compensate it",
         "ordinary provisioning with import recovery still writes its Configuration once",
         "initiator reads cleanup-only import status after Source retirement",
-        "initiator recovers the exact cleanup-only import handle after Source retirement"
+        "initiator recovers the exact cleanup-only import handle after Source retirement",
+        "expired import retains an unconfigured pending transport without a third attempt",
+        "expired import retains an unreadable pending transport without a third attempt",
+        "expired import records its exact confirmed transport without resending or handing off"
       ],
       "ownership": {
         "scenario": "agent/first-start"

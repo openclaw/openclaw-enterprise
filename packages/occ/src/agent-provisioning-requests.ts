@@ -125,7 +125,7 @@ interface ProvisioningRequestDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact" | "hasContext">;
   readonly authority: Pick<
     ControllerAuthority,
-    "authorize" | "canRead" | "authorizeAgentPrincipal"
+    "authorize" | "canRead" | "authorizeAgentPrincipal" | "holdAuthority"
   >;
   readonly runtimeCredentials: Pick<AgentRuntimeCredentials, "runtimeCredentialComputeDriver">;
   readonly settings: Pick<
@@ -795,6 +795,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
   ): Promise<Readonly<ProvisionAgentResult>> {
     await authorizeProvisioningRequest(principalId, namespaceId);
     return transactions.transact(async (state) => {
+      await authority.holdAuthority(state);
       const namespace = await lockNamespace(state, namespaceId);
       const {
         record,
@@ -828,10 +829,11 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           "Provisioning cannot retry after cancellation or deployment handoff.",
         );
       }
-      const cleanupOnly = Boolean(
-        (gatewayRestoreExpired || record.progress.importCleanupOnly === true) &&
-        importConfigurationEffect(record),
-      );
+      const cleanupEffect =
+        gatewayRestoreExpired || record.progress.importCleanupOnly === true
+          ? importConfigurationEffect(record)
+          : undefined;
+      const cleanupOnly = cleanupEffect !== undefined;
       if (gatewayRestoreExpired && !cleanupOnly) {
         throw gatewayImportRetryExpired(record.agentId);
       }
@@ -845,7 +847,10 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         }
         await authorizeProvisioningRecord(state, principalId, record);
       }
-      if (record.status === "queued" || record.status === "running") {
+      const active = record.status === "queued" || record.status === "running";
+      // A confirmed empty reservation needs explicit permission even when this job
+      // is already scheduled. The repository serializes that grant with claiming.
+      if (active && !cleanupEffect?.reservationReceipt) {
         return Object.freeze({
           provisioning: provisioningProgress(record, observed, resourceValues.now()),
         });
@@ -857,7 +862,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         cleanupOnly,
       );
       const requestId = dependencies.requestAuditId();
-      if (requestId !== undefined) {
+      if (requestId !== undefined && !active) {
         await state.audit.append({
           id: `aud_${crypto.randomUUID()}`,
           installationId: dependencies.installationId,

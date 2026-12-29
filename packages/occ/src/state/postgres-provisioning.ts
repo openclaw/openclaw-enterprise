@@ -1081,6 +1081,70 @@ export function postgresProvisioning(
       if (cleanupOnly && (!candidate || !importConfigurationEffect(candidate))) {
         throw new ResourceConflictError("No recoverable import Configuration operation.");
       }
+      // Only a confirmed reservation needs a new grant while its job is active.
+      // The existing failed-job transaction below owns all exhausted/ordinary retries.
+      if (candidate && (candidate.status === "running" || candidate.status === "queued")) {
+        const expected = importConfigurationEffect(candidate);
+        if (!expected?.reservationReceipt) {
+          throw new ResourceStateConflictError(
+            "This active work has no confirmed reservation to clean up.",
+          );
+        }
+        // Serialize with claiming before locking the provisioning row. Never move
+        // available_at, reset attempts, or change an existing worker's claim.
+        const [locked] = decodeQueryRows(
+          await client.query(
+            `WITH owner AS MATERIALIZED (
+             SELECT idempotency_key, state FROM occ.controller_work
+             WHERE idempotency_key=$2 AND namespace_id=$1 AND actor_id=$3
+               AND work_kind='provisioning' AND agent_id IS NULL AND revision_id IS NULL
+               AND namespace_target IS NULL AND agent_target IS NULL
+             FOR UPDATE
+           )
+           SELECT provisioning.*, owner.state AS queue_state
+           FROM owner JOIN occ.agent_provisioning_work AS provisioning
+             ON provisioning.work_id=owner.idempotency_key
+           WHERE provisioning.namespace_id=$1 AND provisioning.actor_id=$3
+           FOR UPDATE OF provisioning`,
+            [namespaceId, workId, actorId],
+          ),
+        );
+        const current = locked && provisioningRecordFromRow(locked);
+        const effect = current && importConfigurationEffect(current);
+        if (
+          !current ||
+          !effect ||
+          effect.owner !== expected.owner ||
+          effect.targetId !== expected.targetId ||
+          effect.reservationReceipt !== expected.reservationReceipt ||
+          (current.status !== "queued" && current.status !== "running") ||
+          (locked.queue_state !== "queued" && locked.queue_state !== "claimed")
+        ) {
+          throw new ResourceStateConflictError(
+            "The provisioning job changed before cleanup could be authorized. Check its status before retrying.",
+          );
+        }
+        if (effect.cleanupRequested) {
+          return current;
+        }
+        if (locked.queue_state === "claimed") {
+          throw new ResourceStateConflictError(
+            "A worker holds this provisioning claim. Retry cleanup after the attempt finishes.",
+          );
+        }
+        const [pinned] = decodeQueryRows(
+          await client.query(
+            `UPDATE occ.agent_provisioning_work
+           SET progress=jsonb_set(progress,'{pendingEffect,cleanupRequested}','true'::jsonb), updated_at=clock_timestamp()
+           WHERE work_id=$1 AND progress=$2::jsonb RETURNING *`,
+            [workId, JSON.stringify(current.progress)],
+          ),
+        );
+        if (!pinned) {
+          throw new WorkClaimLostError();
+        }
+        return provisioningRecordFromRow(pinned);
+      }
       const retried = decodeQueryRows(
         await client.query(
           `WITH owner AS MATERIALIZED (
