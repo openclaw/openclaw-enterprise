@@ -339,6 +339,7 @@ const (
 	reviewAttrValue  = `(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+)`
 	reviewURILink    = `<[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>]*>`
 	reviewEmailLink  = `<[^\s<>]+@[^\s<>]+>`
+	reviewProseWords = `\pL[\pL\pM]*(?:['’-][\pL\pM]+)*[ \t]+\pL`
 )
 
 var (
@@ -350,6 +351,10 @@ var (
 	// so trailing prose stays available to the surrounding grammar.
 	reviewMiddleName = regexp.MustCompile(`^[\pL\pM\pN_.:-]*[\pL\pM\pN_]`)
 	reviewBoundName  = regexp.MustCompile(`^[\pL\pN_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?`)
+	// Two words without an operator distinguish a note from a spaced call.
+	// A list marker needs a new line and text, not just an arithmetic operator.
+	reviewNote = regexp.MustCompile(`^[ \t\r\n]+\([ \t]*` + reviewProseWords + `[^()<>\r\n]*\)`)
+	reviewList = regexp.MustCompile(`^[ \t]*[\r\n][ \t\r\n]*[-+*][ \t]+(?:` + reviewProseWords + `|(?:\*{1,2}|\x60|\[)[\pL\pN]|\[[ xX]\])`)
 )
 
 // Classify the whole name-shaped token before reading a decimal. A word
@@ -422,12 +427,19 @@ nameScan:
 // only a depth counter, not a recursive expression parser.
 func reviewPairedTail(data []byte) bool {
 	const space = " \t\n\f\r"
-	data = bytes.TrimLeft(data, space)
+	// Keep the gap after each token: spaces can separate a note, while a
+	// Markdown list starts on a new line. Failed matches leave it untouched.
+	var afterToken []byte
+	advance := func(size int) {
+		afterToken = data[size:]
+		data = bytes.TrimLeft(afterToken, space)
+	}
+	advance(0)
 	take := func(token string) bool {
 		if !bytes.HasPrefix(data, []byte(token)) {
 			return false
 		}
-		data = bytes.TrimLeft(data[len(token):], space)
+		advance(len(token))
 		return true
 	}
 	term := func(name *regexp.Regexp) bool {
@@ -435,7 +447,7 @@ func reviewPairedTail(data []byte) bool {
 		if size == 0 {
 			return false
 		}
-		data = bytes.TrimLeft(data[size:], space)
+		advance(size)
 		return true
 	}
 	if !take("&&") && !take("||") {
@@ -480,6 +492,9 @@ func reviewPairedTail(data []byte) bool {
 					continue operand
 				case left && len(data) > 0 && data[0] == '>':
 					return depth == 0
+				case !left && !grouped && len(data) < len(afterToken) &&
+					(reviewNote.Match(afterToken) || reviewList.Match(afterToken)):
+					return true
 				case take("("): // Argument list after a complete term.
 					if !take(")") {
 						depth++
@@ -503,7 +518,7 @@ func reviewPairedTail(data []byte) bool {
 					if len(tail) == len(data) {
 						return !left && !grouped
 					}
-					data = bytes.TrimLeft(tail, space)
+					advance(len(data) - len(tail))
 					continue operand
 				}
 			}

@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/c5175ef4-210d-43d0-b760-5a13278c8573
+last_updated_session: authoring-run/44d5a8dc-640f-4e78-a80d-4c89b150ee3b
 ---
 
 # Gateway backup check flow
@@ -174,8 +174,10 @@ Cleanup precedes output. Review does not select or restore any file.
   can contain arithmetic, calls or nested parentheses: `0<x && (elapsed + 2 > timeout)`
   and `0<x && max(base, drift) >= budget + 2` both qualify. Review reads
   both sides without evaluating them. A missing term or closing parenthesis
-  does not qualify. Punctuation can follow a complete bound, as in
-  `0<x && delay >= 1e-3: check the queue`.
+  does not qualify. A complete bound can end before punctuation, a separate
+  note such as `(see queue notes)`, or a Markdown list on the next line.
+  Spaces before a call's argument list do not end the comparison. Review
+  still checks the rest of the document for tags.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -211,6 +213,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 05:20: Separate parenthetical notes and Markdown list items from complete bounds. (authoring-run/44d5a8dc-640f-4e78-a80d-4c89b150ee3b - 5bafacac25c987834be8974d9e9e1e1a0914e64e)
 
 - 2026-12-29 03:44: Read both sides of a paired comparison before offering a document copy. (authoring-run/c5175ef4-210d-43d0-b760-5a13278c8573 - cc7bb3f1ea75703cf0cc4d6266f41afad2151fc1)
 
