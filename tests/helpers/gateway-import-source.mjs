@@ -112,6 +112,7 @@ const stockPreviewRefusal = String.raw`
 import http.client, os, pty, re, select, socket, subprocess, sys, termios, time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from io import BytesIO
 
 digest, occ, *args = sys.argv[1:]
 def value(flag):
@@ -135,7 +136,10 @@ def listener():
     server.settimeout(30)
     return server
 
-def relay(client, headers):
+def preview_request_headers(headers):
+    # Do not strip an encoding declaration and certify a different request.
+    if "Content-Encoding" in headers or "Transfer-Encoding" in headers:
+        raise ValueError()
     fields = {}
     for name in ("x-api-key", "x-occ-import-metadata", "Expect", "Content-Length", "Content-Type"):
         values = headers.get_all(name, [])
@@ -143,9 +147,13 @@ def relay(client, headers):
             raise ValueError()
         fields[name] = values[0]
     if (fields["Expect"].lower() != "100-continue" or fields["Content-Length"] != str(size)
-        or fields["Content-Type"] != "application/gzip" or headers.get("Transfer-Encoding")):
+        or fields["Content-Type"] != "application/gzip"):
         raise ValueError()
     fields["Connection"] = "close"
+    return fields
+
+def relay(client, headers):
+    fields = preview_request_headers(headers)
     with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=30)) as upstream:
         upstream.request("POST", path, headers=fields)
         with upstream.sock.makefile("rb") as peer:
@@ -202,6 +210,25 @@ def observe(server, exchange):
             if not chunk:
                 return count
             count += len(chunk)
+
+def calibrate_preview_headers():
+    # Parse inert samples in memory. Accept-Encoding concerns the response, not the upload.
+    base = (b"x-api-key: fixture\r\nx-occ-import-metadata: fixture\r\n"
+            b"Expect: 100-continue\r\nContent-Type: application/gzip\r\n"
+            + f"Content-Length: {size}\r\n".encode("ascii"))
+    def check(extra):
+        headers = http.client.parse_headers(BytesIO(base + extra + b"\r\n"))
+        preview_request_headers(headers)
+
+    check(b"Accept-Encoding: gzip\r\n")
+    for name in (b"Content-Encoding", b"Transfer-Encoding"):
+        for extra in (name + b": identity\r\n", name.lower() + b":\r\n",
+                      name.upper() + b":\r\n" + name + b": identity\r\n"):
+            try:
+                check(extra)
+            except ValueError:
+                continue
+            raise ValueError()
 
 def calibrate():
     # A separate loopback producer exercises both sides of the response race.
@@ -301,6 +328,10 @@ def review(server, approve, previous=None):
         os.close(master)
         os.close(slave)
 
+try:
+    calibrate_preview_headers()
+except Exception:
+    sys.exit(31)
 try:
     calibrate()
 except Exception:
@@ -717,6 +748,7 @@ export async function verifyGatewayImportSource({
           28: "terminal exit or stdout",
           29: "terminal restoration",
           30: "terminal refusal text",
+          31: "raw upload header calibration",
         }[error.code] ?? "preview fixture";
     }
     if (terminalFailure) {

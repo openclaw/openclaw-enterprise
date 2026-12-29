@@ -165,7 +165,7 @@ cannot prove a Linear tool call.
 
 Stop reusable environments. Disposable clusters need Docker or Podman,
 k3d, kubectl, Helm and the [prerequisites](README.md#requirements-and-credentials).
-Run `pnpm cli:build`.
+Terminal prerequisites: Python 3 (POSIX `pty`, `termios`). Run `pnpm cli:build`.
 
 ```sh
 # Kubernetes: certutil, sandboxed Chromium, authorized model and key.
@@ -178,14 +178,13 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Use the selected runtime’s verifier. Cache misses require the running loopback registry,
-Skopeo, scratch for verified blobs and the uncompressed Docker archive, and engine space
-for loaded layers.
+Verifier cache misses on the selected runtime require a running loopback registry, Skopeo,
+scratch for verified blobs and the uncompressed Docker archive, and engine space for layers.
 
-PTY enrollment uses synthetic input. Absent previews return 409/403 without receipts.
-Wrong consent sends no POST; fresh consent after 31 seconds sends one. A calibrated
-loopback observer relays stock OCC’s 100/409 and requires zero body bytes through
-EOF. The archive and inventory stay unchanged.
+Enrollment uses synthetic input. Absent previews: 409/403 without receipts.
+Wrong consent: no POST; fresh consent after 31 seconds: one. The observer rejects
+`Content-Encoding` or `Transfer-Encoding` before connecting upstream. It relays stock OCC’s
+100/409 and requires zero body bytes through EOF. Archive and inventory stay unchanged.
 An ephemeral k3d Pod verifies the mixed backup (PostgreSQL shared state, SQLite Agent
 data) before refusal, without host mounts, Services or service account tokens.
 
