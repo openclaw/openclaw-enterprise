@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/2997b460-1e15-4d13-a374-679ce2364d96
+last_updated_session: authoring-run/d0581133-d33a-4cda-964a-722f80326466
 ---
 
 # Gateway backup check flow
@@ -112,18 +112,18 @@ follows.
 
 ### 4. Review captured workspace files
 
-`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification, then reads the same copy’s manifest and declared configuration. The archive must end at the two-block tar terminator. Configuration must be a JSON object without `$include`, unlike settings preview. The default workspace must belong to the state asset for one main Agent. `checkWorkspaceConfig` applies the same default path checks to implicit main (absent `agents.entries` or `{}`, not null) and explicit ownership (one keyed main entry).
+The state asset must contain the sole main Agent’s default workspace. `internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes the copy before verification, then reads its manifest and declared configuration. The two-block tar terminator must end the archive. Unlike settings preview, review requires a JSON configuration object without `$include`. `checkWorkspaceConfig` enforces the same default path for implicit main (absent `agents.entries` or `{}`, not null) and explicit main (one keyed entry).
 
-If present, `env.shellEnv` requires `enabled: false`; only `timeoutMs`, a nonnegative safe integer, may accompany it. Review neither loads a shell nor applies source variables. Layout-changing `env.vars` names stop review.
+`env.shellEnv`, if present, requires `enabled: false`; only nonnegative safe-integer `timeoutMs` may accompany it. Review neither loads a shell nor applies source variables. Layout-changing `env.vars` names stop review.
 
 - **Archive:** 16,384 entries; 4 MiB of path names. Each printable ASCII path allows 1,024 bytes, 32 components and 255 bytes per component. Links and ambiguous or conflicting paths stop review.
 - **Workspace:** 1,024 entries and 16 MiB including directories and omissions; 1 MiB per file. Directories with document suffixes never qualify. Root bootstrap files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` stay inactive (16 KiB each).
 - **Text:** Invalid UTF-8 or NUL in a candidate stops review. Except for tab, carriage return and line feed, C0 controls omit a candidate or bootstrap file, as do DEL, C1 controls and Unicode format characters (`Cf`).
-- **Names:** Regular `.md` and `.txt` files under `docs/` or `memory/` allow letters, digits, spaces, underscores and hyphens; names start with a letter or digit. Filename stems allow 96 characters; parent components allow 255 bytes. Reserved stems or directories below either root, including `claude` and `gemini` (case-insensitive), cause omission.
+- **Names:** Regular `.md` and `.txt` files under `docs/` or `memory/` allow letters, digits, spaces, underscores and hyphens; names start with a letter or digit. Filename stems allow 96 characters; parent components allow 255 bytes. Review omits reserved stems and directories, including `claude` and `gemini` (case-insensitive), under either root.
 - **Content:** Review excludes nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Attributes can be Boolean, quoted, unquoted or punctuated (`@change`). Names alone do not indicate sensitivity.
-- **Comparisons:** Text can include `latency < 20 ms` or paired comparisons using `&&` or `||` with `>` or `>=`. Names may start with digits (`12_items`, `1east`). Signed decimals allow a leading point; exponents require digits after `e` or `E` and an optional sign. Single underscores separate digits: `0<x && (margin >= -.12_50E+3)`. Either operand allows arithmetic, calls and nested parentheses: `0<x && (elapsed + 2 > timeout)` and `0<x && max(base, drift) >= budget + 2`. Review checks, but does not evaluate, both operands; missing terms or closing parentheses fail. Punctuation can end a complete bound. A spaced call such as `max (base - 1, drift)` differs from a detached note such as `(see queue notes (section 2))`. On the next line, `- 2 * factor` continues the calculation; `- > Retry once` starts a list item. Later tags still cause omission.
+- **Comparisons:** `latency < 20 ms` qualifies, as do pairs using `&&` or `||` with `>` or `>=`. Digit-leading names qualify (`12_items`, `1east`). Signed decimals allow a leading point; exponents require digits after `e` or `E` and an optional sign. Single underscores separate digits: `0<x && (margin >= -.12_50E+3)`. Either operand allows arithmetic, calls and nested parentheses: `0<x && (elapsed + 2 > timeout)` and `0<x && max(base, drift) >= budget + 2`. Review checks both without evaluation; missing terms or closing parentheses fail. Punctuation can end a bound. After a complete right operand, same-line whitespace can introduce notes (`(see queue notes (section 2))`); parentheses must balance before another `<`. New lines can start `- `, `+ ` or `* ` lists (`- > Retry once`). In either, `Check *disk*` marks a word, not multiplication. Spaced calls (`max (base - 1, drift)`) and continuations (`- 2 * factor`) remain arithmetic. Later tags still cause omission.
 
-`classifyWorkspaceFile` distinguishes inactive bootstrap files from [document candidates](../guides/cli.md#review-workspace-files-locally). Collisions fail: `docs/notes/week 1.md` and `memory/notes/week 1.md` both map to `imported/notes/week 1.md`. After cleanup, review reports relative paths, sizes, digests and omission counts without selecting or restoring files.
+`classifyWorkspaceFile` distinguishes inactive bootstrap files from [document candidates](../guides/cli.md#review-workspace-files-locally). Collisions fail: `docs/notes/week 1.md` and `memory/notes/week 1.md` both map to `imported/notes/week 1.md`. After cleanup, review reports relative paths, sizes, digests and omission counts; nothing is selected or restored.
 
 ### 5. Prepare credentials without restoring old settings
 
@@ -173,6 +173,10 @@ An unconfirmed reply warrants only exact resume, not a restart. For confirmed fa
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 08:05: Combine protected import consent with Markdown workspace review. (authoring-run/d0581133-d33a-4cda-964a-722f80326466 - 5bddff6926bba1e6a40c6d50a4da9cc20304ba3e)
+
+- 2026-12-29 07:40: Distinguish marked words in notes and list items from arithmetic. (authoring-run/b70ef148-3c7c-4451-93aa-af5462a9dd25 - 82bcb952ca7cdc6690ea89282a2161891c729732)
 
 - 2026-12-29 06:55: Combine workspace comparison and Apply recovery guidance. (authoring-run/2997b460-1e15-4d13-a374-679ce2364d96 - 7d7b04120658d8190853b3e055e7f1363d520a69)
 
