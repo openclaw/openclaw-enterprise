@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/b70ef148-3c7c-4451-93aa-af5462a9dd25
+last_updated_session: authoring-run/60bc7afb-2ca8-45e0-a4f2-4b5589a40370
 ---
 
 # Gateway backup check flow
@@ -177,10 +177,11 @@ Cleanup precedes output. Review does not select or restore any file.
   does not qualify. After a complete right-hand side, a space can introduce
   a note on the same line, or a new line can start a list with `- `, `+ ` or
   `* `. A spaced call such as `max (base - 1, drift)` and a list line such
-  as `- 2 * factor` still count as arithmetic. In a note or list item that
-  starts with a word, review treats `Check *disk*` as prose rather than
-  multiplication with a missing factor. A note must close before another
-  `<`. Review checks the rest of the document for tags.
+  as `- 2 * factor` still count as arithmetic. In a note or list item,
+  matching runs of stars can mark words or quantities on the same line:
+  `Check *95%*, then **24h**.` A factor or call attached to the closing
+  stars still continues a product. A note must close before another `<`.
+  Review checks the rest of the document for tags.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -216,6 +217,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 09:37: Distinguish marked quantities from arithmetic in detached text. (authoring-run/60bc7afb-2ca8-45e0-a4f2-4b5589a40370 - f7df7069a24e55cc1743f2ac701936cfe2a7d10d)
 
 - 2026-12-29 07:40: Distinguish marked words in notes and list items from arithmetic. (authoring-run/b70ef148-3c7c-4451-93aa-af5462a9dd25 - 82bcb952ca7cdc6690ea89282a2161891c729732)
 

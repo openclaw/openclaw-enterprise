@@ -1,0 +1,99 @@
+[
+  {
+    "id": "arithmetic-dangling",
+    "text": "0<x && elapsed > timeout\n- factor * 24 /\n",
+    "expect": "omit"
+  },
+  {
+    "id": "arithmetic-grouped",
+    "text": "0<x && elapsed > timeout\n- 2 * (rate + 3).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "arithmetic-open-call",
+    "text": "0<x && elapsed > timeout\n- scale *24h*(rate +\n",
+    "expect": "omit"
+  },
+  {
+    "id": "arithmetic-unclosed",
+    "text": "0<x && elapsed > timeout\n- (95 + drift\n",
+    "expect": "omit"
+  },
+  {
+    "id": "aside-duration",
+    "text": "0<x && elapsed > timeout (Check *24h*).\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bare-percent-operator",
+    "text": "0<x && elapsed > timeout\n- 95 %\n",
+    "expect": "omit"
+  },
+  {
+    "id": "bullet-clock",
+    "text": "0<x && elapsed > timeout\n- Check *09:30*.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-count",
+    "text": "0<x && elapsed > timeout\n- Check *12*.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-decimal",
+    "text": "0<x && elapsed > timeout\n+ Check **2.5**.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-duration",
+    "text": "0<x && elapsed > timeout\n- Check *24h*\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-percent",
+    "text": "0<x && elapsed > timeout\n- Check *95%*.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-punctuation",
+    "text": "0<x && elapsed > timeout\r\n- Check *30ms*, then retry.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "later-markup",
+    "text": "0<x && elapsed > timeout\n- Check *95%*. Later: <details open>.\n",
+    "expect": "omit"
+  },
+  {
+    "id": "plain-duration",
+    "text": "0<x && elapsed > timeout. Check *24h* before retrying.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "spaced-arithmetic",
+    "text": "0<x && elapsed > timeout\n- factor *24* 3 /\n",
+    "expect": "omit"
+  },
+  {
+    "id": "spaced-group",
+    "text": "0<x && elapsed > timeout\n- factor *24* (3 +\n",
+    "expect": "omit"
+  },
+  {
+    "id": "tight-arithmetic",
+    "text": "0<x && elapsed > timeout\n- scale *24*2 /\n",
+    "expect": "omit"
+  },
+  {
+    "id": "unfinished-marked-operator",
+    "text": "0<x && elapsed > timeout\n- factor *2 +*.\n",
+    "expect": "omit"
+  }
+]
