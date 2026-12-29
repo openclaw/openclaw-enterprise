@@ -98,6 +98,8 @@ export interface AgentProvisioningReadRepository {
 }
 
 export interface AgentProvisioningRepository extends AgentProvisioningReadRepository {
+  /** Whether this repository can freeze preview pins and consume them in Apply's transaction. */
+  supportsDurableGatewayImportPreviews(): Promise<boolean>;
   /** Protected provider handoff only. No public route accepts these pins. */
   insertGatewayImportPreview(preview: FrozenGatewayImportPreview): Promise<void>;
   /** Rechecks database expiry. A rollback restores the unspent preview. */

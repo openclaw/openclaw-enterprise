@@ -36,11 +36,14 @@ zero means it was present with no excluded rows. Neither table names nor source
 values belong in the response. Apply names the original preview; it does not
 accept replacement counts or a review digest.
 
-Before upload, OCC checks [protected Compute staging](../drivers/compute.md#property-import-preview),
-worker-capable Sandbox support, and the Drivers that Apply needs for transactional
-Namespace policy, workspace selection, receipt verification and Configuration recovery. If these are unavailable,
-ask the Installation operator to verify support. If the preview expired, create
-a new preview before Apply. On a verified version mismatch, select an image
+Before upload, OCC requires durable preview storage. Use PostgreSQL, not in-memory
+state. The selected Compute Driver must support Gateway managed mode because
+Apply enables it for the new Agent. OCC also checks
+[protected Compute staging](../drivers/compute.md#property-import-preview),
+worker-capable Sandbox support, transactional Namespace policy, workspace
+selection, receipt verification and Configuration recovery. If the destination
+lacks a required capability, ask the Installation operator to verify support.
+If the preview expired, create a new preview before Apply. On a verified version mismatch, select an image
 matching the source OpenClaw package or upgrade a separate source copy and
 create a new verified backup.
 

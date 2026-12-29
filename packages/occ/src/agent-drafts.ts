@@ -45,6 +45,7 @@ import {
 } from "./agent-credential-access.ts";
 import {
   GATEWAY_MANAGED_MODE_UNSUPPORTED,
+  supportsGatewayManagedMode,
   type HarnessResolver,
   type createSavedAgentTopologyValidator,
 } from "./agent-harness-topology.ts";
@@ -444,7 +445,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
    */
   function gatewayManagedModeSupported(): boolean {
     const compute = dependencies.selectedCompute();
-    return compute === undefined || compute.supportsGatewayManagedMode === true;
+    return compute === undefined || supportsGatewayManagedMode(compute);
   }
 
   // Agent save refuses a managed mode the selected Compute Driver cannot apply, with deploy's

@@ -459,6 +459,7 @@ export function postgresProvisioning(
 
   return {
     findByWorkId,
+    supportsDurableGatewayImportPreviews: async () => true,
     insertGatewayImportPreview: async (preview) => {
       await client.query(
         `INSERT INTO occ.gateway_import_previews (installation_id, namespace_id, actor_id, preview_id,

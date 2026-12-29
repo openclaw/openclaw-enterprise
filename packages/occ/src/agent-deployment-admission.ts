@@ -90,6 +90,7 @@ import {
 import {
   agentRuntimeConfiguration,
   GATEWAY_MANAGED_MODE_UNSUPPORTED,
+  supportsGatewayManagedMode,
   requireDedicatedNativeSupport,
   requireSandboxExecutionMode,
   resolveAgentHarness,
@@ -2389,10 +2390,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       if (delivery && credentialDeployment) {
         requireCredentialPolicySupport(delivery, credentialDeployment, revisionDraft);
       }
-      if (
-        revisionDraft.gatewayManagedMode === true &&
-        compute.supportsGatewayManagedMode !== true
-      ) {
+      if (revisionDraft.gatewayManagedMode === true && !supportsGatewayManagedMode(compute)) {
         throw new ConfigurationHarnessError(GATEWAY_MANAGED_MODE_UNSUPPORTED);
       }
       const assertRepositoryPolicyCurrent = () => {

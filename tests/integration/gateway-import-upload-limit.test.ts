@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { request } from "node:http";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { responseError } from "../conformance/occ-api-security-fixture.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
+import { registerAndSelectDrivers } from "../helpers/development.ts";
+import { previewBeforeUpload } from "../helpers/gateway-import-preview.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import {
   createInjectedControllerFixture,
   createProvisioningCapableComputeDriver,
@@ -15,43 +18,46 @@ import {
   type FixtureRequest,
 } from "./occ-api-injected-fixture.ts";
 
+async function previewFixture(t: TestContext, namespaceName: string) {
+  const fixture = await createInjectedControllerFixture(
+    { computeDriver: createProvisioningCapableComputeDriver() },
+    {
+      wrapPlatformState: (state) => state,
+      invokeApplication(factory, { backendSummaries, ...options }) {
+        return factory(backendSummaries === undefined ? options : { ...options, backendSummaries });
+      },
+    },
+  );
+  const api: FixtureRequest = (method, path, options) =>
+    injectedRequest(fixture.app, method, path, options);
+  const { namespace } = await readyNamespaceFixture({ fixture, request: api }, namespaceName);
+  const { source } = await enrollStaticSource(
+    fixture,
+    namespace.id,
+    "model",
+    randomUUID(),
+    "openai",
+  );
+  async function listener(maxBodyBytes?: number) {
+    const app = fixture.createApp(undefined, (options) =>
+      createFastifyApp({
+        ...options,
+        ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }),
+      }),
+    );
+    t.after(() => app.close());
+    return app.listen({ host: "127.0.0.1", port: 0 });
+  }
+  return { fixture, namespace, source, listener };
+}
+
 test(
   "Gateway import admits its gzip ceiling to the authorized pre-upload check",
   { timeout: 30_000 },
   async (t) => {
-    const fixture = await createInjectedControllerFixture(
-      { computeDriver: createProvisioningCapableComputeDriver() },
-      {
-        wrapPlatformState: (state) => state,
-        invokeApplication(factory, { backendSummaries, ...options }) {
-          return factory(
-            backendSummaries === undefined ? options : { ...options, backendSummaries },
-          );
-        },
-      },
-    );
-    const api: FixtureRequest = (method, path, options) =>
-      injectedRequest(fixture.app, method, path, options);
-    const { namespace } = await readyNamespaceFixture({ fixture, request: api }, "gzip-limit");
-    const { source } = await enrollStaticSource(
-      fixture,
-      namespace.id,
-      "model",
-      randomUUID(),
-      "openai",
-    );
+    const { fixture, namespace, source, listener } = await previewFixture(t, "gzip-limit");
     const session = fixture.session;
     const route = `/namespaces/${namespace.id}/agents/import-preview`;
-    async function listener(maxBodyBytes?: number) {
-      const app = fixture.createApp(undefined, (options) =>
-        createFastifyApp({
-          ...options,
-          ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }),
-        }),
-      );
-      t.after(() => app.close());
-      return app.listen({ host: "127.0.0.1", port: 0 });
-    }
     // Leave the body open and unwritten. A reserved hint or a wait for payload
     // fails the case; neither transport refusal nor unsupported staging needs bytes.
     function headersOnly(address: string, path: string, size: number) {
@@ -121,5 +127,71 @@ test(
     const aboveOverride = await headersOnly(override, route, limit + 2);
     assert.equal(aboveOverride.status, 413);
     assert.equal(responseError(aboveOverride.body).code, "PAYLOAD_TOO_LARGE");
+  },
+);
+
+test(
+  "Gateway import reports an unusable destination before upload",
+  { timeout: 30_000 },
+  async (t) => {
+    const { fixture, namespace, source, listener } = await previewFixture(t, "preview-destination");
+    const address = await listener();
+    const preview = (sourceId = source.id) =>
+      previewBeforeUpload({
+        address,
+        namespaceId: namespace.id,
+        session: fixture.session,
+        signal: t.signal,
+        metadata: { name: "Reviewed Gateway", model: "openai/gpt-5.1", sourceId },
+      });
+
+    // A Source the owner can operate but cannot use for import keeps its own remedy.
+    const { source: wrongPreset } = await enrollStaticSource(
+      fixture,
+      namespace.id,
+      "other-model",
+      randomUUID(),
+      "codex-pat",
+    );
+    const preset = await preview(wrongPreset.id);
+    assert.equal(preset.status, 409);
+    assert.match(responseError(preset.body).message, /OpenAI provider preset/);
+
+    // An authorized owner must not send an archive to a controller that cannot freeze its pins.
+    const memory = await preview();
+    assert.equal(memory.status, 409);
+    assert.equal(
+      responseError(memory.body).message,
+      "Gateway import requires durable preview storage.",
+    );
+    assert.equal(responseError(memory.body).details?.[0]?.message, "unavailable");
+
+    // These stock Driver configurations validate the destination locally. Neither has a
+    // protected staging provider; no synthetic reservation can accept the client's archive.
+    const controller = fixture.controller;
+    assert.ok(controller);
+    const unmanaged = createTestKubernetesComputeDriver("compute-preview-unmanaged");
+    registerAndSelectDrivers(controller, [unmanaged]);
+    const managedMode = await preview();
+    assert.equal(managedMode.status, 409);
+    assert.equal(
+      responseError(managedMode.body).message,
+      "Agent setting gatewayManagedMode is not supported by the selected Compute Driver.",
+    );
+    assert.equal(responseError(managedMode.body).details?.[0]?.message, "unavailable");
+
+    // Runtime storage without Gateway routing is a provisioning failure in its own right.
+    // Missing preview storage or staging must not replace the normal Compute diagnostic.
+    const unrouted = createTestKubernetesComputeDriver("compute-preview-unrouted", {
+      gatewayRuntime: true,
+      routed: false,
+    });
+    registerAndSelectDrivers(controller, [unrouted]);
+    const routing = await preview();
+    assert.equal(routing.status, 409);
+    assert.equal(
+      responseError(routing.body).message,
+      "The Compute Driver cannot provision this execution mode or gateway configuration.",
+    );
   },
 );

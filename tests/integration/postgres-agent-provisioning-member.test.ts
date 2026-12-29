@@ -113,6 +113,11 @@ test(
     const ownerResponse = await preview(owner.session, sourceId);
     assertApiError(ownerResponse, 409, "RESOURCE_CONFLICT");
     assert.equal(provisioningError(ownerResponse).details?.[0]?.message, "unavailable");
+    // PostgreSQL can freeze the preview: the unavailable part here is protected staging.
+    assert.match(
+      provisioningError(ownerResponse).message,
+      /verify protected staging and restore support/,
+    );
     for (const id of [sourceId, `cs_${randomUUID()}`]) {
       const denied = await preview(reviewer.session, id);
       assertApiError(denied, 403, "FORBIDDEN");

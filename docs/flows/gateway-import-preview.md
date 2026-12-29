@@ -1,7 +1,7 @@
 ---
 created: "2026-12-28"
 updated: "2026-12-29"
-last_updated_session: authoring-run/0d303b01-e723-4e11-a4e4-a21f9dcf8b8d
+last_updated_session: authoring-run/9648ed0c-f854-492c-ab52-05c403494448
 ---
 
 # Gateway import preview flow
@@ -24,8 +24,10 @@ creates an Agent or starts the Gateway.
 ```mermaid
 graph TD
   POST["Owner submits target and gzip stream"] --> Authorization["Check Namespace, IAM, Source and native target"]
-  Authorization --> Reserve["Compute verifies placement, capacity and protected custody"]
-  Reserve -->|Unavailable| Refuse["Refuse before consuming archive bytes"]
+  Authorization --> Destination["Check managed mode, durable storage and Driver support"]
+  Destination -->|Unsupported| Refuse["Refuse before consuming archive bytes"]
+  Destination -->|Supported| Reserve["Compute verifies placement, capacity and protected custody"]
+  Reserve -->|Unavailable| Refuse
   Reserve -->|Ready| Stream["Count and hash one upload into protected staging"]
   Stream --> Verify["Compute verifies evidence; OCC rechecks authority and pins"]
   Verify -->|Confirmed| Freeze["Save preview pins and stage the success audit"]
@@ -51,10 +53,14 @@ request framing on other routes.
 session authority, checks both create grants and locks the ready Source in its
 Namespace. It checks the Source preset, selected model, available name and
 Dedicated OpenClaw topology. Configuration and Compute use ordinary provisioning
-validators. After exact Source authorization, OCC checks that the selected IAM
-Driver can manage Namespace policy in the platform transaction, as Apply requires.
-It also checks Compute workspace selection, receipt verification and runtime
-credential status, and Configuration recovery. If a capability is missing, OCC refuses before reservation.
+validators. A Driver selection or Configuration validation error is not a staging refusal.
+
+Apply enables Gateway managed mode. OCC checks the same Compute capability as
+first deployment and asks the current provisioning repository whether it can save
+a preview for Apply. PostgreSQL can; the in-memory repository cannot. OCC also
+requires transactional IAM Namespace policy, Compute workspace selection,
+receipt verification and runtime credential status, and Configuration recovery.
+An unsupported destination receives no reservation or upload hint.
 Compute must register cleanup before creating a reservation and
 return its exact owner, protected capacity, immutable image and two deadlines.
 
@@ -95,6 +101,7 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 
 - A refusal before any bytes can mean that Compute lacks protected custody or the selected Sandbox cannot support the target. Changing the archive does not fix placement.
 - `tests/integration/kubernetes-compute-provisioning-api-case.ts` sends only request headers and waits for stock staging refusal. `tests/integration/postgres-agent-provisioning-member.test.ts` checks denial of another member's Source.
+- `tests/integration/gateway-import-upload-limit.test.ts` checks header-only refusals for in-memory storage, missing managed mode and invalid Compute routing. The stock Drivers do not stage a backup.
 - `tests/integration/gateway-import-http-stream.test.ts` keeps a real upload socket open through expiry and checks that the reader releases it for the final response.
 - `tests/integration/postgres-gateway-import-freeze.test.ts` checks the preview row, success audit and immediate-discard decision around a lost COMMIT reply and cancellation. It starts at the verified metadata boundary; it does not stage a backup.
 - These cases do not prove encrypted storage, conversion, key destruction, a successful preview or first start. Those require a qualified provider and a real backup.
@@ -109,6 +116,8 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 04:23: Trace managed-mode and durable storage checks before reservation. (authoring-run/9648ed0c-f854-492c-ab52-05c403494448 - c6500a8b05)
 
 - 2026-12-29 03:16: Trace the IAM prerequisite and staging custody across final commit. (authoring-run/0d303b01-e723-4e11-a4e4-a21f9dcf8b8d - c6a1b9213b)
 

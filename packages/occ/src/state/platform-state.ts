@@ -4620,6 +4620,7 @@ function repositories(
     repositorySessions,
     preparedTokenProof,
     provisioning: {
+      supportsDurableGatewayImportPreviews: async () => false,
       findGatewayImportPreview: provisioningAbsent,
       insertGatewayImportPreview: provisioningUnavailable,
       consumeGatewayImportPreview: provisioningUnavailable,

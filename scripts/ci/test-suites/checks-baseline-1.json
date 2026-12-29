@@ -1962,7 +1962,8 @@
     {
       "path": "tests/integration/gateway-import-upload-limit.test.ts",
       "expectedTests": [
-        "Gateway import admits its gzip ceiling to the authorized pre-upload check"
+        "Gateway import admits its gzip ceiling to the authorized pre-upload check",
+        "Gateway import reports an unusable destination before upload"
       ],
       "ownership": { "scenario": "agent/recover" }
     },

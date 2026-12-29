@@ -26,9 +26,11 @@ import {
 } from "./agent-provisioning.ts";
 import { refuseTakenAgentName } from "./agent-drafts.ts";
 import {
+  GATEWAY_MANAGED_MODE_UNSUPPORTED,
   requireDedicatedNativeSupport,
   requireSandboxExecutionMode,
   requireSandboxOpenClawMode,
+  supportsGatewayManagedMode,
   validateComputeAgentProvisioning,
 } from "./agent-harness-topology.ts";
 import { resolveConfiguredHarness } from "./configured-harness.ts";
@@ -57,8 +59,8 @@ const refusals = {
   invalid_archive: "Compute could not verify the backup.",
   incomplete_history: "Compute could not account for the complete session history.",
 } as const;
-function refused(reason: keyof typeof refusals) {
-  return new ResourceStateConflictError(refusals[reason], [
+function refused(reason: keyof typeof refusals, message: string = refusals[reason]) {
+  return new ResourceStateConflictError(message, [
     { path: "/importPreview", code: "INVALID_VALUE", message: reason },
   ]);
 }
@@ -328,14 +330,46 @@ export function createGatewayImportProducer(
     await refuseTakenAgentName(state, namespaceId, target.name);
     const compute = computeDriver();
     const sandbox = d.sandboxPolicy.sandboxDriver();
+    const settings = d.settings.selectedDriver();
+    const iam = d.selectedIAM();
+    const harness = { id: "openclaw", mode: "dedicated", version: "provisioning" } as const;
+    const configured = resolveConfiguredHarness(config.values, d.modelPolicyAgent("dedicated"));
+    if (configured.harnessId !== harness.id) {
+      throw refused("changed");
+    }
+    if (sandbox) {
+      requireSandboxExecutionMode(sandbox, "dedicated");
+      requireSandboxOpenClawMode(sandbox, "dedicated");
+      requireDedicatedNativeSupport(harness, sandbox, d.nativeWorkers, {
+        configuration: config.values,
+      });
+      const auth = d.harness.credentialSourceHarnessAuthSnapshot(source, harness);
+      d.harness.requireCredentialSourceDrivers(auth, sandbox);
+      await d.validateProvisioningModel(
+        state,
+        { namespaceId, harnessAuth: { method: "credential_source", sourceId: source.id } },
+        source,
+        auth,
+        compute,
+        harness,
+        configured,
+        undefined,
+      );
+    }
+    // An import always uses managed mode, even where ordinary Agent drafts default to off.
+    if (!supportsGatewayManagedMode(compute)) {
+      return { compute, refusal: GATEWAY_MANAGED_MODE_UNSUPPORTED };
+    }
+    if (!(await state.provisioning.supportsDurableGatewayImportPreviews())) {
+      return { compute, refusal: "Gateway import requires durable preview storage." };
+    }
     if (
-      !compute.importPreview ||
-      !supportsProvisioningIAM(d.selectedIAM()) ||
       !sandbox ||
+      !supportsProvisioningIAM(iam) ||
+      !isGatewayConfigurationRecovery(settings.gatewayImportRecovery) ||
       !supportsGatewayImportSelection(compute) ||
-      !isGatewayConfigurationRecovery(d.settings.selectedDriver().gatewayImportRecovery) ||
       typeof compute.getAgentRuntimeCredentialStatus !== "function" ||
-      typeof compute.importPreview.reserve !== "function" ||
+      typeof compute.importPreview?.reserve !== "function" ||
       typeof compute.importPreview.read !== "function" ||
       typeof compute.importPreview.stage !== "function" ||
       typeof compute.importPreview.discard !== "function" ||
@@ -343,30 +377,8 @@ export function createGatewayImportProducer(
       (compute.agentProvisioning !== undefined &&
         !compute.agentProvisioning.executionModes.includes("dedicated"))
     ) {
-      throw refused("unavailable");
+      return { compute, refusal: refusals.unavailable };
     }
-    const harness = { id: "openclaw", mode: "dedicated", version: "provisioning" } as const;
-    const configured = resolveConfiguredHarness(config.values, d.modelPolicyAgent("dedicated"));
-    if (configured.harnessId !== harness.id) {
-      throw refused("changed");
-    }
-    requireSandboxExecutionMode(sandbox, "dedicated");
-    requireSandboxOpenClawMode(sandbox, "dedicated");
-    requireDedicatedNativeSupport(harness, sandbox, d.nativeWorkers, {
-      configuration: config.values,
-    });
-    const auth = d.harness.credentialSourceHarnessAuthSnapshot(source, harness);
-    d.harness.requireCredentialSourceDrivers(auth, sandbox);
-    await d.validateProvisioningModel(
-      state,
-      { namespaceId, harnessAuth: { method: "credential_source", sourceId: source.id } },
-      source,
-      auth,
-      compute,
-      harness,
-      configured,
-      undefined,
-    );
     return {
       compute,
       target: {
@@ -385,6 +397,15 @@ export function createGatewayImportProducer(
       },
     };
   }
+  // Validate the initial Configuration outside the transaction before reporting a missing
+  // capability, so an independent provisioning error keeps its ordinary diagnostic.
+  function requireAvailable(destination: Awaited<ReturnType<typeof authorizeTarget>>) {
+    if (destination.target === undefined) {
+      throw refused("unavailable", destination.refusal);
+    }
+    return { compute: destination.compute, target: destination.target };
+  }
+
   async function validateConfig(
     namespaceId: string,
     config: ReturnType<typeof configuration>,
@@ -418,7 +439,6 @@ export function createGatewayImportProducer(
     declaredBytes?: number,
     transportLimit = Number.MAX_SAFE_INTEGER,
   ) {
-    independent();
     await authorize(actorId, namespaceId);
     if (
       !validateConfiguration({ ...GatewayImportTarget }, metadata).success ||
@@ -433,10 +453,12 @@ export function createGatewayImportProducer(
       previewId: randomUUID(),
     };
     const initial = configuration(metadata.model);
-    const { target, compute } = await d.transactions.transact((state) =>
+    const destination = await d.transactions.transact((state) =>
       authorizeTarget(owner, metadata, initial, state),
     );
-    await validateConfig(namespaceId, initial, compute);
+    independent();
+    await validateConfig(namespaceId, initial, destination.compute);
+    const { target, compute } = requireAvailable(destination);
     const driver = compute.importPreview!;
     signal.throwIfAborted();
     async function reserveAndStage() {
@@ -457,8 +479,8 @@ export function createGatewayImportProducer(
       }
       async function reauthorize() {
         active.throwIfAborted();
-        const fresh = await d.transactions.transact((state) =>
-          authorizeTarget(owner, metadata, initial, state),
+        const fresh = await d.transactions.transact(async (state) =>
+          requireAvailable(await authorizeTarget(owner, metadata, initial, state)),
         );
         if (fresh.compute !== compute || !isDeepStrictEqual(fresh.target, target)) {
           throw refused("changed");
@@ -554,7 +576,7 @@ export function createGatewayImportProducer(
       audit,
       discardAfterFailure,
       async verifiedPreview(state): Promise<FrozenGatewayImportPreview> {
-        const fresh = await authorizeTarget(owner, metadata, config, state);
+        const fresh = requireAvailable(await authorizeTarget(owner, metadata, config, state));
         if (fresh.compute !== compute || !isDeepStrictEqual(fresh.target, target)) {
           throw refused("changed");
         }
@@ -584,7 +606,6 @@ export function createGatewayImportProducer(
     previewId: string,
     signal: AbortSignal,
   ) {
-    independent();
     const owner = { actorId, namespaceId, previewId, installationId: d.installationId };
     await authorize(actorId, namespaceId);
     const { preview, target, compute, metadata } = await d.transactions.transact(async (state) => {
@@ -601,12 +622,13 @@ export function createGatewayImportProducer(
       if (!validateConfiguration({ ...GatewayImportTarget }, metadata).success) {
         throw refused("changed");
       }
-      const { target, compute } = await authorizeTarget(
+      const destination = await authorizeTarget(
         owner,
         metadata,
         normalizeProvisioningConfiguration(preview.configuration),
         state,
       );
+      const { target, compute } = requireAvailable(destination);
       if (
         preview.compute.id !== compute.id ||
         preview.compute.implementation !== compute.implementation
@@ -615,6 +637,7 @@ export function createGatewayImportProducer(
       }
       return { preview, target, compute, metadata };
     });
+    independent();
     const {
       restoreId,
       imageDigest,
@@ -655,7 +678,7 @@ export function createGatewayImportProducer(
     }
     await validateConfig(namespaceId, config, compute);
     await d.transactions.transact(async (state) => {
-      const fresh = await authorizeTarget(owner, metadata, config, state);
+      const fresh = requireAvailable(await authorizeTarget(owner, metadata, config, state));
       if (
         fresh.compute !== compute ||
         !isDeepStrictEqual(fresh.target, target) ||
