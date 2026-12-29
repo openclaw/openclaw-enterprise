@@ -162,7 +162,7 @@ test(
     assert.equal(memory.status, 409);
     assert.equal(
       responseError(memory.body).message,
-      "Gateway import requires durable preview storage.",
+      "Gateway import requires durable preview storage. Use a PostgreSQL-backed Installation.",
     );
     assert.equal(responseError(memory.body).details?.[0]?.message, "unavailable");
 
@@ -176,7 +176,7 @@ test(
     assert.equal(managedMode.status, 409);
     assert.equal(
       responseError(managedMode.body).message,
-      "Agent setting gatewayManagedMode is not supported by the selected Compute Driver.",
+      "Agent setting gatewayManagedMode is not supported by the selected Compute Driver. Select a Compute Driver that supports Gateway managed mode.",
     );
     assert.equal(responseError(managedMode.body).details?.[0]?.message, "unavailable");
 
@@ -193,5 +193,125 @@ test(
       responseError(routing.body).message,
       "The Compute Driver cannot provision this execution mode or gateway configuration.",
     );
+  },
+);
+
+test(
+  "Gateway import Fetch requires the HTTP listener without reading the backup",
+  { timeout: 30_000 },
+  async (t) => {
+    const { fixture, namespace, source, listener } = await previewFixture(t, "preview-transport");
+    const route = `/namespaces/${namespace.id}/agents/import-preview`;
+    const metadata = { name: "Reviewed Gateway", model: "openai/gpt-5.1", sourceId: source.id };
+    const encoded = Buffer.from(JSON.stringify(metadata)).toString("base64url");
+    async function fetchPreview(path: string, headers: Record<string, string> = {}) {
+      let pulls = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulls++;
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const init = {
+        method: "POST",
+        duplex: "half",
+        body,
+        headers: {
+          ...authenticatedHeaders(fixture.session),
+          "content-type": "application/gzip",
+          "x-occ-import-metadata": encoded,
+          ...headers,
+        },
+      };
+      const result = await fixture.app.fetch(
+        new Request(new URL(path, fixture.session.origin), init),
+      );
+      assert.equal(pulls, 0, path);
+      return { status: result.status, error: responseError(await result.json()) };
+    }
+
+    // Same session, Source and destination: Fetch needs the listener, while the listener
+    // reaches the in-memory store's refusal without a reserved hint or an archive byte.
+    const embedded = await fetchPreview(route, { "content-length": "1" });
+    assert.equal(
+      `${embedded.status} ${embedded.error.code}: ${embedded.error.message}`,
+      "400 INVALID_REQUEST: This transport cannot deliver HTTP 103 Early Hints. Send the backup to the controller HTTP listener and wait for the reserved hint before uploading.",
+    );
+    const direct = await previewBeforeUpload({
+      address: await listener(),
+      namespaceId: namespace.id,
+      session: fixture.session,
+      signal: t.signal,
+      metadata,
+    });
+    assert.equal(direct.status, 409);
+    assert.equal(
+      responseError(direct.body).message,
+      "Gateway import requires durable preview storage. Use a PostgreSQL-backed Installation.",
+    );
+
+    // The router decodes both the literal and the parameter. A caller-supplied copy of
+    // the readiness response header cannot turn a Fetch request into a listener request.
+    const encodedRoute = route
+      .replace("/ns_", "/%6es_")
+      .replace("import-preview", "import-%70review");
+    const variant = await fetchPreview(encodedRoute, { "x-occ-import-ready": "reserved" });
+    assert.deepEqual(variant, embedded);
+
+    const unexpectedQuery = await fetchPreview(`${encodedRoute}?extra=1`);
+    assert.equal(unexpectedQuery.status, 400);
+    assert.equal(unexpectedQuery.error.code, "INVALID_REQUEST");
+    const malformed = await fetchPreview(route, { "x-occ-import-metadata": "bm90LWpzb24" });
+    assert.equal(malformed.status, 400);
+    assert.equal(
+      malformed.error.message,
+      "Supply the encoded Gateway import name, model and Source ID.",
+    );
+
+    const member = await fixture.createAuthPrincipal("preview-member");
+    assert.ok(member.session);
+    fixture.state.identities.push(member.principal);
+    const denied = await fetchPreview(route, authenticatedHeaders(member.session));
+    assert.equal(denied.status, 403);
+    assert.equal(denied.error.code, "FORBIDDEN");
+
+    // Both Namespace grants still do not authorize this member to operate the owner's Source.
+    const roleId = "preview-reviewer";
+    fixture.state.roles.push({
+      id: roleId,
+      namespaceId: namespace.id,
+      permissions: [
+        { action: "create", resourceKind: "agent" },
+        { action: "create", resourceKind: "configuration" },
+      ],
+    });
+    fixture.state.bindings.push({
+      id: "preview-reviewer-binding",
+      subjectKind: "identity",
+      subjectId: member.principal.id,
+      roleId,
+      namespaceId: namespace.id,
+    });
+    const sourceDenied = await fetchPreview(route, authenticatedHeaders(member.session));
+    assert.equal(sourceDenied.status, 403);
+    assert.equal(
+      sourceDenied.error.message,
+      "Not authorized: this needs CredentialSource operate on a CredentialSource this request uses. Ask an Installation administrator to grant it.",
+    );
+
+    // A formerly authorized owner's cookie is not an alternative to a live session.
+    const signedOut = await fixture.app.fetch(
+      new Request(new URL("/api/auth/sign-out", fixture.session.origin), {
+        method: "POST",
+        headers: authenticatedHeaders(fixture.session),
+      }),
+    );
+    assert.equal(signedOut.status, 200);
+    const revoked = await fetchPreview(route);
+    assert.equal(revoked.status, 401);
+    assert.equal(revoked.error.code, "UNAUTHENTICATED");
   },
 );

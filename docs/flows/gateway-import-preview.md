@@ -1,7 +1,7 @@
 ---
 created: "2026-12-28"
 updated: "2026-12-29"
-last_updated_session: authoring-run/9648ed0c-f854-492c-ab52-05c403494448
+last_updated_session: authoring-run/d6e8ae4b-d187-42db-9446-081418f0a9d5
 ---
 
 # Gateway import preview flow
@@ -24,8 +24,10 @@ creates an Agent or starts the Gateway.
 ```mermaid
 graph TD
   POST["Owner submits target and gzip stream"] --> Authorization["Check Namespace, IAM, Source and native target"]
-  Authorization --> Destination["Check managed mode, durable storage and Driver support"]
-  Destination -->|Unsupported| Refuse["Refuse before consuming archive bytes"]
+  Authorization --> Transport["Can this transport deliver the reserved HTTP 103?"]
+  Transport -->|No| Refuse["Refuse before consuming archive bytes"]
+  Transport -->|Yes| Destination["Does the destination support protected import?"]
+  Destination -->|Unsupported| Refuse
   Destination -->|Supported| Reserve["Compute verifies placement, capacity and protected custody"]
   Reserve -->|Unavailable| Refuse
   Reserve -->|Ready| Stream["Count and hash one upload into protected staging"]
@@ -46,14 +48,16 @@ graph TD
 `apps/controller/src/index.ts:createFastifyApp` rejects a declared length above
 the selected HTTP limit with `413` before route admission, without reading the
 archive. This route uses the explicit application limit or defaults to 64 MiB
-of compressed data. The Fetch adapter keeps the preview body unread and preserves ordinary
-request framing on other routes.
+of compressed data. The Fetch adapter uses the operation Fastify matched to leave
+the preview body unread, including when the URL contains percent-encoded characters.
 
 `packages/occ/src/gateway-import-producer.ts:authorizeTarget` holds the caller's
 session authority, checks both create grants and locks the ready Source in its
 Namespace. It checks the Source preset, selected model, available name and
 Dedicated OpenClaw topology. Configuration and Compute use ordinary provisioning
-validators. A Driver selection or Configuration validation error is not a staging refusal.
+validators. After these checks, the embedded Fetch adapter receives a `400`:
+it cannot deliver the reserved HTTP 103. OCC does not reserve staging. A Driver
+selection or Configuration validation error keeps its ordinary diagnostic.
 
 Apply enables Gateway managed mode. OCC checks the same Compute capability as
 first deployment and asks the current provisioning repository whether it can save
@@ -101,7 +105,7 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 
 - A refusal before any bytes can mean that Compute lacks protected custody or the selected Sandbox cannot support the target. Changing the archive does not fix placement.
 - `tests/integration/kubernetes-compute-provisioning-api-case.ts` sends only request headers and waits for stock staging refusal. `tests/integration/postgres-agent-provisioning-member.test.ts` checks denial of another member's Source.
-- `tests/integration/gateway-import-upload-limit.test.ts` checks header-only refusals for in-memory storage, missing managed mode and invalid Compute routing. The stock Drivers do not stage a backup.
+- `tests/integration/gateway-import-upload-limit.test.ts` compares Fetch and HTTP listener refusals for the same authorized request. It also checks in-memory storage, managed mode and Compute routing. The stock Drivers do not stage a backup.
 - `tests/integration/gateway-import-http-stream.test.ts` keeps a real upload socket open through expiry and checks that the reader releases it for the final response.
 - `tests/integration/postgres-gateway-import-freeze.test.ts` checks the preview row, success audit and immediate-discard decision around a lost COMMIT reply and cancellation. It starts at the verified metadata boundary; it does not stage a backup.
 - These cases do not prove encrypted storage, conversion, key destruction, a successful preview or first start. Those require a qualified provider and a real backup.
@@ -116,6 +120,8 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 05:38: Trace Fetch refusal before reservation and the HTTP listener remedy. (authoring-run/d6e8ae4b-d187-42db-9446-081418f0a9d5 - 33434f9e6f)
 
 - 2026-12-29 04:23: Trace managed-mode and durable storage checks before reservation. (authoring-run/9648ed0c-f854-492c-ab52-05c403494448 - c6500a8b05)
 

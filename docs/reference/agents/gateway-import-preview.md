@@ -11,7 +11,9 @@ or JSON file contents. Send headers first with `Expect: 100-continue`. Only
 after OCC authorizes the target and Compute reserves protected staging. A plain
 100, an unrelated hint or a transport timeout is not approval. A proxy must
 forward this informational response without buffering the request; otherwise
-a compatible client must time out without sending the archive.
+a compatible client must time out without sending the archive. Use the controller
+HTTP listener for this POST. The embedded `createControllerApp().fetch()` adapter
+cannot deliver the 103 and refuses the upload without reading the backup.
 
 This gzip POST defaults to 64 MiB of compressed bytes. An explicit
 [`ControllerAppOptions.maxBodyBytes`](../settings/programmatic.md) replaces the

@@ -358,10 +358,17 @@ export function createGatewayImportProducer(
     }
     // An import always uses managed mode, even where ordinary Agent drafts default to off.
     if (!supportsGatewayManagedMode(compute)) {
-      return { compute, refusal: GATEWAY_MANAGED_MODE_UNSUPPORTED };
+      return {
+        compute,
+        refusal: `${GATEWAY_MANAGED_MODE_UNSUPPORTED} Select a Compute Driver that supports Gateway managed mode.`,
+      };
     }
     if (!(await state.provisioning.supportsDurableGatewayImportPreviews())) {
-      return { compute, refusal: "Gateway import requires durable preview storage." };
+      return {
+        compute,
+        refusal:
+          "Gateway import requires durable preview storage. Use a PostgreSQL-backed Installation.",
+      };
     }
     if (
       !sandbox ||
@@ -433,7 +440,7 @@ export function createGatewayImportProducer(
     actorId: string,
     namespaceId: string,
     metadata: GatewayImportTarget,
-    archive: (active: AbortSignal) => AsyncIterable<Uint8Array>,
+    prepareArchive: () => (active: AbortSignal) => AsyncIterable<Uint8Array>,
     signal: AbortSignal,
     audit: (previewId: string) => AuditEvent,
     declaredBytes?: number,
@@ -458,6 +465,9 @@ export function createGatewayImportProducer(
     );
     independent();
     await validateConfig(namespaceId, initial, destination.compute);
+    // Authorize the exact destination before reporting a transport limit. Preparing
+    // the reader must not open it: only a protected Compute reservation can do that.
+    const archive = prepareArchive();
     const { target, compute } = requireAvailable(destination);
     const driver = compute.importPreview!;
     signal.throwIfAborted();

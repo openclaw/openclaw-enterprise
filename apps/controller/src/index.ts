@@ -45,11 +45,9 @@ import Fastify, {
   type FastifyRequest,
   type FastifySchema,
   type HTTPMethods,
-  type InjectOptions,
   type RouteGenericInterface,
 } from "fastify";
 import { randomUUID } from "node:crypto";
-import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   OCC_SERVICE_KEY_HEADER,
@@ -64,6 +62,7 @@ import type { ControllerWorkspaceFilesAccess } from "./gateway/contracts.ts";
 import type { NativeAdminAccessConfig } from "./gateway/native-admin.ts";
 import { isAgentAutomationOperation } from "./http/agent-automations.ts";
 import { AGENT_CHAT_BODY_LIMIT } from "./http/agent-chat.ts";
+import { createFetchAdapter, type PrepareFetchBody } from "./http/fetch-adapter.ts";
 import { gatewayImportHandlers, registerGatewayImportParser } from "./http/gateway-import.ts";
 import { createAgentHandlers } from "./http/agents.ts";
 import { isAuditOperation, registerAuditRoutes } from "./http/audit-routes.ts";
@@ -281,6 +280,13 @@ function isJson(text: string): boolean {
 }
 
 export function createFastifyApp(options: ControllerAppOptions): FastifyInstance {
+  return buildFastifyApp(options);
+}
+
+function buildFastifyApp(
+  options: ControllerAppOptions,
+  prepareFetchBody?: PrepareFetchBody,
+): FastifyInstance {
   const development = Object.freeze({ ...options.development });
   const browserOrigin = developmentBrowserOrigin(development);
   if (
@@ -372,15 +378,19 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     },
   }).withTypeProvider<TypeBoxTypeProvider>();
 
+  if (prepareFetchBody) {
+    app.addHook("onRequest", prepareFetchBody);
+  }
+
   // Shutdown (app.close) drains admitted requests, but Node and Fastify close only the
   // keep-alive sockets that are idle when it starts. A socket whose response finishes during
   // the drain would stay open until the server's 72 s keep-alive timeout, past the API Pod's
   // 30 s termination grace. Mark those responses `Connection: close`, or close the socket
   // after a response whose headers were already sent, as Node does for `Connection: close`.
-  const openResponses = new Set<ServerResponse>();
-  app.server.on("request", (_request: IncomingMessage, response: ServerResponse) => {
-    openResponses.add(response);
-    response.once("close", () => openResponses.delete(response));
+  const listenerResponses = new Set<ServerResponse>();
+  app.server.prependListener("request", (_request: IncomingMessage, response: ServerResponse) => {
+    listenerResponses.add(response);
+    response.once("close", () => listenerResponses.delete(response));
   });
   let controller = options.controller;
   const installationId =
@@ -413,7 +423,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     markChatCheckUnavailable: requestAudit.markChatCheckUnavailable,
   });
   app.addHook("preClose", async () => {
-    for (const response of openResponses) {
+    for (const response of listenerResponses) {
       if (!response.headersSent) {
         response.setHeader("connection", "close");
       } else if (!response.writableFinished) {
@@ -614,7 +624,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     ...namespaceConnectionHandlers(connectionOrigin),
     ...resourceHandlers,
     ...sandboxPolicyHandlers,
-    ...gatewayImportHandlers,
+    ...gatewayImportHandlers((response) => listenerResponses.has(response)),
     ...createAgentHandlers({
       nativeAdmin: options.nativeAdmin,
       publicOrigin,
@@ -921,80 +931,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   return app;
 }
 
-const previewUpload = occApiRoutes.find(
-  ({ operationId }) => operationId === "createGatewayImportPreview",
-)!;
-const previewUploadPath = new RegExp(`^${previewUpload.path.replace(":namespaceId", "[^/]*")}$`);
-
-function isPreviewUpload(method: string, pathname: string): boolean {
-  if (method !== previewUpload.method) {
-    return false;
-  }
-  try {
-    // Fastify also decodes percent-encoded literals before matching a route.
-    return previewUploadPath.test(decodeURI(pathname));
-  } catch {
-    return false; // Fastify owns the malformed URL response.
-  }
-}
-
 export function createControllerApp(options: ControllerAppOptions): ControllerApp {
-  const app = createFastifyApp(options);
-  return {
-    async fetch(request: Request): Promise<Response> {
-      const url = new URL(request.url);
-      const headers: Record<string, string> = {};
-      request.headers.forEach((value, name) => {
-        headers[name] = value;
-      });
-      headers.host = url.host;
-      let body: Buffer | Readable | undefined;
-      if (request.body) {
-        if (isPreviewUpload(request.method, url.pathname)) {
-          // Only the protected route may pull the archive, even when its headers are invalid.
-          // lib.dom and node:stream/web describe the same stream with different BYOB types.
-          body = Readable.fromWeb(
-            request.body as unknown as import("node:stream/web").ReadableStream<Uint8Array>,
-            { signal: request.signal },
-          );
-          if (!headers["content-length"] && !headers["transfer-encoding"]) {
-            headers["transfer-encoding"] = "chunked";
-          }
-        } else {
-          // Injection supplies the length for buffered bodies. This lets the existing
-          // transport check reject oversize requests before a route checks its grant.
-          body = Buffer.from(await request.arrayBuffer());
-        }
-      }
-      const result = await app
-        .inject({
-          method: request.method as NonNullable<InjectOptions["method"]>,
-          url: `${url.pathname}${url.search}`,
-          headers,
-          ...(body === undefined ? {} : { payload: body }),
-          remoteAddress: "127.0.0.1",
-        })
-        .finally(() => {
-          // Injection does not own the Web stream adapter. Refusal or a stalled
-          // upload must release its pending read without consuming the remainder.
-          if (body instanceof Readable) {
-            body.destroy();
-          }
-        });
-      const convertedHeaders = new Headers();
-      for (const [name, value] of Object.entries(result.headers)) {
-        if (Array.isArray(value)) {
-          for (const entry of value) {
-            convertedHeaders.append(name, entry);
-          }
-        } else if (value !== undefined) {
-          convertedHeaders.set(name, String(value));
-        }
-      }
-      return new Response(result.statusCode === 204 ? null : new Uint8Array(result.rawPayload), {
-        status: result.statusCode,
-        headers: convertedHeaders,
-      });
-    },
-  };
+  return createFetchAdapter((prepareBody) => buildFastifyApp(options, prepareBody));
 }
