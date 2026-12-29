@@ -694,7 +694,11 @@
         "initiator recovers the exact cleanup-only import handle after Source retirement",
         "expired import retains an unconfigured pending transport without a third attempt",
         "expired import retains an unreadable pending transport without a third attempt",
-        "expired import records its exact confirmed transport without resending or handing off"
+        "expired import records its exact confirmed transport without resending or handing off",
+        "initiator reads an import expired before its first write after Source retirement",
+        "initiator replays an import expired before its first write after Source retirement",
+        "expired import keeps its pending transport when Compute cannot resolve provisioning support",
+        "expired import keeps its pending transport when Compute has no status method"
       ],
       "ownership": {
         "scenario": "agent/first-start"

@@ -1194,3 +1194,180 @@ test(
     await inspectExpiredTransport(t, "configured");
   },
 );
+
+async function retiredSourceBeforeWrite(t: TestContext, operation: "status" | "replay") {
+  const f = required(await admitted(t, false, undefined, undefined, workspaceGatewayClient()));
+  await f.expire();
+  const terminal = await f.pass();
+  await f.finished();
+  assert.equal(terminal.record.status, "failed");
+  assert.equal(terminal.record.progress.importCleanupOnly, undefined);
+  assert.equal(terminal.record.progress.importSender, undefined);
+  assert.equal(f.calls("POST").length, 0);
+  const before = await f.status();
+  assert.equal(before.workId, f.workId);
+  assert.deepEqual(before.error, {
+    code: "PROVISIONING_REJECTED",
+    message:
+      "The Gateway import job deadline has passed. Obtain a new preview and submit it with a new request ID.",
+  });
+  const removed = await f.fixture.request(
+    "DELETE",
+    `/namespaces/${f.ns}/credential-sources/${f.sourceId}`,
+  );
+  assert.equal(removed.status, 204);
+  assert.equal(
+    await f.fixture.state.read((s) => s.credentialSources.findCredentialSource(f.ns, f.sourceId)),
+    undefined,
+  );
+
+  const response =
+    operation === "status"
+      ? await f.fixture.request("GET", f.url)
+      : await f.fixture.request("POST", f.provision, { body: f.body });
+  if (response.status === 409) {
+    assertApiError(response, 409, "RESOURCE_CONFLICT");
+    assert.equal(
+      provisioningError(response).message,
+      `Credential source ${f.sourceId}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`,
+    );
+  }
+  if (operation === "status") {
+    assert.equal(response.status, 200, "terminal before-write GET returns the saved expiry");
+    assert.deepEqual(
+      f.fixture.readResponse(AgentProvisioningStatusResponse, response).data,
+      before,
+    );
+  } else {
+    assert.equal(response.status, 202, "terminal before-write replay returns the saved expiry");
+    assert.deepEqual(
+      f.fixture.readResponse(AgentProvisioningResponse, response).data.provisioning,
+      before,
+    );
+    const changed = await f.fixture.request("POST", f.provision, {
+      body: { ...f.body, optionIds: ["omit:2"] },
+    });
+    assertApiError(changed, 409, "RESOURCE_CONFLICT");
+    assert.equal(
+      provisioningError(changed).message,
+      "The Agent provisioning request ID has a different plan.",
+    );
+  }
+  assertApiError(await f.retry(), 409, "RESOURCE_CONFLICT");
+  assert.deepEqual(await f.job(), terminal);
+  assert.deepEqual(await storedProvisioningCounts(f.fixture.pool, f.ns), { jobs: 1, agents: 0 });
+  assert.equal(f.calls("POST").length, 0);
+  assert.equal(f.compute.calls.length, 0);
+}
+
+test(
+  "initiator reads an import expired before its first write after Source retirement",
+  options,
+  async (t) => {
+    await retiredSourceBeforeWrite(t, "status");
+  },
+);
+
+test(
+  "initiator replays an import expired before its first write after Source retirement",
+  options,
+  async (t) => {
+    await retiredSourceBeforeWrite(t, "replay");
+  },
+);
+
+// Both credential methods are optional on Compute. Start with both so that real HTTP admission,
+// Configuration publication and transport dispatch succeed up to the lost acknowledgment. A
+// later worker can then see the same Driver identity without one of the original capabilities.
+async function expiredTransportWithoutCapability(t: TestContext, failure: "resolution" | "status") {
+  const f = required(await admitted(t));
+  const write = f.compute.provisionAgentRuntimeCredentials.bind(f.compute);
+  f.compute.provisionAgentRuntimeCredentials = async (binding, input) => {
+    await write(binding, input);
+    throw new Error("Test transport acknowledgment unavailable.");
+  };
+  const first = await f.pass();
+  const agentId = required(first.record.agentId);
+  f.fixture.cancelProvisioningAtTeardown(f.ns, agentId);
+  const original = readPendingEffect(first.record.progress.pendingEffect);
+  assert.ok(original.owner);
+  assert.partialDeepStrictEqual(original, { kind: "transport", targetId: agentId });
+  assert.equal(first.record.progress.effectReceipt, undefined);
+  assert.equal(first.work?.state, "queued");
+  assert.equal(first.work.attemptCount, 1);
+  assert.equal(first.gatewayRestoreExpired, undefined);
+  await f.expire();
+
+  const method =
+    failure === "resolution"
+      ? "provisionAgentRuntimeCredentials"
+      : "getAgentRuntimeCredentialStatus";
+  const capability = required(Object.getOwnPropertyDescriptor(f.compute, method));
+  let after: Awaited<ReturnType<typeof f.pass>>;
+  try {
+    // Shadow the Kubernetes prototype as well as the fixture's own method.
+    Object.defineProperty(f.compute, method, { value: undefined });
+    after = await f.pass();
+  } finally {
+    Object.defineProperty(f.compute, method, capability);
+  }
+  assert.equal(after.gatewayRestoreExpired, true);
+  const work = required(after.work);
+  assert.equal(work.attemptCount, 2);
+  assert.deepEqual(readPendingEffect(after.record.progress.pendingEffect), original);
+  assert.equal(after.record.progress.effectReceipt, undefined);
+  assert.equal(after.record.agentId, agentId);
+  assert.equal(after.record.configurationId, first.record.configurationId);
+  assert.equal(after.record.revisionId, undefined);
+  assert.equal(await f.held(), true);
+  assert.deepEqual(f.compute.calls, [
+    { operation: "provisionAgentRuntimeCredentials", agentId, input: {} },
+  ]);
+  if (work.state === "queued") {
+    assert.partialDeepStrictEqual(after.record.progress, {
+      error: { code: "PROVISIONING_OUTCOME_UNKNOWN" },
+    });
+  }
+  if (failure === "resolution") {
+    assert.equal(
+      work.state,
+      "failed_permanent",
+      "transport resolver failure cannot mask import expiry",
+    );
+  } else {
+    assert.equal(
+      work.state,
+      "failed_permanent",
+      "absent transport status method cannot mask import expiry",
+    );
+  }
+  assert.equal(work.reasonCode, "PROVISIONING_REJECTED");
+  assert.equal(after.record.status, "failed");
+  const status = await f.status();
+  const retry = await f.retry();
+  assertApiError(retry, 409, "RESOURCE_CONFLICT");
+  assert.equal(status.workId, f.workId);
+  assert.deepEqual(status.error, {
+    code: "PROVISIONING_REJECTED",
+    message:
+      "The Gateway import job deadline has passed. Delete the retained Agent before reusing its name, or choose a different name. Obtain a new preview and submit it with a new request ID.",
+  });
+  assert.equal(provisioningError(retry).message, required(status.error).message);
+  assert.deepEqual(await f.job(), after);
+}
+
+test(
+  "expired import keeps its pending transport when Compute cannot resolve provisioning support",
+  options,
+  async (t) => {
+    await expiredTransportWithoutCapability(t, "resolution");
+  },
+);
+
+test(
+  "expired import keeps its pending transport when Compute has no status method",
+  options,
+  async (t) => {
+    await expiredTransportWithoutCapability(t, "status");
+  },
+);

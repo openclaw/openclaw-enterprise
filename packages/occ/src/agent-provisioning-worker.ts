@@ -302,23 +302,17 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         }
         const effect = { kind: "transport" as const, targetId: record.agentId };
         if (provisioningEffectReceipt(record, effect) === undefined) {
-          const { namespace, agent, driver } =
-            await runtimeCredentials.admitAgentRuntimeCredentialProvisioning(
-              record.actorId,
-              record.namespaceId,
-              record.agentId,
+          const { actorId, namespaceId } = record;
+          const resolve = () =>
+            runtimeCredentials.admitAgentRuntimeCredentialProvisioning(
+              actorId,
+              namespaceId,
+              effect.targetId,
             );
           if (provisioningPendingEffectMatches(record, effect)) {
-            await inspectProvisioningTransportEffect(
-              claim,
-              record,
-              effect,
-              namespace,
-              agent,
-              driver,
-              runEffect,
-            );
+            await inspectProvisioningTransportEffect(claim, record, effect, resolve, runEffect);
           } else {
+            const { namespace, agent, driver } = await resolve();
             await runEffect(async (signal) => {
               const pendingTransport = await beginProvisioningEffect(claim, effect);
               signal.throwIfAborted();
@@ -387,11 +381,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     }
   }
 
-  async function recordProvisioningFailure(
-    claim: ClaimedWork,
-    error: unknown,
-    runEffect: RunEffect,
-  ): Promise<Readonly<AgentProvisioningWorkerOutcome>> {
+  function rethrowUnrecordableFailure(error: unknown): void {
     if (
       error instanceof WorkClaimLostError ||
       error instanceof AuditAppendUnavailableError ||
@@ -399,6 +389,14 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     ) {
       throw error;
     }
+  }
+
+  async function recordProvisioningFailure(
+    claim: ClaimedWork,
+    error: unknown,
+    runEffect: RunEffect,
+  ): Promise<Readonly<AgentProvisioningWorkerOutcome>> {
+    rethrowUnrecordableFailure(error);
     const observed = await transactions.read((state) =>
       state.provisioning.findByWorkId(claim.idempotencyKey),
     );
@@ -1029,9 +1027,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     claim: ClaimedWork,
     record: Readonly<AgentProvisioningRecord>,
     effect: ProvisioningEffectTarget & { readonly kind: "transport" },
-    namespace: Readonly<Namespace>,
-    agent: Readonly<Agent>,
-    driver: ComputeDriver,
+    resolve: () => Promise<
+      { namespace: Readonly<Namespace>; agent: Readonly<Agent>; driver: ComputeDriver } | undefined
+    >,
     runEffect: RunEffect,
   ): Promise<Readonly<AgentProvisioningRecord>> {
     if (!provisioningPendingEffectMatches(record, effect)) {
@@ -1039,13 +1037,18 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         "The pending transport provisioning effect outcome is unknown.",
       );
     }
-    if (driver.getAgentRuntimeCredentialStatus === undefined) {
-      throw new DependencyUnavailableError(
-        "The Compute Driver does not support exact provisioning recovery.",
-      );
-    }
     return runEffect(async (signal) => {
       try {
+        const binding = await resolve();
+        if (!binding) {
+          return record;
+        }
+        const { driver, namespace, agent } = binding;
+        if (typeof driver.getAgentRuntimeCredentialStatus !== "function") {
+          throw new DependencyUnavailableError(
+            "The Compute Driver does not support exact provisioning recovery.",
+          );
+        }
         const status = await runtimeCredentialOperation(() =>
           driver.getAgentRuntimeCredentialStatus!({ namespace, agent }),
         );
@@ -1055,9 +1058,10 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
           );
         }
       } catch (error) {
-        // A failed read cannot settle the transport. Judge expiry after that read,
-        // on the database clock and under the original worker claim.
+        // Neither an unavailable binding nor a failed read settles the transport.
+        // Check the deadline after inspection, under this claim on the database clock.
         if (record.plan.gatewayRestore) {
+          rethrowUnrecordableFailure(error);
           signal.throwIfAborted();
           await transactions.transact((state) => state.provisioning.requireLiveGatewayJob(claim));
         }
@@ -1267,34 +1271,25 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         )) ?? record
       );
     }
-    const driver = runtimeCredentials.runtimeCredentialComputeDriver("provision");
-    if (
-      drivers?.compute !== driver.id ||
-      (record.plan.gatewayRestore !== undefined &&
-        asRecord(record.plan.gatewayRestore)?.computeImplementation !== driver.implementation)
-    ) {
-      return record;
-    }
-    const { namespace, agent } = await transactions.read(async (state) => {
-      const namespace = await state.namespaces.findNamespace(record.namespaceId);
-      return {
-        namespace,
-        agent:
-          namespace === undefined
-            ? undefined
-            : await state.agents.findAgent(namespace.id, pending.targetId),
-      };
-    });
-    if (namespace === undefined || agent === undefined) {
-      return record;
-    }
     return inspectProvisioningTransportEffect(
       claim,
       record,
       { kind: "transport", targetId: pending.targetId },
-      namespace,
-      agent,
-      driver,
+      async () => {
+        const driver = runtimeCredentials.runtimeCredentialComputeDriver("provision");
+        if (
+          drivers?.compute !== driver.id ||
+          (record.plan.gatewayRestore !== undefined &&
+            asRecord(record.plan.gatewayRestore)?.computeImplementation !== driver.implementation)
+        ) {
+          return undefined;
+        }
+        return transactions.read(async (state) => {
+          const namespace = await state.namespaces.findNamespace(record.namespaceId);
+          const agent = namespace && (await state.agents.findAgent(namespace.id, pending.targetId));
+          return namespace && agent ? { namespace, agent, driver } : undefined;
+        });
+      },
       runEffect,
     );
   }

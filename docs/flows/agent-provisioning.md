@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-29"
-last_updated_session: "authoring-run/02be2e21-33e6-4ca6-9d4e-8d26f3dff58a"
+last_updated_session: "authoring-run/d1c4c2fe-7c2f-46cb-a63f-bc50352f1bc3"
 ---
 
 # Agent provisioning flow
@@ -192,7 +192,7 @@ does not permit redispatch. Exception: ordinary provisioning Configuration creat
 are [resent](configuration-driver.md#2-resolve-singleton-state-and-select-drivers) only if
 fresh admission still permits the write. An expired Gateway import can inspect and settle
 its recorded exact target, and compensate a confirmed but unrecorded Configuration.
-It cannot start or resend a write or hand off a revision. If transport inspection fails or reports no credential after the database deadline, OCC fails the import with retained-Agent guidance. It keeps the unresolved target and owner; absence is not a receipt. A positive inspection can still record the original receipt.
+It cannot start or resend a write or hand off a revision. If Compute cannot be resolved, lacks a status operation, or cannot confirm the transport, the worker checks the deadline on the database clock under its claim. After expiry it fails the import with retained-Agent guidance. It keeps the unresolved target and owner; absence is not a receipt. A positive inspection can still record the original receipt.
 For imports, [the selected Configuration Driver](../reference/drivers/configuration.md) owns dispatch evidence. Before the first call, OCC pins the selected Driver and its original operation to the job. Only that live sender can report definite non-dispatch. A lost reply, an unconfirmed reservation or a missing object remains unresolved. Never resend that create. A positive inspection recovers an opaque, bounded receipt; OCC records it and marks cleanup before asking the same Driver to conditionally delete the unchanged document. A failed delete retains the receipt. Namespace deletion waits until the owner confirms deletion or authoritative absence with that receipt. A changed target, missing owner, or legacy write without evidence stays held. If the original sender confirms an empty reservation and never sent the document, its receipt permits only conditional cleanup on authorized retry. Status and exact request replay disclose no private receipt.
 
 Provisioning blocks conflicting edits and manual deployment. Stale workers
@@ -215,7 +215,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 - Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). Before handoff, POST an empty body to that URL plus `/retry`. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
 - Configuration compensation rechecks the initiator, Namespace, transactional IAM, selected Driver and live claim. It reads no staging or Sources.
 - Status skips repository, Plugin, image, Compute and Harness admission checks. For Source-backed jobs, it checks the ready Namespace Source, TokenService owner, selected Sandbox and exact caller and existing Agent grants. Retry revalidates the plan, including Agent repositories before lifecycle checks. Readable jobs can fail retry.
-- After Source retirement, the initiator can still read the original job and replay its exact request while it owes only import cleanup. Both operations check Namespace access and the recorded Driver; neither requeues work. Deleted Sources or ServiceAccounts on other failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
+- After Source retirement, the initiator can still read the original job and replay its exact request while it owes only import cleanup or if it expired before its first Configuration write. In the latter case, OCC checks the saved Source references against the caller’s current grants without loading the deleted Sources. Both operations check Namespace access and the recorded Drivers; neither requeues work. Deleted Sources or ServiceAccounts on other failed jobs give `409` on status and retry. Changed Driver IDs or Sandbox containment can give `503`. Configuration refusals name caller-owned settings without values. Other Compute errors use fixed text. Worker refusal gives `PROVISIONING_REJECTED` after write inspection. Unobservable writes still retry. Kubernetes requires explicit `dedicated`; omission selects `embedded`.
 - Inspect `worker.completed`, `worker.error` and the `agent_provisioning` work metric. PostgreSQL job state lives in `occ.controller_work` and `occ.agent_provisioning_work`.
 - Use `tests/integration/postgres-agent-provisioning.test.ts` for persisted admission, deduplication, safe retry, retained outputs and authorization behavior.
 - Console tests cover channel Source selection, reuse after failure and deployment navigation. The Kubernetes fixture proves Driver handoff, not native enrollment, model execution or Slack replies.
@@ -234,6 +234,8 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 02:23: Trace terminal status and replay before the first write and expiry when Compute cannot inspect transport. (authoring-run/d1c4c2fe-7c2f-46cb-a63f-bc50352f1bc3 - b6d5c5d3d69439bd5276f4a9ab684184b9761c6e)
 
 - 2026-12-29 00:50: Explain cleanup authorization during backoff and unobserved transport after expiry. (authoring-run/02be2e21-33e6-4ca6-9d4e-8d26f3dff58a - 7db40130af37cf90466b6735efd2c9cf211dc2cc)
 
