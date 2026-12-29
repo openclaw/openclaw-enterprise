@@ -721,6 +721,23 @@ export async function checkDedicatedHarnessServiceCutover() {
   );
   assert.equal(serviceSelector(serviceKey)["openclaw.dev/revision"], revision.id);
 
+  // Deletion can start after preparation while the last ready replica is still reported.
+  const workloadKey = `Deployment:${namespace}:${serviceName}-rev-${digest(successor.id)}`;
+  const workload = objects.get(workloadKey);
+  assert.ok(workload);
+  Object.assign(workload.metadata, { deletionTimestamp: new Date("2026-01-01T00:00:00Z") });
+  await assert.rejects(
+    driver.activateRevision(successor, computeAuthContext(successor)),
+    /The exact AgentRevision workload is not ready/,
+  );
+  assert.equal(serviceSelector(serviceKey)["openclaw.dev/revision"], revision.id);
+
+  // Once deletion finishes, preparation can recreate the successor and cut over normally.
+  objects.delete(workloadKey);
+  assert.equal(
+    (await driver.prepareRevision(successor, computeAuthContext(successor))).ready,
+    true,
+  );
   await driver.activateRevision(successor, computeAuthContext(successor));
   assertServiceSatisfiesGatewayPolicy(successor);
   assertGatewayServiceSatisfiesIngressPolicy(successor);

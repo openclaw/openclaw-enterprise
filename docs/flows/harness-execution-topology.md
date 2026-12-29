@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-17
-last_updated_session: authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26
+updated: 2026-12-29
+last_updated_session: authoring-run/c150281e-d164-4342-9182-c985f66d0276
 ---
 
 # Harness Execution Topology Flow
@@ -188,7 +188,7 @@ Sandbox receives projections and login mode through `HarnessWorkloadRequirements
 Compute templates, allow policies and peers require the
 [network profile](../reference/drivers/kubernetes-compute/networking-and-isolation.md#explicit-network-profiles); readiness rejects its absence.
 
-Compute checks its Harness Deployment’s network profile, observed generation and ready replicas. For a Sandbox-provisioned Harness with Compute storage, Compute counts all nonterminating Service matches in the complete, valid Pod list. The sole match needs every required label and `Ready=True`. Invalid lists trigger preparation cleanup or block activation before routing. Provider storage requires `observeHarness` to report `running`. [Sandbox provisioning](../reference/drivers/kubernetes-compute.md#sandbox-provisioning).
+Compute checks Harness Deployment generation, network profile and ready replicas. Deletion blocks cutover. With Compute storage, a Sandbox-provisioned Harness needs one nonterminating Service match across all Pods, fully labeled and `Ready=True`. Invalid lists trigger preparation cleanup or block activation. Provider storage requires `observeHarness` to report `running`. [Sandbox provisioning](../reference/drivers/kubernetes-compute.md#sandbox-provisioning).
 
 After authenticated HTTP 101 and accept-key validation,
 `apps/controller/src/backends/openshell/service-transport.ts:serviceWebSocketHandshake`
@@ -355,6 +355,7 @@ removal.
 
 ## Changelog
 
+- 2026-12-29 11:00: Describe the readiness check during Harness deletion. (authoring-run/c150281e-d164-4342-9182-c985f66d0276 - bd83a132cb8f375875fb55cfd93dc268f935dfc8)
 - 2026-12-17 22:28: Distinguish provider OAuth from Codex account login. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
 - 2026-12-16 00:59: Trace provider overrides at revision creation. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)
 - 2026-12-15 21:22: Trace custom inference paths. (authoring-run/789ff2da-0e6f-4f32-921c-f943f83bf9fd - 7e2efa3d957a8a0bbf05650737d4bb93599eb1f9)
