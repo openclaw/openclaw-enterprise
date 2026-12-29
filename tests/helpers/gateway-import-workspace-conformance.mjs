@@ -138,6 +138,23 @@ export const workspaceSidesExpected = {
   ],
 };
 
+export const workspaceDetachedExpected = {
+  activate: [...workspaceSidesExpected.activate],
+  copy: [
+    ...workspaceSidesExpected.copy,
+    ["memory/zzzzzzzzz-aside.txt", "imported/zzzzzzzzz-aside.txt"],
+    ["memory/zzzzzzzzz-list.txt", "imported/zzzzzzzzz-list.txt"],
+    ["memory/zzzzzzzzz-variant.txt", "imported/zzzzzzzzz-variant.txt"],
+  ],
+  omit: [
+    ...workspaceSidesExpected.omit,
+    "memory/zzzzzzzzz-call-gap.txt",
+    "memory/zzzzzzzzz-list-tag.txt",
+    "memory/zzzzzzzzz-note-tag.txt",
+    "memory/zzzzzzzzz-pending.txt",
+  ],
+};
+
 function corpus(marker) {
   const files = new Map();
   const add = (path, text = "Notes", mode = 0o600) => {
@@ -541,6 +558,43 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       isDeepStrictEqual(
         JSON.parse(sidesResult.stdout),
         expectedReport(sidesFiles, workspaceSidesExpected),
+      ),
+    );
+
+    // Extend the verified sides archive without changing it. The parent
+    // omits all seven files; only the three complete comparisons gain copies.
+    stage = "detached setup";
+    const detachedFiles = new Map(sidesFiles);
+    for (const [name, body] of [
+      ["memory/zzzzzzzzz-aside.txt", "0<x && elapsed > timeout (see queue notes).\n"],
+      ["memory/zzzzzzzzz-list.txt", "0<x && elapsed > timeout\n- **Action:** Retry\n"],
+      [
+        "memory/zzzzzzzzz-variant.txt",
+        "Rate: low<sample || rate >= max (base, drift) * 2 (during peak hours).\n",
+      ],
+      ["memory/zzzzzzzzz-call-gap.txt", "0<x && elapsed > max (base,) (see queue notes).\n"],
+      [
+        "memory/zzzzzzzzz-list-tag.txt",
+        "0<x && elapsed > timeout\n- **Action:** Open <details open>.\n",
+      ],
+      [
+        "memory/zzzzzzzzz-note-tag.txt",
+        "0<x && elapsed > timeout (see queue notes in <details open>).\n",
+      ],
+      ["memory/zzzzzzzzz-pending.txt", "0<x && elapsed > timeout +\n- **Action:** Retry\n"],
+    ]) {
+      detachedFiles.set(name, { body, mode: 0o600 });
+      await writeFile(join(workspace, name), body, { flag: "wx", mode: 0o600 });
+    }
+    stage = "detached capture";
+    const detached = await capture(source, home, "conformance-detached.tar.gz", original);
+    stage = "detached review";
+    const detachedResult = await review(home, detached);
+    assert.equal(detachedResult.stderr, "");
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(detachedResult.stdout),
+        expectedReport(detachedFiles, workspaceDetachedExpected),
       ),
     );
   } catch {

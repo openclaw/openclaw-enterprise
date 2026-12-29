@@ -141,6 +141,13 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"0<x && elapsed >= timeout + 2!",
 		"0<x && elapsed >= timeout + 2?",
 		"0<x && elapsed >= timeout + 2, then continue.",
+		"0<x && elapsed > timeout (see queue notes).",
+		"0<x && elapsed > timeout\n- **Action:** Retry",
+		"Rate: low<sample || rate >= max (base, drift) * 2 (during peak hours).",
+		"min<load || (rate + 2 >= target)\r\n  + [ ] Recheck.",
+		"0<x && elapsed >= timeout (d’après les notes, 50% of runs).",
+		"0<x && elapsed >= max (base - 1, drift)\n- 2 * factor.",
+		"0<x && elapsed >= timeout\n- _offset + 2.",
 	} {
 		if hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("omitted comparison %q", input)
@@ -225,6 +232,20 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"Form: <x && (elapsed + 2 > timeout).",
 		"word<x && field=value>next",
 		"word<x && field?name>next",
+		"0<x && elapsed > max (base,) (see queue notes).",
+		"0<x && elapsed > timeout\n- **Action:** Open <details open>.",
+		"0<x && elapsed > timeout (see queue notes in <details open>).",
+		"0<x && elapsed > timeout +\n- **Action:** Retry",
+		"0<x && elapsed > timeout(see queue notes).",
+		"0<x && elapsed > timeout (see queue notes",
+		"0<x && elapsed > timeout + (see queue notes).",
+		"0<x && (elapsed > timeout (see queue notes)).",
+		"0<x && elapsed > max (base- drift) +",
+		"0<x && elapsed > timeout\n- _offset +",
+		"0<x && elapsed > timeout\n- 2 *",
+		"0<x && elapsed > timeout - **Action:** Retry",
+		"0<x && elapsed > timeout (see queue notes). Later: <details open>.",
+		"Form: <x && elapsed > timeout (see queue notes).",
 	} {
 		if !hasExcludedDocumentSyntax([]byte(input)) {
 			t.Errorf("did not omit markup %q", input)

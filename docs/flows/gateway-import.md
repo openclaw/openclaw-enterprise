@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/56afd4fe-7bac-4668-bbc4-a221d4d4955a
+last_updated_session: authoring-run/185427b5-0881-4414-ac91-b18a87e34f31
 ---
 
 # Gateway backup check flow
@@ -138,18 +138,14 @@ follows.
 
 If present, `env.shellEnv` requires `enabled: false`; only `timeoutMs`, a nonnegative safe integer, may accompany it. Review neither loads a shell nor applies source variables. Layout-changing `env.vars` names stop review.
 
-- **Archive:** At most 16,384 entries and 4 MiB of path names. Each printable ASCII path
-  allows 1,024 bytes, 32 components and 255 bytes per component. Links and ambiguous or
-  conflicting paths stop review.
-- **Workspace:** At most 1,024 entries and 16 MiB, counting directories and omissions; 1 MiB per file. Directories with document suffixes are not candidates. Root bootstrap files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` remain inactive (16 KiB each).
-- **Text:** Invalid UTF-8 or NUL in a candidate stops review. Tab, carriage return and
-  line feed are allowed; any other C0 control, DEL, C1 control or Unicode format
-  character (`Cf`) omits the document or bootstrap file.
-- **Names:** Under `docs/` and `memory/`, regular `.md` and `.txt` candidates use letters, digits, spaces, underscores or hyphens; each name starts with a letter or digit. The filename stem allows 96 characters; parent names allow 255 bytes each. Reserved stems or directory names below either root (including `claude` and `gemini`, case-insensitive) cause omission.
-- **Content:** Review excludes nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Boolean attributes, quoted or unquoted values and punctuation in attribute names (such as `@change`) still count as markup. Names alone do not indicate sensitivity.
-- **Comparisons:** Ordinary text can include numbers and comparisons: `latency < 20 ms`, or paired bounds with `&&` or `||` and `>` or `>=`. Complete names can start with digits (`12_items`, `1east`). Signed decimals may start with a point; exponents use `e` or `E`, optional sign and at least one digit. Single underscores may separate digits: `0<x && (margin >= -.12_50E+3)`. Punctuation may follow a complete bound: `0<x && delay >= 1e-3: check the queue`. Review reads both sides without evaluating them. Either side can contain arithmetic, calls or nested parentheses, as in `0<x && (elapsed + 2 > timeout)` and `0<x && max(base, drift) >= budget + 2`. A missing term or closing parenthesis does not qualify.
+- **Archive:** 16,384 entries; 4 MiB of path names. Each printable ASCII path allows 1,024 bytes, 32 components and 255 bytes per component. Links and ambiguous or conflicting paths stop review.
+- **Workspace:** 1,024 entries and 16 MiB including directories and omissions; 1 MiB per file. Directories with document suffixes never qualify. Root bootstrap files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` stay inactive (16 KiB each).
+- **Text:** Invalid UTF-8 or NUL in a candidate stops review. Except for tab, carriage return and line feed, C0 controls omit a candidate or bootstrap file, as do DEL, C1 controls and Unicode format characters (`Cf`).
+- **Names:** Regular `.md` and `.txt` files under `docs/` or `memory/` allow letters, digits, spaces, underscores and hyphens; names start with a letter or digit. Filename stems allow 96 characters; parent components allow 255 bytes. Reserved stems or directories below either root, including `claude` and `gemini` (case-insensitive), cause omission.
+- **Content:** Review excludes nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Attributes can be Boolean, quoted, unquoted or punctuated (`@change`). Names alone do not indicate sensitivity.
+- **Comparisons:** Text can include `latency < 20 ms` or paired comparisons using `&&` or `||` with `>` or `>=`. Names may start with digits (`12_items`, `1east`). Signed decimals allow a leading point; exponents require digits after `e` or `E` and an optional sign. Single underscores separate digits: `0<x && (margin >= -.12_50E+3)`. Either operand allows arithmetic, calls and nested parentheses: `0<x && (elapsed + 2 > timeout)` and `0<x && max(base, drift) >= budget + 2`. Review checks, but does not evaluate, both operands; missing terms or closing parentheses fail. Punctuation, a separate note such as `(see queue notes)`, or a next-line Markdown list can follow a complete bound. Whitespace before call arguments does not end it. Later tags still cause omission.
 
-`classifyWorkspaceFile` separates inactive bootstrap files from ordinary [document candidates](../guides/cli.md#review-workspace-files-locally). Review checks destination collisions: `docs/notes/week 1.md` and `memory/notes/week 1.md` both map to `imported/notes/week 1.md`. After cleanup it reports relative paths, sizes and digests; other files contribute only to omission counts. It neither selects nor restores files.
+`classifyWorkspaceFile` distinguishes inactive bootstrap files from [document candidates](../guides/cli.md#review-workspace-files-locally). Collisions fail: `docs/notes/week 1.md` and `memory/notes/week 1.md` both map to `imported/notes/week 1.md`. After cleanup, review reports relative paths, sizes, digests and omission counts without selecting or restoring files.
 
 ### 5. Prepare credentials without restoring old settings
 
@@ -213,7 +209,11 @@ Resume replays the saved request. Keep the receipt after an uncertain response. 
 
 ## Changelog
 
+- 2026-12-29 06:06: Document detached notes and lists. (authoring-run/185427b5-0881-4414-ac91-b18a87e34f31 - c9976339822a51ee6dcb4071f755942da71c25fa)
+
 - 2026-12-29 05:57: Separate Source qualification from protected preview and distinguish destination prerequisites. (authoring-run/56afd4fe-7bac-4668-bbc4-a221d4d4955a - e3d4ca1b009e485931bded8b028961c725d0d894)
+
+- 2026-12-29 05:20: Separate parenthetical notes and Markdown list items from complete bounds. (authoring-run/44d5a8dc-640f-4e78-a80d-4c89b150ee3b - 5bafacac25c987834be8974d9e9e1e1a0914e64e)
 
 - 2026-12-29 04:21: Combine transfer consent with two-sided workspace review. (authoring-run/74ceefa7-507f-4ee7-b3f3-6150dffb8b27 - e143d90e561ec8ec296a8399d2ec96bd00ab9c8a)
 
