@@ -707,6 +707,17 @@ test(
     await execute("openclaw", ["config", "set", "env.vars.IMPORT_MARKER", privateMarker], source);
     await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
     const verified = await execute("openclaw", ["backup", "verify", archive, "--json"], source);
+    // Reuse the disposable stock archive for the CLI's post-upload cleanup contract.
+    // The loopback reply fixture does not represent admission on this Installation.
+    const cleanupContractPassed = await execute(
+      "python3",
+      ["-I", join(repository, "tests/helpers/gateway-import-preview-cleanup.py"), occ, archive],
+      source,
+    ).then(
+      () => true,
+      () => false,
+    );
+    assert.ok(cleanupContractPassed, "Gateway preview cleanup client contract failed");
     const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
     // Both check and preview stage a private snapshot before changing the verifier's cwd.
     const scratch = await mkdtemp(join(root, "import-scratch-"));

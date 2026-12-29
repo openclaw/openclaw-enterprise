@@ -1,17 +1,14 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/d0581133-d33a-4cda-964a-722f80326466
+last_updated_session: authoring-run/9d16ee68-ed32-45fe-a42f-1d2034df1dd3
 ---
 
 # Gateway backup check flow
 
 ## Overview
 
-Operators use `occ agent import` to check a backup, validate unsaved settings, prepare
-an OpenAI Credential Source or review workspace files. The diagram covers preparation
-only: no archive upload, Agent import or restore approval. Upload, Apply and resume
-require separate actions.
+`occ agent import` checks backups, validates unsaved settings, prepares OpenAI Sources or reviews workspace files. The diagram covers preparation, not upload, Apply or resume.
 
 ## Entry Points
 
@@ -121,7 +118,7 @@ The state asset must contain the sole main Agent’s default workspace. `interna
 - **Text:** Invalid UTF-8 or NUL in a candidate stops review. Except for tab, carriage return and line feed, C0 controls omit a candidate or bootstrap file, as do DEL, C1 controls and Unicode format characters (`Cf`).
 - **Names:** Regular `.md` and `.txt` files under `docs/` or `memory/` allow letters, digits, spaces, underscores and hyphens; names start with a letter or digit. Filename stems allow 96 characters; parent components allow 255 bytes. Review omits reserved stems and directories, including `claude` and `gemini` (case-insensitive), under either root.
 - **Content:** Review excludes nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Attributes can be Boolean, quoted, unquoted or punctuated (`@change`). Names alone do not indicate sensitivity.
-- **Comparisons:** `latency < 20 ms` qualifies, as do pairs using `&&` or `||` with `>` or `>=`. Digit-leading names qualify (`12_items`, `1east`). Signed decimals allow a leading point; exponents require digits after `e` or `E` and an optional sign. Single underscores separate digits: `0<x && (margin >= -.12_50E+3)`. Either operand allows arithmetic, calls and nested parentheses: `0<x && (elapsed + 2 > timeout)` and `0<x && max(base, drift) >= budget + 2`. Review checks both without evaluation; missing terms or closing parentheses fail. Punctuation can end a bound. After a complete right operand, same-line whitespace can introduce notes (`(see queue notes (section 2))`); parentheses must balance before another `<`. New lines can start `- `, `+ ` or `* ` lists (`- > Retry once`). In either, `Check *disk*` marks a word, not multiplication. Spaced calls (`max (base - 1, drift)`) and continuations (`- 2 * factor`) remain arithmetic. Later tags still cause omission.
+- **Comparisons:** `latency < 20 ms` qualifies; paired bounds allow `&&`/`||` and `>`/`>=`. Digit-leading names qualify (`12_items`, `1east`). Signed decimals allow leading points and single underscores between digits. Exponents: `e`/`E`, optional sign, digits (`0<x && (margin >= -.12_50E+3)`). Operands allow arithmetic, calls and nested parentheses: `0<x && (elapsed + 2 > timeout)`, `0<x && max(base, drift) >= budget + 2`. Review rejects missing terms or unclosed parentheses without evaluation. Punctuation can end bounds. After a complete right operand, whitespace introduces same-line notes (`(see queue notes (section 2))`); close parentheses before another `<`. New-line lists start with `- `, `+ ` or `* ` (`- > Retry once`). In either, matching stars mark same-line words or quantities (`*disk*`, `*95%*`, `**24h**`). Following factors or calls, spaced calls (`max (base - 1, drift)`) and continuations (`- 2 * factor`) remain arithmetic. Later tags disqualify files.
 
 `classifyWorkspaceFile` distinguishes inactive bootstrap files from [document candidates](../guides/cli.md#review-workspace-files-locally). Collisions fail: `docs/notes/week 1.md` and `memory/notes/week 1.md` both map to `imported/notes/week 1.md`. After cleanup, review reports relative paths, sizes, digests and omission counts; nothing is selected or restored.
 
@@ -139,18 +136,20 @@ After confirmation the CLI restores the terminal, exclusively creates a private 
 
 ### 6. Consent to preview, Apply or resume
 
-Upload verifies a private copy under a separate deadline. After checking target and digest, answer the fresh `UPLOAD` challenge. In `internal/occclient/gateway_import.go:gatewayImportHTTP`, only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes; 100 and timeouts do not.
+Upload verifies the private copy before interactive review. Confirm the target and digest with the fresh `UPLOAD` phrase. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes, not 100 or timeouts (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
 
-Apply checks the owned inventory and displays the history digest and omission counts. Enter omits. Each bootstrap activation requires the matching archive, quoted contents and a fresh `ACTIVATE` phrase. Final choices require `APPLY`. Review ends at cancellation or expiry. After terminal restoration the CLI saves the origin- and key-bound receipt, then posts with a fresh HTTP timeout.
+`internal/occcli/agent_import_remote.go:remoteGatewayImport` validates the 201 envelope, inventory, Namespace, target and archive digest before retaining the ID. Failed local cleanup then preserves the preview output with a nonzero exit.
 
-Apply and resume use `internal/occcli/agent_import_receipt.go:sendGatewayReceipt`. Keep the original receipt. For a confirmed provisioning conflict:
+Apply checks the owned inventory and shows the history digest and omission counts. Enter omits. Bootstrap activation requires the matching archive, quoted contents and a fresh `ACTIVATE` phrase per file. Confirm final choices with `APPLY`. Cancellation or expiry ends review. After terminal restoration, save the origin- and key-bound receipt before posting with a fresh HTTP timeout.
 
-- **Preview unavailable:** obtain a new preview and Apply with a new request ID.
-- **Choices refused:** reopen the current preview, review its offered choices and confirm the correction with a new receipt.
-- **Inventory digest mismatch:** recheck the owned preview and its inventory; do not edit the receipt or reuse mismatched evidence.
-- **Request ID bound to another plan:** reconcile the original work; do not start another Apply.
+Apply and resume: `internal/occcli/agent_import_receipt.go:sendGatewayReceipt`. Keep the original receipt. Confirmed conflicts:
 
-An unconfirmed reply warrants only exact resume, not a restart. For confirmed failed work the initiator gets a status route derived from validated Namespace and work IDs, never a returned URL.
+- **Preview unavailable:** Apply a new preview with a new request ID.
+- **Choices refused:** review the current preview’s choices; confirm corrections with a new receipt.
+- **Inventory digest mismatch:** recheck the owned inventory. Do not edit the receipt or reuse mismatched evidence.
+- **Request ID bound to another plan:** reconcile original work without another Apply.
+
+Resume unconfirmed work; do not restart. For failed work, derive the initiator’s status route from validated Namespace and work IDs, never a returned URL.
 
 ## Debugging and Verification
 
@@ -173,6 +172,12 @@ An unconfirmed reply warrants only exact resume, not a restart. For confirmed fa
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 09:51: Clarify quantity emphasis. (authoring-run/9d16ee68-ed32-45fe-a42f-1d2034df1dd3 - d404e63da5bb6ee6acf3eff1da46dab34bb1b6d8)
+
+- 2026-12-29 09:37: Distinguish marked quantities from arithmetic in detached text. (authoring-run/60bc7afb-2ca8-45e0-a4f2-4b5589a40370 - f7df7069a24e55cc1743f2ac701936cfe2a7d10d)
+
+- 2026-12-29 09:32: Retain confirmed previews on cleanup failure. (authoring-run/cfd2148f-9e83-4249-b397-a4a7092c9e31 - 09a2ca78670d612c1076d1ed8e819a9b49ba9bf7)
 
 - 2026-12-29 08:05: Combine protected import consent with Markdown workspace review. (authoring-run/d0581133-d33a-4cda-964a-722f80326466 - 5bddff6926bba1e6a40c6d50a4da9cc20304ba3e)
 

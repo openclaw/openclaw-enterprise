@@ -267,20 +267,27 @@ func (app *application) remoteGatewayImport(cmd *cobra.Command, o gatewayRemoteI
 		if err != nil {
 			return gatewayOperationError(importPreviewRequest, ns, err)
 		}
-		preview, err = parseImportPreview(raw, ns)
+		candidate, err := parseImportPreview(raw, ns)
 		if err != nil {
 			return err
 		}
-		if preview.GatewayImportTarget != target || preview.Archive != digest {
+		if candidate.GatewayImportTarget != target || candidate.Archive != digest {
 			return errors.New("OCC returned different target or archive evidence; do not apply this preview")
 		}
+		// Cleanup runs after the callback. Preserve only the fully matched reply.
+		preview = candidate
 		return nil
 	})
-	if err != nil {
+	if preview == nil {
 		return err
 	}
 	fields := map[string]any{"previewId": preview.ID, "expiresAt": preview.Expires, "inventoryDigest": preview.Digest, "workspaceFiles": len(preview.Inventory), "archiveDigest": preview.Archive, "imported": false}
-	return app.printItems(fields, false, []column{{title: "PREVIEW", key: "previewId"}, {title: "EXPIRES", key: "expiresAt"}, {title: "FILES", key: "workspaceFiles"}, {title: "IMPORTED", key: "imported"}})
+	outputErr := app.printItems(fields, false, []column{{title: "PREVIEW", key: "previewId"}, {title: "EXPIRES", key: "expiresAt"}, {title: "FILES", key: "workspaceFiles"}, {title: "IMPORTED", key: "imported"}})
+	if err != nil {
+		// After confirmation the only remaining snapshot operation is local removal.
+		return errors.Join(fmt.Errorf("private backup cleanup failed; check the local temporary directory for the private backup copy. Do not upload again. As the initiating identity, inspect the existing preview with GET /namespaces/%s/agents/import-preview/%s on the original OCC origin", ns, preview.ID), outputErr)
+	}
+	return outputErr
 }
 
 func gatewayFileDigest(ctx context.Context, file *os.File) (string, error) {
