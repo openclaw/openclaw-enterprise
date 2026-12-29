@@ -29,6 +29,7 @@ func TestGatewayImportReceiptRefusalRemedies(t *testing.T) {
 		unavailable = "The confirmed Gateway import preview is unavailable. Obtain a new preview and submit it with a new request ID."
 		selection   = "Compute refused this Gateway import selection. Reopen the current preview and submit the choices it offers."
 		inventory   = "No current confirmed Gateway import matches this request."
+		duplicate   = "An Agent with this name already exists in this Namespace. Choose a different name."
 		fingerprint = "The Agent provisioning request ID has a different plan."
 		private     = "private-diagnostic-marker"
 	)
@@ -46,6 +47,10 @@ func TestGatewayImportReceiptRefusalRemedies(t *testing.T) {
 		{name: "live choices", status: 409, code: conflict, message: selection, want: []string{"reopen the same current preview", "choices it offers", "new receipt", "do not replay"}, forbid: []string{"fresh preview"}},
 		{name: "wrong inventory", status: 409, code: conflict, message: inventory, want: []string{"do not reuse the mismatched digest or edit the receipt", "initiating identity", "current preview and its inventory"}, forbid: []string{"fresh preview", "new receipt"}},
 		{name: "different plan", status: 409, code: conflict, message: fingerprint, want: []string{"reconcile the original provisioning request", "do not start another Apply"}, forbid: []string{"fresh preview", "new receipt"}},
+		{name: "duplicate Agent name", status: 409, code: conflict, message: duplicate, want: []string{"unused Agent name", "fresh preview", "keep the original receipt"}, forbid: []string{"use --resume", "outcome not confirmed"}},
+		{name: "duplicate name with private suffix", status: 409, code: conflict, message: duplicate + private},
+		{name: "duplicate name with detail", status: 409, code: conflict, message: duplicate, details: true},
+		{name: "duplicate name on preview read", status: 409, code: conflict, message: duplicate, previewRead: true, want: []string{"owned Gateway preview not confirmed", "no provisioning request sent"}, forbid: []string{"unused Agent name", "fresh preview"}},
 		{name: "near match", status: 409, code: conflict, message: selection + private},
 		{name: "wrong status", status: 503, code: conflict, message: unavailable},
 		{name: "wrong code", status: 409, code: "INVALID_REQUEST", message: unavailable},

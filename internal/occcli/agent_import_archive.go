@@ -84,7 +84,7 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 			return nil
 		}
 		var err error
-		config, err = readGatewayConfig(ctx, staged, header, data, true)
+		config, _, err = readGatewayConfig(ctx, staged, header, data, true)
 		return err
 	})
 	if err != nil {
@@ -153,40 +153,43 @@ func inspectImportSnapshot(ctx context.Context, archive string, index *reviewArc
 	return version, inspect(staged, manifest, manifestData)
 }
 
-func readGatewayConfig(ctx context.Context, staged string, manifest gatewayArchiveHeader, manifestData []byte, resolveIncludes bool) (map[string]any, error) {
+// The second result is true only for a verified include graph. A plain root
+// cannot vouch for additional config declarations during instruction review.
+func readGatewayConfig(ctx context.Context, staged string, manifest gatewayArchiveHeader, manifestData []byte, resolveIncludes bool) (map[string]any, bool, error) {
 	source := manifest.Paths.Source
 	if source == "" {
 		source = manifest.Paths.Config
 	}
 	if !path.IsAbs(source) || path.Clean(source) != source || strings.Contains(source, "\\") {
-		return nil, errors.New("settings preview requires a backup with an absolute POSIX configuration path")
+		return nil, false, errors.New("settings preview requires a backup with an absolute POSIX configuration path")
 	}
 	target := manifest.payload(source)
 	_, data, err := readGatewayEntry(ctx, staged, func(name string) bool { return name == target })
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var config map[string]any
 	if json.Unmarshal(data, &config) != nil || config == nil {
 		if !resolveIncludes {
-			return nil, errWorkspaceConfig
+			return nil, false, errWorkspaceConfig
 		}
-		return nil, errors.New("settings preview requires a strict JSON configuration object")
+		return nil, false, errors.New("settings preview requires a strict JSON configuration object")
 	}
 	if hasConfigInclude(config) {
 		if !resolveIncludes {
-			return nil, errWorkspaceConfig
+			return nil, false, errWorkspaceConfig
 		}
 		var m importManifest
 		if json.Unmarshal(manifestData, &m) != nil {
-			return nil, errConfigProvenance
+			return nil, false, errConfigProvenance
 		}
 		config, err = readArchivedIncludes(ctx, staged, m, source, data)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		return config, true, nil
 	}
-	return config, nil
+	return config, false, nil
 }
 
 func hasConfigInclude(value any) bool {

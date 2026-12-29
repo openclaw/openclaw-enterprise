@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
@@ -282,12 +284,23 @@ func (app *application) remoteGatewayImport(cmd *cobra.Command, o gatewayRemoteI
 		return err
 	}
 	fields := map[string]any{"previewId": preview.ID, "expiresAt": preview.Expires, "inventoryDigest": preview.Digest, "workspaceFiles": len(preview.Inventory), "archiveDigest": preview.Archive, "imported": false}
+	// A closed stdout pipe must report the confirmed ID, not terminate on SIGPIPE.
+	brokenPipe := make(chan os.Signal, 1)
+	signal.Notify(brokenPipe, syscall.SIGPIPE)
+	defer signal.Stop(brokenPipe)
 	outputErr := app.printItems(fields, false, []column{{title: "PREVIEW", key: "previewId"}, {title: "EXPIRES", key: "expiresAt"}, {title: "FILES", key: "workspaceFiles"}, {title: "IMPORTED", key: "imported"}})
+	if err == nil && outputErr == nil {
+		return nil
+	}
+	var failures []string
 	if err != nil {
 		// After confirmation the only remaining snapshot operation is local removal.
-		return errors.Join(fmt.Errorf("private backup cleanup failed; check the local temporary directory for the private backup copy. Do not upload again. As the initiating identity, inspect the existing preview with GET /namespaces/%s/agents/import-preview/%s on the original OCC origin", ns, preview.ID), outputErr)
+		failures = append(failures, "private backup cleanup failed; check the local temporary directory for the private backup copy.")
 	}
-	return outputErr
+	if outputErr != nil {
+		failures = append(failures, "could not write the confirmed preview to stdout.")
+	}
+	return fmt.Errorf("%s Do not upload again. As the initiating identity, inspect the existing preview with GET /namespaces/%s/agents/import-preview/%s on the original OCC origin", strings.Join(failures, " "), ns, preview.ID)
 }
 
 func gatewayFileDigest(ctx context.Context, file *os.File) (string, error) {

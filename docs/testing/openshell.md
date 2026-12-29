@@ -165,7 +165,8 @@ cannot prove a Linear tool call.
 
 Stop reusable environments. Disposable clusters need Docker or Podman,
 k3d, kubectl, Helm and the [prerequisites](README.md#requirements-and-credentials).
-Terminal prerequisites: Python 3 (POSIX `pty`, `termios`). Run `pnpm cli:build`.
+The terminal and backup checks require Python 3 (`python3`) with POSIX `pty` and `termios`.
+Run `pnpm cli:build`.
 
 ```sh
 # Kubernetes: certutil, sandboxed Chromium, authorized model and key.

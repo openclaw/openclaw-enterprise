@@ -4,10 +4,7 @@ Install `occ` with [CLI setup](../guides/cli.md); use `occ --help` for usage.
 
 ## Global options
 
-Flags override environment variables. Empty values (`--file=`, `--revision=`)
-fail before execution; omit a flag to use its default. `--ca-bundle=` clears
-its environment variable; `--namespace=` does so for Installation-scoped
-`service-key create`.
+Flags override environment variables. Omit flags for defaults; empty `--file=` or `--revision=` fails. Empty `--ca-bundle=` clears its environment value, as does `--namespace=` for Installation-scoped `service-key create`.
 
 | Flag                 | Environment variable   | What it controls                                                                                                                                 |
 | -------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -20,16 +17,9 @@ its environment variable; `--namespace=` does so for Installation-scoped
 | `--help`, `-h`       | —                      | Prints help for the command.                                                                                                                     |
 | `--version`, `-v`    | —                      | Prints the CLI version. Source builds report `dev`; published binaries report their OCE release version.                                         |
 
-The service-key JSON must contain a nonempty `data.key` with no line breaks.
-The client sends it as `x-api-key` and does not follow redirects.
-Host letter case does not change same-origin redirect advice. Use a trusted
-HTTPS endpoint unless connecting to a local loopback development Installation.
-See [Service API Keys](authentication/service-api-keys.md) for issuing or rotating
-keys.
+The CLI sends nonempty, single-line `data.key` as `x-api-key`. It never follows redirects; same-origin advice ignores hostname case. Use trusted HTTPS except for loopback development. See [key issuance and rotation](authentication/service-api-keys.md).
 
-Ctrl-C or `SIGTERM` cancels requests and exits nonzero.
-If I/O or cleanup blocks, a second interrupt terminates immediately; cleanup
-may remain incomplete.
+Ctrl-C or `SIGTERM` cancels requests and exits nonzero. A second interrupt stops blocked I/O or cleanup immediately, possibly leaving cleanup incomplete.
 
 ## Inspect the local CLI
 
@@ -83,8 +73,8 @@ Use resource IDs for `ID` and Namespace names for `NAME`. `--file` takes a local
 | `occ agent get ID`                                                                        | Reads an Agent's lifecycle, desired state, selected version and [Harness Sandbox status](drivers/sandbox.md#harness-sandbox-status).                                                                                                                                                                                                                                                              |
 | `occ agent create --file FILE`                                                            | Creates an Agent draft.                                                                                                                                                                                                                                                                                                                                                                           |
 | `occ agent import --archive FILE`                                                         | [`--check`](../guides/cli.md#check-a-gateway-backup), [`--preview-settings`](../guides/cli.md#preview-agent-settings), [`--review-workspace`](../guides/cli.md#review-workspace-files-locally), or [`--enroll-openai` / `--openai-source`](../guides/cli.md#prepare-one-openai-credential-source).                                                                                                |
-| `occ agent import --archive FILE --name NAME --model MODEL --source-id ID`                | [Confirmed preview](../guides/cli.md#request-a-protected-gateway-preview). Stock Compute refuses transfer. Cleanup failure: confirmed ID and nonzero exit.                                                                                                                                                                                                                                        |
-| `occ agent import --apply ID --receipt NEW_FILE`                                          | Saves choices before provisioning; `--resume FILE` replays the request.                                                                                                                                                                                                                                                                                                                           |
+| `occ agent import --archive FILE --name NAME --model MODEL --source-id ID`                | [Confirmed preview](../guides/cli.md#request-a-protected-gateway-preview); stock Compute refuses transfer. Stdout or cleanup failure after confirmation: nonzero exit. Inspect stderr’s GET route as the initiator; do not reupload.                                                                                                                                                              |
+| `occ agent import --apply ID --receipt NEW_FILE`                                          | Activation verifies archived JSON includes and instruction digests; confirm `ACTIVATE`, then `APPLY`. `--resume FILE` replays the receipt. Duplicate Agent name: choose an unused name for a fresh preview.                                                                                                                                                                                       |
 | `occ agent update ID --file FILE`                                                         | Updates editable Agent fields; the body must include `configurationId`.                                                                                                                                                                                                                                                                                                                           |
 | `occ agent deploy ID [--harness-overrides FILE] [--retain-harness-overrides REVISION_ID]` | Creates an immutable version. Pass [`--development`](agents/deployment.md#development-mode) separately for each development deployment, even when retaining overrides. If the CLI cannot write the notice about unreadable saved settings to stderr, it stops before deployment. See [Harness destinations](../guides/topics/agent-revisions.md#choose-a-harness-destination).                    |
 | `occ agent deploy-first ID --configuration ID --generation N --key KEY [--development]`   | Admits the reviewed first deployment and returns its receipt. On an uncertain reply, prints a read-only recovery command without resending. See [first deployment](../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery).                                                                                                                                            |

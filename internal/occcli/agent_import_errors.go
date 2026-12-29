@@ -171,6 +171,9 @@ func gatewayOperationError(op importOperation, ns string, err error) error {
 				}
 			}
 			if len(api.Details) == 0 {
+				if (op == importPreviewRequest || op == importApplyRequest) && api.Message == "An Agent with this name already exists in this Namespace. Choose a different name." {
+					return fmt.Errorf("OCC refused %s (HTTP 409): choose an unused Agent name in this Namespace and create a fresh preview", op)
+				}
 				if op == importApplyRequest {
 					switch api.Message {
 					case "The Agent provisioning request ID has a different plan.":

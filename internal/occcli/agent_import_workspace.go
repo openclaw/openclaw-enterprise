@@ -107,7 +107,7 @@ func (index *reviewArchiveIndex) add(h *tar.Header) error {
 // The pinned producer includes the default state asset and records its workspace
 // as skipped(reason=covered). coveredBy is a display label, not an archive path.
 // The shared verified snapshot has already excluded PostgreSQL captures.
-func (index *reviewArchiveIndex) checkLayout(m workspaceManifest) error {
+func (index *reviewArchiveIndex) checkLayout(m workspaceManifest, resolvedIncludes bool) error {
 	state := m.Paths.State
 	workspace, agent := state+"/workspace", state+"/agents/main/agent"
 	if m.Schema != 1 || (m.Platform != "linux" && m.Platform != "darwin") || !m.Options.IncludeWorkspace ||
@@ -147,7 +147,13 @@ func (index *reviewArchiveIndex) checkLayout(m workspaceManifest) error {
 			if s.Source != agent || s.Reason != "covered" {
 				return errWorkspaceLayout
 			}
-		case "state", "config", "credentials":
+		case "config":
+			// Only activation can corroborate these rows against the verified
+			// archive using readArchivedIncludes. Offline review stays strict.
+			if !resolvedIncludes {
+				return errWorkspaceLayout
+			}
+		case "state", "credentials":
 			return errWorkspaceLayout
 		default:
 			if s.Source == workspace || strings.HasPrefix(s.Source, workspace+"/") {
@@ -216,8 +222,8 @@ func onlyWorkspaceKeys(m map[string]any, allowed ...string) bool {
 	return true
 }
 
-// Inspect authored JSON, not a runtime-resolved config: do not evaluate includes,
-// environment substitutions, profiles, plugins or legacy roster migrations.
+// Inspect archived JSON only. Do not apply environment substitutions, profiles,
+// plugins or legacy roster migrations.
 func checkWorkspaceConfig(config map[string]any, m workspaceManifest) error {
 	// Unrelated settings (for example, logging and channel options) do
 	// not change ownership. Reject legacy layout declarations instead.
@@ -691,20 +697,247 @@ func reviewPairedTail(data []byte) bool {
 	return readSide(reviewMiddleName, true) && (take(">=") || take(">")) && readSide(reviewBoundName, false)
 }
 
+type reviewCell struct{ start, end int }
+
+var (
+	reviewTableDivider = regexp.MustCompile("^:?-+:?$")
+	reviewBeforeOr     = regexp.MustCompile("<" + reviewMarkupName + "[ \\t]*$")
+)
+
+type reviewTableRow struct {
+	line, content, depth int
+	text                 []byte
+}
+
+func readReviewTableRow(data []byte, line, end int) reviewTableRow {
+	row := reviewTableRow{line: line, content: line}
+	for {
+		for row.content < end && (data[row.content] == ' ' || data[row.content] == '\t') {
+			row.content++
+		}
+		if row.content == end || data[row.content] != '>' {
+			break
+		}
+		row.depth++
+		row.content++
+	}
+	row.text = bytes.TrimRight(data[row.content:end], " \t")
+	return row
+}
+
+func (row reviewTableRow) dividerWidth() int {
+	text := bytes.TrimSuffix(bytes.TrimPrefix(row.text, []byte("|")), []byte("|"))
+	width := 0
+	for field := range bytes.SplitSeq(text, []byte("|")) {
+		if !reviewTableDivider.Match(bytes.Trim(field, " \t")) {
+			return 0
+		}
+		width++
+	}
+	return width
+}
+
+// A double pipe can be an operator or two delimiters around an empty cell.
+// Use the divider width to distinguish them. A comparison's opening OR is
+// not optional. Prefer OR inside groups when adjacent pipes elsewhere fit.
+func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([]int, int) {
+	text := row.text
+	if len(text) == 0 {
+		return nil, 0
+	}
+	// Prefer operators, then separators at edges, between fields, and
+	// finally inside groups. Each pipe is visited a constant number of times.
+	const edge, field, group, continuation = 1, 2, 3, 4
+	var shapes [5][]int
+	last, depth := 0, 0
+	for i := 0; i < len(text); {
+		if text[i] == '\\' {
+			i += 2
+			continue
+		}
+		if text[i] != '|' {
+			switch text[i] {
+			case '(':
+				depth++
+			case ')':
+				if depth > 0 {
+					depth--
+				}
+			case '<':
+				depth = 0
+			}
+			i++
+			continue
+		}
+		start := i
+		for i < len(text) && text[i] == '|' {
+			i++
+		}
+		kind := field
+		if start == 0 && openCell {
+			kind = continuation // prefer remaining in the preceding comparison
+		} else if start == 0 || i == len(text) {
+			kind = edge
+		} else if depth > 0 {
+			kind = group
+		}
+		if (i-start)%2 != 0 {
+			depth = 0 // every interpretation has a delimiter
+		}
+		if i-start >= 2 && (start == 0 && continuesName || reviewBeforeOr.Match(text[last:start])) {
+			start += 2 // the required logical connector after <name
+		}
+		for mode := range shapes {
+			from := start
+			if mode < kind {
+				from = i - (i-start)%2 // pairs are ORs; an odd final pipe is a delimiter
+			}
+			for j := from; j < i; j++ {
+				shapes[mode] = append(shapes[mode], row.content+j)
+			}
+		}
+		last = i
+	}
+	columns := func(pipes []int) int {
+		n := len(pipes) + 1
+		if len(pipes) != 0 {
+			if pipes[0] == row.content {
+				n--
+			}
+			if pipes[len(pipes)-1] == row.content+len(text)-1 {
+				n--
+			}
+		}
+		return n
+	}
+	for _, pipes := range shapes {
+		if columns(pipes) == width {
+			return pipes, width
+		}
+	}
+	return shapes[0], columns(shapes[0])
+}
+
+// Only the comparison view treats quote prefixes in a confirmed table as
+// whitespace. Its offsets still address the original document for tag review.
+func reviewTableCells(data []byte) ([]reviewCell, []byte) {
+	var cells []reviewCell
+	var quoted []byte
+	maskPrefix := func(row reviewTableRow) {
+		if row.depth != 0 {
+			if quoted == nil {
+				quoted = bytes.Clone(data)
+			}
+			for i := row.line; i < row.content; i++ {
+				quoted[i] = ' '
+			}
+		}
+	}
+	begin := 0
+	cut := func(end, next int) {
+		if bytes.IndexByte(data[begin:end], '<') >= 0 {
+			cells = append(cells, reviewCell{begin, end})
+		}
+		begin = next
+	}
+	cutPipes := func(pipes []int) {
+		for _, at := range pipes {
+			cut(at, at+1)
+		}
+	}
+	var prev reviewTableRow
+	width := 0
+	unmarked := false
+	for line := 0; line < len(data); {
+		end := len(data)
+		if n := bytes.IndexAny(data[line:], "\r\n"); n >= 0 {
+			end = line + n
+		}
+		next := end
+		if next < len(data) {
+			next++
+			if data[end] == '\r' && next < len(data) && data[next] == '\n' {
+				next++
+			}
+		}
+		row := readReviewTableRow(data, line, end)
+		if width != 0 && row.depth != prev.depth {
+			cut(line, line)
+			width = 0
+		}
+		if width == 0 {
+			if w := row.dividerWidth(); w != 0 && prev.depth == row.depth {
+				pipes, columns := prev.boundaries(w, false, false)
+				if columns == w && (len(pipes) != 0 || bytes.ContainsRune(row.text, '|')) {
+					cut(prev.line, prev.line)
+					maskPrefix(prev)
+					cutPipes(pipes)
+					cut(line, next)
+					width, unmarked = w, false
+				}
+			}
+		} else {
+			openCell := bytes.HasPrefix(row.text, []byte("||")) && bytes.IndexByte(data[begin:line], '<') >= 0
+			pipes, _ := row.boundaries(width, openCell && reviewBeforeOr.Match(prev.text), openCell)
+			if len(pipes) != 0 {
+				// A leading OR continues the open cell. Leading delimiters
+				// instead start a new row, including an empty first cell.
+				if !bytes.HasPrefix(row.text, []byte("||")) || pipes[0] == row.content {
+					cut(line, line)
+				}
+				cutPipes(pipes)
+				unmarked = false
+			} else if len(row.text) == 0 || unmarked {
+				// Outside a quote, leaving table mode does not terminate
+				// an ordinary multiline expression.
+				if row.depth != 0 {
+					cut(line, line)
+				}
+				width = 0
+			} else {
+				unmarked = true
+			}
+			if width != 0 {
+				maskPrefix(row)
+			}
+		}
+		prev = row
+		line = next
+	}
+	cut(len(data), len(data))
+	if quoted != nil {
+		return cells, quoted
+	}
+	return cells, data
+}
+
 func hasReviewMarkup(data []byte) bool {
 	if reviewOtherMarkup.Match(data) {
 		return true
 	}
 	var seen []bool
-	for start := bytes.IndexByte(data, '<'); start >= 0; {
+	var cells []reviewCell
+	start := bytes.IndexByte(data, '<')
+	expression := data
+	if start >= 0 && bytes.IndexByte(data, '|') >= 0 {
+		cells, expression = reviewTableCells(data)
+	}
+	for start >= 0 {
 		i := start + 1
 		if name := reviewTagStart.FindIndex(data[i:]); name != nil {
 			i += name[1]
 			// A complete paired comparison also spells a tag with boolean
 			// attributes. Give the expression precedence between operands.
-			left, _ := utf8.DecodeLastRune(bytes.TrimRight(data[:start], " \t\n\f\r"))
+			for len(cells) > 0 && cells[0].end <= start {
+				cells = cells[1:]
+			}
+			begin, end := 0, len(data)
+			if len(cells) > 0 && cells[0].start <= start {
+				begin, end = cells[0].start, cells[0].end
+			}
+			left, _ := utf8.DecodeLastRune(bytes.TrimRight(expression[begin:start], " \t\n\f\r"))
 			operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
-			if !operand || !reviewPairedTail(data[i:]) {
+			if !operand || !reviewPairedTail(expression[i:end]) {
 				if seen == nil {
 					seen = make([]bool, len(data)+1)
 				}
@@ -780,11 +1013,11 @@ func (app *application) reviewGatewayWorkspace(ctx context.Context, archive stri
 		if json.Unmarshal(data, &m) != nil {
 			return errWorkspaceLayout
 		}
-		if err := index.checkLayout(m); err != nil {
+		if err := index.checkLayout(m, false); err != nil {
 			return err
 		}
 		root := m.payload(m.Paths.Workspaces[0])
-		config, err := readGatewayConfig(ctx, staged, header, data, false)
+		config, _, err := readGatewayConfig(ctx, staged, header, data, false)
 		if err != nil {
 			return err
 		}
