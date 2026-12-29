@@ -421,36 +421,103 @@ func reviewOperator(c rune) bool {
 	return c != '<' && (unicode.Is(unicode.Sm, c) || strings.ContainsRune("!%&*/?^-|", c))
 }
 
-// At a detached-text boundary, stars touching a word on the right can
-// still be multiplication. Keep that reading until the word ends.
-func reviewWordStars(data []byte) int {
-	n := len(data) - len(bytes.TrimLeft(data, "*"))
-	if n > 0 {
-		c, _ := utf8.DecodeRune(data[n:])
-		if unicode.IsLetter(c) || unicode.Is(unicode.Pi, c) || strings.ContainsRune("_['\"", c) {
-			return n
+// A mark at a detached prose boundary is literal text, not an arithmetic
+// operand. Inspect only its first same-line span; a failed match consumes
+// nothing. Parentheses inside the span cannot close the surrounding note.
+func reviewMarkedSpanSize(data []byte) int {
+	stars := len(data) - len(bytes.TrimLeft(data, "*"))
+	if stars == 0 || stars == len(data) {
+		return 0
+	}
+	first, _ := utf8.DecodeRune(data[stars:])
+	if unicode.IsSpace(first) {
+		return 0
+	}
+	hasText := false
+	linkDepth := 0
+	fieldStart := stars
+	var prev rune
+	for i := stars; i < len(data); {
+		c, size := utf8.DecodeRune(data[i:])
+		switch c {
+		case '<', '\r', '\n', '\f', '\u2028', '\u2029':
+			return 0
+		case '(':
+			// Keep expression groups on the arithmetic path. A Markdown
+			// link destination belongs to its preceding bracketed label.
+			if linkDepth == 0 && prev != ']' {
+				return 0
+			}
+			linkDepth++
+		case ')':
+			if linkDepth == 0 {
+				return 0
+			}
+			linkDepth--
+		case '*':
+			rest := bytes.TrimLeft(data[i:], "*")
+			end := len(data) - len(rest)
+			if !hasText || linkDepth != 0 || unicode.IsSpace(prev) || end-i != stars {
+				return 0
+			}
+			// A separated operator still needs an operand; ! and ? alone can end prose.
+			if fieldStart > stars {
+				field := data[fieldStart:i]
+				if len(bytes.TrimLeftFunc(field, reviewOperator)) == 0 && len(bytes.Trim(field, "!?")) != 0 {
+					return 0
+				}
+			}
+			return end
+		default:
+			hasText = hasText || unicode.IsLetter(c) || unicode.IsNumber(c)
 		}
+		if unicode.IsSpace(c) {
+			fieldStart = i + size
+		}
+		prev = c
+		i += size
 	}
 	return 0
 }
 
-// Distinguish an isolated marked word from a continued product. Adjacent
-// operands and groups ("*factor*(...)" or "*factor*.5") still need parsing.
-func reviewMarkedWordEnd(data []byte, stars int) bool {
-	data = bytes.TrimLeft(data, ".,:;!?")
-	n := len(data) - len(bytes.TrimLeft(data, "*"))
-	if n != stars {
-		return false
+// Decide whether the closing stars end text or continue a product. For
+// example, "Check *2*." ends at punctuation, while "scale *2* rate +"
+// still needs an operand. A later marked span is not an infix operator.
+func reviewMarkedTextSize(data []byte) int {
+	for at := 0; ; {
+		n := reviewMarkedSpanSize(data[at:])
+		if n == 0 {
+			return 0
+		}
+		end := at + n
+		rest := data[end:]
+		after := bytes.TrimLeft(rest, " \t")
+		next, _ := utf8.DecodeRune(after)
+		fraction := next == '.' && len(after) > 1 && after[1] >= '0' && after[1] <= '9'
+		if next == '(' || next >= '0' && next <= '9' || fraction || bytes.HasPrefix(after, []byte("!=")) {
+			return 0
+		}
+		if len(after) == len(rest) {
+			if len(rest) == 0 || unicode.IsSpace(next) || next != '_' && unicode.IsPunct(next) &&
+				(!reviewOperator(next) || next == '!' || next == '?') {
+				return end
+			}
+			return 0
+		}
+		// A named factor followed by another operator or call stays arithmetic.
+		if size := reviewOperandSize(after, reviewBoundName); size != 0 {
+			after = bytes.TrimLeft(after[size:], " \t")
+			next, _ = utf8.DecodeRune(after)
+		}
+		if next == '*' {
+			at = len(data) - len(after)
+			continue
+		}
+		if next == '(' || bytes.HasPrefix(after, []byte("!=")) || reviewOperator(next) && next != '!' && next != '?' {
+			return 0
+		}
+		return end
 	}
-	if n == len(data) {
-		return true
-	}
-	rest := data[n:]
-	c, _ := utf8.DecodeRune(rest)
-	if c == '(' || c == '_' || c == '.' && len(rest) > 1 && rest[1] >= '0' && rest[1] <= '9' {
-		return false
-	}
-	return unicode.IsSpace(c) || unicode.IsPunct(c) && (!reviewOperator(c) || c == '!' || c == '?')
 }
 
 // Once a token cannot continue the expression, require text in the list
@@ -487,14 +554,10 @@ func reviewPairedTail(data []byte) bool {
 	// Keep the gap after each token: spaces can separate a note, while a
 	// Markdown list starts on a new line. Failed matches leave it untouched.
 	var gap []byte
-	wordStars := 0 // A tentative marked word cannot cross a line break.
 	advance := func(size int) {
 		rest := data[size:]
 		data = bytes.TrimLeft(rest, space)
 		gap = rest[:len(rest)-len(data)]
-		if wordStars > 0 && bytes.ContainsAny(gap, "\r\n\f") {
-			wordStars = 0
-		}
 	}
 	advance(0)
 	take := func(token string) bool {
@@ -524,7 +587,7 @@ func reviewPairedTail(data []byte) bool {
 		first := true
 		// A spaced note or new list item is ambiguous only after a complete
 		// top-level bound. Keep a name on the expression path until ordinary
-		// text or a marked word distinguishes prose. Numeric starts, groups,
+		// text or a delimited span distinguishes prose. Bare numbers, groups,
 		// and arithmetic continuations do not get that fallback.
 		possibleProse := false
 	operand:
@@ -534,7 +597,6 @@ func reviewPairedTail(data []byte) bool {
 			}
 			for take("(") {
 				possibleProse = false
-				wordStars = 0
 				if left && first {
 					wrappers++
 				} else {
@@ -548,26 +610,34 @@ func reviewPairedTail(data []byte) bool {
 			if !term(name) {
 				// A failed numeric token or missing argument is never prose.
 				c, _ := utf8.DecodeRune(data)
+				if possibleProse && c == '*' {
+					n := reviewMarkedTextSize(data)
+					return n > 0 && (depth == 0 || reviewDetachedText(data[n:], depth, true))
+				}
 				return possibleProse && c != ',' && c != ')' &&
-					(depth == 0 || !reviewOperator(c) || reviewWordStars(data) > 0) && reviewDetachedText(data, depth, false)
+					(depth == 0 || !reviewOperator(c)) && reviewDetachedText(data, depth, false)
 			}
 			first = false
 			for {
 				grouped := depth > 0 || wrappers > 0
 				spaced := len(gap) != 0
 				horizontal := spaced && !bytes.ContainsAny(gap, "\r\n\f")
-				if wordStars > 0 && !spaced && reviewMarkedWordEnd(data, wordStars) {
-					return depth == 0 || reviewDetachedText(data, depth, true)
-				}
-				if possibleProse && len(data) > 1 && strings.ContainsRune(",!?", rune(data[0])) {
-					after := bytes.TrimLeft(data[1:], " \t")
-					if len(after) < len(data)-1 && reviewWordStars(after) > 0 {
-						return reviewDetachedText(data, depth, false)
+				if possibleProse {
+					// A separator can follow the word, as in "Review, *95%*".
+					mark := data
+					separated := horizontal
+					if len(data) != 0 && strings.ContainsRune(",!?", rune(data[0])) {
+						mark = bytes.TrimLeft(data[1:], " \t")
+						separated = !bytes.ContainsAny(gap, "\r\n\f") && len(mark) < len(data)-1
+					}
+					if separated {
+						if n := reviewMarkedTextSize(mark); n != 0 {
+							return depth == 0 || reviewDetachedText(mark[n:], depth, true)
+						}
 					}
 				}
 				switch {
 				case grouped && take(")"):
-					wordStars = 0
 					if depth > 0 {
 						depth--
 						if depth == 0 {
@@ -581,7 +651,6 @@ func reviewPairedTail(data []byte) bool {
 				case left && len(data) > 0 && data[0] == '>':
 					return depth == 0
 				case take("("): // Argument list after a complete term.
-					wordStars = 0
 					possibleProse = !left && horizontal && (!grouped || possibleProse)
 					if !take(")") {
 						depth++
@@ -589,7 +658,6 @@ func reviewPairedTail(data []byte) bool {
 					}
 					possibleProse = false
 				case grouped && take(","):
-					wordStars = 0
 					possibleProse = false
 					continue operand
 				default:
@@ -598,13 +666,6 @@ func reviewPairedTail(data []byte) bool {
 					if !left && !grouped && len(data) > 0 && (data[0] == '?' || data[0] == '!') &&
 						!bytes.HasPrefix(data, []byte("!=")) {
 						return true
-					}
-					if possibleProse && horizontal {
-						if n := reviewWordStars(data); n > 0 {
-							wordStars = n
-							advance(n)
-							continue operand
-						}
 					}
 					// On the left, reserve the comparator and tag attribute
 					// delimiters. Neither side can scan across a new '<'.

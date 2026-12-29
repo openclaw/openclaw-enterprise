@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-29"
-last_updated_session: authoring-run/cfd2148f-9e83-4249-b397-a4a7092c9e31
+last_updated_session: authoring-run/9d16ee68-ed32-45fe-a42f-1d2034df1dd3
 ---
 
 # Gateway backup check flow
@@ -118,7 +118,7 @@ The state asset must contain the sole main Agentâ€™s default workspace. `interna
 - **Text:** Invalid UTF-8 or NUL in a candidate stops review. Except for tab, carriage return and line feed, C0 controls omit a candidate or bootstrap file, as do DEL, C1 controls and Unicode format characters (`Cf`).
 - **Names:** Regular `.md` and `.txt` files under `docs/` or `memory/` allow letters, digits, spaces, underscores and hyphens; names start with a letter or digit. Filename stems allow 96 characters; parent components allow 255 bytes. Review omits reserved stems and directories, including `claude` and `gemini` (case-insensitive), under either root.
 - **Content:** Review excludes nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Attributes can be Boolean, quoted, unquoted or punctuated (`@change`). Names alone do not indicate sensitivity.
-- **Comparisons:** `latency < 20 ms` qualifies, as do pairs using `&&` or `||` with `>` or `>=`. Digit-leading names qualify (`12_items`, `1east`). Signed decimals allow a leading point; exponents require digits after `e` or `E` and an optional sign. Single underscores separate digits: `0<x && (margin >= -.12_50E+3)`. Either operand allows arithmetic, calls and nested parentheses: `0<x && (elapsed + 2 > timeout)` and `0<x && max(base, drift) >= budget + 2`. Review checks both without evaluation; missing terms or closing parentheses fail. Punctuation can end a bound. After a complete right operand, same-line whitespace can introduce notes (`(see queue notes (section 2))`); parentheses must balance before another `<`. New lines can start `- `, `+ ` or `* ` lists (`- > Retry once`). In either, `Check *disk*` marks a word, not multiplication. Spaced calls (`max (base - 1, drift)`) and continuations (`- 2 * factor`) remain arithmetic. Later tags still cause omission.
+- **Comparisons:** `latency < 20 ms` qualifies; paired bounds allow `&&`/`||` and `>`/`>=`. Digit-leading names qualify (`12_items`, `1east`). Signed decimals allow leading points and single underscores between digits. Exponents: `e`/`E`, optional sign, digits (`0<x && (margin >= -.12_50E+3)`). Operands allow arithmetic, calls and nested parentheses: `0<x && (elapsed + 2 > timeout)`, `0<x && max(base, drift) >= budget + 2`. Review rejects missing terms or unclosed parentheses without evaluation. Punctuation can end bounds. After a complete right operand, whitespace introduces same-line notes (`(see queue notes (section 2))`); close parentheses before another `<`. New-line lists start with `- `, `+ ` or `* ` (`- > Retry once`). In either, matching stars mark same-line words or quantities (`*disk*`, `*95%*`, `**24h**`). Following factors or calls, spaced calls (`max (base - 1, drift)`) and continuations (`- 2 * factor`) remain arithmetic. Later tags disqualify files.
 
 `classifyWorkspaceFile` distinguishes inactive bootstrap files from [document candidates](../guides/cli.md#review-workspace-files-locally). Collisions fail: `docs/notes/week 1.md` and `memory/notes/week 1.md` both map to `imported/notes/week 1.md`. After cleanup, review reports relative paths, sizes, digests and omission counts; nothing is selected or restored.
 
@@ -172,6 +172,10 @@ Resume unconfirmed work; do not restart. For failed work, derive the initiatorâ€
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-29 09:51: Clarify quantity emphasis. (authoring-run/9d16ee68-ed32-45fe-a42f-1d2034df1dd3 - d404e63da5bb6ee6acf3eff1da46dab34bb1b6d8)
+
+- 2026-12-29 09:37: Distinguish marked quantities from arithmetic in detached text. (authoring-run/60bc7afb-2ca8-45e0-a4f2-4b5589a40370 - f7df7069a24e55cc1743f2ac701936cfe2a7d10d)
 
 - 2026-12-29 09:32: Retain confirmed previews on cleanup failure. (authoring-run/cfd2148f-9e83-4249-b397-a4a7092c9e31 - 09a2ca78670d612c1076d1ed8e819a9b49ba9bf7)
 

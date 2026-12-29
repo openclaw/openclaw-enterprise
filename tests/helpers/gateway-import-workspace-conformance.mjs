@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 
 import markdownMatrix from "../fixtures/gateway-workspace-markdown-matrix.json" with { type: "json" };
+import quantityMatrix from "../fixtures/gateway-workspace-quantity-matrix.json" with { type: "json" };
 
 const execute = promisify(execFile);
 const terminal96 = "a".repeat(96);
@@ -182,11 +183,11 @@ export const workspaceCompleteExpected = {
 
 // Decisions are authored in the matrix, never inferred from scanner output.
 // The paired runner also checks every archived byte commitment, including omissions.
-function matrixExpected(previous) {
+function matrixExpected(rows, previous) {
   const copy = [];
   const omit = [];
   const metadata = [];
-  for (const row of markdownMatrix) {
+  for (const row of rows) {
     assert.match(row.id, /^[a-z][a-z0-9-]+$/);
     const name = "docs/" + row.id + ".md";
     const verdict = previous ? (row.parent ?? row.expect) : row.expect;
@@ -208,8 +209,10 @@ function matrixExpected(previous) {
   );
   return { activate: [], copy, omit, metadata };
 }
-export const workspaceMatrixExpected = matrixExpected(false);
-export const workspaceMatrixParentExpected = matrixExpected(true);
+export const workspaceMatrixExpected = matrixExpected(markdownMatrix, false);
+export const workspaceMatrixParentExpected = matrixExpected(markdownMatrix, true);
+export const workspaceQuantityExpected = matrixExpected(quantityMatrix, false);
+export const workspaceQuantityParentExpected = matrixExpected(quantityMatrix, true);
 
 function corpus(marker) {
   const files = new Map();
@@ -708,26 +711,26 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
 
     // The complete archive remains the fixed 83-file checkpoint. Start a
     // disjoint corpus with the same stock DBs/config; never revise its bytes.
-    stage = "matrix setup";
-    await rename(workspace, join(home, "completed-workspace"));
-    await mkdir(join(workspace, "docs"), { recursive: true, mode: 0o700 });
-    const matrixFiles = new Map();
-    for (const row of markdownMatrix) {
-      const name = "docs/" + row.id + ".md";
-      matrixFiles.set(name, { body: row.text, mode: 0o600 });
-      await writeFile(join(workspace, name), row.text, { flag: "wx", mode: 0o600 });
+    for (const [variant, rows, expected, preceding] of [
+      ["matrix", markdownMatrix, workspaceMatrixExpected, "completed-workspace"],
+      ["quantity", quantityMatrix, workspaceQuantityExpected, "matrix-workspace"],
+    ]) {
+      stage = `${variant} setup`;
+      await rename(workspace, join(home, preceding));
+      await mkdir(join(workspace, "docs"), { recursive: true, mode: 0o700 });
+      const files = new Map();
+      for (const row of rows) {
+        const name = "docs/" + row.id + ".md";
+        files.set(name, { body: row.text, mode: 0o600 });
+        await writeFile(join(workspace, name), row.text, { flag: "wx", mode: 0o600 });
+      }
+      stage = `${variant} capture`;
+      const archive = await capture(source, home, `conformance-${variant}.tar.gz`, original);
+      stage = `${variant} review`;
+      const result = await review(home, archive);
+      assert.equal(result.stderr, "");
+      assert.ok(isDeepStrictEqual(JSON.parse(result.stdout), expectedReport(files, expected)));
     }
-    stage = "matrix capture";
-    const matrix = await capture(source, home, "conformance-matrix.tar.gz", original);
-    stage = "matrix review";
-    const actual = await review(home, matrix);
-    assert.equal(actual.stderr, "");
-    assert.ok(
-      isDeepStrictEqual(
-        JSON.parse(actual.stdout),
-        expectedReport(matrixFiles, workspaceMatrixExpected),
-      ),
-    );
   } catch {
     // Never forward an exec error, assertion diff, archive manifest or private path.
     throw new Error("Stock workspace conformance failed: " + stage);
