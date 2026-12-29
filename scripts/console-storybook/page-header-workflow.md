@@ -58,7 +58,10 @@ Namespace control. Check each story at 1440, 1101, 1100, 1024 and 390 px.
    node --test --test-name-pattern="Copy Agent ID gives manual copy instructions when clipboard writes are unavailable" tests/browser/console-page-header.test.ts
    ```
 
-7. Open **Pages / Create Agent / New form** and **Pages / Settings / Account**.
+7. Open **Pages / Agent detail / Copy Agent ID with a delayed clipboard
+   failure**. The simulated write rejects after the Agent ID is selected. The
+   full ID should stay selected and “Copy selection” should appear.
+8. Open **Pages / Create Agent / New form** and **Pages / Settings / Account**.
    Create Agent has ← Agents and the Namespace control under its title, then
    the six tabs. Settings has no Namespace control.
 

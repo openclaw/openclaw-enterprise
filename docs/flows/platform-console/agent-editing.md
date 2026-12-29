@@ -58,6 +58,11 @@ graph TD
 
 `apps/controller/src/console/agents/detail.mts:renderAgentDetail`
 
+`shell.mts:agentIdentity` keeps the Agent ID selectable beside named
+**Copy Agent ID**. Success appears only after the write resolves; failure keeps
+or selects a full-ID selection, and otherwise preserves newer selections with
+manual guidance.
+
 `loadDetails` settles history/snapshot independently. History errors warn beside readable drafts
 and block Deploy. `snapshotErrorPanel` hides drafts on Configuration refusal; `401` returns to sign-in.
 
@@ -69,8 +74,8 @@ block editing/deployment. **Selected for service** uses `activeRevisionId`; **Vi
 switches `revision=draft`/`revision=<id>` without activation. Configuration `read` opens
 **Draft credentials**/**Draft repositories** without copying snapshots. **Load older versions**
 keeps the selection. If the last page removes the focused button, focus returns to
-the picker. If history identifies the linked version after a denied read, the
-alert directs the reader to **Refresh** to check access again.
+the picker. A denied read that still identifies the linked version directs the
+reader to **Refresh**.
 `deploymentStatus`/`deploymentErrorCode` mark reload failures except superseded/stopped versions.
 
 `agents/deployment-evidence.mts` renders activity, records, and diagnostics. Open panels hold

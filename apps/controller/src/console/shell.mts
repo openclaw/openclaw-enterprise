@@ -487,6 +487,12 @@ export function createShell({
     const id = element("span", { className: "resource-id", title: "Agent ID" }, agentId);
     const feedback = element("span", { className: "page-meta-copied" });
     const status = element("span", { role: "status" }, feedback);
+    const isIdSelection = (selection: Selection | null) =>
+      selection !== null &&
+      selection.rangeCount === 1 &&
+      id.contains(selection.anchorNode) &&
+      id.contains(selection.focusNode) &&
+      selection.toString() === agentId;
     let clearFeedback: number | undefined;
     let latestCopy = 0;
     const copy = button(
@@ -521,6 +527,11 @@ export function createShell({
         }
 
         const selection = document.getSelection();
+        if (isIdSelection(selection)) {
+          feedback.textContent = "Copy selection";
+          return;
+        }
+
         // Text controls can keep a selection outside the document Selection, including on click.
         const focusIsEditable =
           focus instanceof HTMLInputElement ||
@@ -538,11 +549,7 @@ export function createShell({
           selection.focusOffset === focusOffset
         ) {
           selection.selectAllChildren(id);
-          if (
-            id.contains(selection.anchorNode) &&
-            id.contains(selection.focusNode) &&
-            selection.toString() === agentId
-          ) {
+          if (isIdSelection(selection)) {
             feedback.textContent = "Copy selection";
             return;
           }

@@ -297,13 +297,15 @@ test("Copy Agent ID gives manual copy instructions when clipboard writes are una
   await page.mouse.down();
   await page.mouse.up();
   const openedWithoutMoving = await isOpen();
-  await page.keyboard.press("Escape");
+  // The headless shell keeps :open after Escape; blur directly to reset this
+  // unrelated popup state before the fresh-click check below.
+  await selector.evaluate((node) => node.blur());
   assert.equal(await isOpen(), false);
 
   // A fresh click distinguishes a missed target from an unavailable menu.
   await selector.click();
   assert.equal(await isOpen(), true);
-  await page.keyboard.press("Escape");
+  await selector.evaluate((node) => node.blur());
   assert.equal(await isOpen(), false);
   assert.equal(await selector.inputValue(), namespace.id);
   assert.equal(openedWithoutMoving, true, "the click still opens Namespace after copy fallback");
@@ -384,6 +386,60 @@ test("Copy Agent ID gives manual copy instructions when clipboard writes are una
   await unchanged.dispose();
   await status.filter({ hasText: guidance }).waitFor();
   await assertManualCopy();
+});
+
+test("Copy Agent ID keeps a newer full-ID selection when clipboard writes fail", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Header ID selection");
+  const agent = await fixture.createAgent(namespace.id, "ID selection", nativeValues("selection"));
+  const { page } = await newPage(t, fixture, {
+    browser,
+    context: { viewport: { width: 920, height: 900 } },
+  });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id).href);
+  await page.getByRole("button", { name: "Deploy new version" }).waitFor();
+
+  const header = page.locator(".content .page-header");
+  const copy = header.getByRole("button", { name: "Copy Agent ID" });
+  const id = header.locator(".resource-id");
+  const status = header.locator(".page-meta-id").getByRole("status", { includeHidden: true });
+  // The write can fail after the reader selects the ID; preserve that selection.
+  const deferred = await page.evaluateHandle(() => {
+    const { promise, reject } = Promise.withResolvers<void>();
+    let written: string | undefined;
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText(text: string) {
+          written = text;
+          return promise;
+        },
+      },
+    });
+    return {
+      reject: () => reject(new DOMException("", "NotAllowedError")),
+      written: () => written,
+    };
+  });
+
+  await copy.focus();
+  await copy.press("Enter");
+  assert.equal(await deferred.evaluate((write) => write.written()), agent.id);
+  assert.equal(await status.textContent(), "", "the pending copy reports no success yet");
+  await id.selectText();
+  assert.equal(await page.evaluate(() => globalThis.document.getSelection()?.toString()), agent.id);
+  await deferred.evaluate((write) => write.reject());
+  await deferred.dispose();
+  await status.filter({ hasText: "Copy selection" }).waitFor();
+  assert.equal(
+    await page.evaluate(() => globalThis.document.getSelection()?.toString()),
+    agent.id,
+    "denial preserves the selected ID",
+  );
+  assert.equal(
+    await copy.evaluate((button) => document.activeElement === button),
+    true,
+    "the copy button keeps keyboard focus",
+  );
 });
 
 test("a phone keeps the Agent header compact and the Namespace focus outline in view", async (t) => {
