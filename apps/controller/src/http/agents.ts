@@ -539,21 +539,24 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       if (!workId) {
         throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
       }
-      const provisioning = await controller.transact(async (unit) => {
-        const retried = await controller.retryAgentProvisioning(
-          context.actorId,
-          namespaceId,
-          workId,
-        );
-        await unit.audit.append(
-          mutationEvent({
-            kind: "agent",
-            id: retried.provisioning.agentId ?? retried.provisioning.workId,
+      const provisioning = await controller.transact(
+        async (unit) => {
+          const retried = await controller.retryAgentProvisioning(
+            context.actorId,
             namespaceId,
-          }),
-        );
-        return retried.provisioning;
-      });
+            workId,
+          );
+          await unit.audit.append(
+            mutationEvent({
+              kind: "agent",
+              id: retried.provisioning.agentId ?? retried.provisioning.workId,
+              namespaceId,
+            }),
+          );
+          return retried.provisioning;
+        },
+        { readCommitted: true },
+      );
       reply.status(202).send({
         data: clientAgentProvisioning(provisioning, namespaceId),
         meta: { requestId: request.id },

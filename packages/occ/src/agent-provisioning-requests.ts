@@ -7,6 +7,7 @@ import {
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  gatewayImportExpiryGuidance,
   gatewayImportRequest,
   gatewayImportRetryExpired,
   requireGatewayPreviewCompute,
@@ -797,6 +798,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
   ): Promise<Readonly<ProvisionAgentResult>> {
     await authorizeProvisioningRequest(principalId, namespaceId);
     return transactions.transact(async (state) => {
+      await authority.holdAuthority(state);
       const namespace = await lockNamespace(state, namespaceId);
       const {
         record,
@@ -830,10 +832,11 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           "Provisioning cannot retry after cancellation or deployment handoff.",
         );
       }
-      const cleanupOnly = Boolean(
-        (gatewayRestoreExpired || record.progress.importCleanupOnly === true) &&
-        importConfigurationEffect(record),
-      );
+      const cleanupEffect =
+        gatewayRestoreExpired || record.progress.importCleanupOnly === true
+          ? importConfigurationEffect(record)
+          : undefined;
+      const cleanupOnly = cleanupEffect !== undefined;
       if (gatewayRestoreExpired && !cleanupOnly) {
         throw gatewayImportRetryExpired(record.agentId);
       }
@@ -847,7 +850,10 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         }
         await authorizeProvisioningRecord(state, principalId, record);
       }
-      if (record.status === "queued" || record.status === "running") {
+      const active = record.status === "queued" || record.status === "running";
+      // A confirmed empty reservation needs explicit permission even when this job
+      // is already scheduled. The repository serializes that grant with claiming.
+      if (active && !cleanupEffect?.reservationReceipt) {
         return Object.freeze({
           provisioning: provisioningProgress(record, observed, resourceValues.now()),
         });
@@ -859,7 +865,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         cleanupOnly,
       );
       const requestId = dependencies.requestAuditId();
-      if (requestId !== undefined) {
+      if (requestId !== undefined && !active) {
         await state.audit.append({
           id: `aud_${crypto.randomUUID()}`,
           installationId: dependencies.installationId,
@@ -984,9 +990,11 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       statusRead,
       admission = false,
       cleanupOnly = false,
+      terminalExpiryRead = false,
       replayOnly = false,
     }: {
       readonly cleanupOnly?: boolean;
+      readonly terminalExpiryRead?: boolean;
       readonly replayOnly?: boolean;
       readonly statusRead?: "status" | "retry";
       readonly admission?: boolean;
@@ -1025,12 +1033,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       );
     }
     const acceptedDrivers = asRecord(record.plan.drivers);
-    // A cleaned import keeps a terminal no-forward marker after the Driver receipt
-    // is consumed. Reading that result must not require a retired Source either.
-    const settledCleanupRead =
+    const importReadWithoutOutputs =
       (statusRead !== undefined || replayOnly) &&
       record.plan.gatewayRestore !== undefined &&
-      record.progress.importCleanupOnly === true &&
       record.completedPhase === "admitted" &&
       record.progress.pendingEffect === undefined &&
       record.progress.effectReceipt === undefined &&
@@ -1038,6 +1043,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       record.agentId === undefined &&
       record.configurationId === undefined &&
       record.revisionId === undefined;
+    // A cleaned import keeps its no-forward marker after the Driver receipt is consumed.
+    const settledCleanupRead =
+      importReadWithoutOutputs && record.progress.importCleanupOnly === true;
     if (cleanupOnly || settledCleanupRead) {
       const selected = settings.selectedDriver();
       if (
@@ -1083,6 +1091,21 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           configurationDriver.inspectExact === undefined))
     ) {
       throw new DependencyUnavailableError("The accepted provisioning Drivers are unavailable.");
+    }
+    if (
+      terminalExpiryRead &&
+      importReadWithoutOutputs &&
+      record.progress.importCleanupOnly === undefined &&
+      record.progress.importSender === undefined &&
+      plan.harnessAuth?.method === "credential_source"
+    ) {
+      // No write was sent. The original actor needs the saved result, not a usable
+      // Source or a new login. Check the exact grants without resolving the Sources.
+      rejectCrossNamespaceSecretSources(namespaceId, plan.configuration.secretBindings);
+      for (const source of provisioningSources(namespaceId, plan)) {
+        await authority.authorize(principalId, "operate", source);
+      }
+      return;
     }
     // Compute plan validation is admission for writes (replay, retry, the worker), like the
     // plugin policy below: a status read still reports the stored work after an Installation
@@ -1269,6 +1292,14 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     // authentication checks included, after its lifecycle checks.
     await authorizeProvisioningRecord(state, principalId, found.record, {
       ...(operation === "replay" ? { replayOnly: true } : { statusRead: operation }),
+      // A different failure does not become an expiry result as the job ages.
+      terminalExpiryRead:
+        operation !== "retry" &&
+        found.gatewayRestoreExpired === true &&
+        found.record.status === "failed" &&
+        found.work?.state === "failed_permanent" &&
+        found.work.reasonCode === "PROVISIONING_REJECTED" &&
+        asRecord(found.record.progress.error)?.message === gatewayImportExpiryGuidance(),
       cleanupOnly: Boolean(
         (found.gatewayRestoreExpired || found.record.progress.importCleanupOnly === true) &&
         importConfigurationEffect(found.record),

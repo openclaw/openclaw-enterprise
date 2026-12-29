@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
+import Type from "typebox";
 import { Check } from "typebox/value";
-import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
+import { ErrorResponse, Meta } from "../../packages/contracts/src/api/common.ts";
 import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
 } from "../../packages/contracts/src/api/resources.ts";
+import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { PostgresWorkQueue } from "../../packages/occ/src/index.ts";
+import { signInToControllerApp } from "../helpers/auth-session.ts";
 import { assertApiError } from "../helpers/api-error.ts";
+import { controllerIAMConfiguration } from "../helpers/default-users-iam.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { makeWorkDue } from "../helpers/postgres-worker-revision-queue.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -35,6 +40,7 @@ async function admitted(
   leaseDurationMs = 30_000,
   retentionSeconds = 10,
   gatewayClient?: ReturnType<typeof workspaceGatewayClient>,
+  retryMemberNamespace?: string,
 ) {
   const backend = await importStorage(t);
   const openShell = await openShellDelivery(t, true, gatewayClient);
@@ -47,6 +53,19 @@ async function admitted(
   const fixture = await createFixture(t, {
     openShell,
     computeDriver: compute,
+    ...(retryMemberNamespace && {
+      iam: controllerIAMConfiguration({
+        roles: [{ id: "provisioner", permissions: ["agent:create", "configuration:create"] }],
+        defaultUserGroups: ["provisioners"],
+        roleBindings: [
+          {
+            group: "provisioners",
+            role: "provisioner",
+            scope: { namespace: retryMemberNamespace },
+          },
+        ],
+      }),
+    }),
     leaseDurationMs,
     ...(unsupported ? {} : { configurationDriver: backend.driver }),
     stopWorkerAfter(e) {
@@ -57,7 +76,7 @@ async function admitted(
       return false;
     },
   });
-  const { id: ns } = await fixture.bootstrapNamespace();
+  const { id: ns } = await fixture.bootstrapNamespace(retryMemberNamespace);
   backend.bind(ns);
   const sourceId = await createModelSource(fixture, ns, "openai");
   const actorId = await fixture.administratorPrincipalId();
@@ -169,6 +188,7 @@ async function admitted(
   };
   return {
     backend,
+    compute,
     fixture,
     ns,
     workId,
@@ -407,8 +427,8 @@ test("expired import never publishes after a delayed backend reservation", optio
 // Let the original dispatch budget pass on the database clock while heartbeat
 // renewal keeps the same sender live. Return the actual successful POST reply:
 // the sender can now attest it never issued a PUT. No database evidence is edited.
-async function confirmedReservation(t: TestContext) {
-  const f = required(await admitted(t, false, 3_000, 120));
+async function reservationInBackoff(t: TestContext, retryMemberNamespace?: string) {
+  const f = required(await admitted(t, false, 3_000, 120, undefined, retryMemberNamespace));
   f.backend.faults.reserved = async () => {
     const { rows } = await f.fixture.pool.query<{ at: string }>(
       "SELECT lease_expires_at::text AS at FROM occ.controller_work WHERE idempotency_key=$1 AND state='claimed'",
@@ -438,6 +458,14 @@ async function confirmedReservation(t: TestContext) {
   assert.equal(first.record.progress.effectReceipt, undefined, "the document was never published");
   assert.equal(first.record.progress.importCleanupOnly, true);
   assert.equal(await f.held(), true);
+  assert.equal(first.work?.state, "queued");
+  assert.equal(first.work?.attemptCount, 1);
+  assert.equal(Object.hasOwn(pending, "cleanupRequested"), false);
+  return { f, first, pending, receipt };
+}
+
+async function confirmedReservation(t: TestContext) {
+  const { f, first, pending, receipt } = await reservationInBackoff(t);
   // Automatic claims cannot delete this reservation or start a fresh create.
   let held = first;
   for (let attempt = 2; attempt <= 3 && held.work?.state === "queued"; attempt++) {
@@ -518,6 +546,170 @@ test(
     await f.finished();
     assert.equal(f.calls("DELETE").length, 0);
     assert.equal(f.calls("POST").length, 1);
+    assert.equal(f.calls("PUT").length, 0);
+  },
+);
+
+test(
+  "only the initiator can authorize confirmed reservation cleanup during backoff",
+  options,
+  async (t) => {
+    const { f, first, pending } = await reservationInBackoff(
+      t,
+      `agent-provisioning-${randomUUID().slice(0, 8)}`,
+    );
+    // The copied Role administers only the Installation. The account also joins
+    // the Group that may create Agents and Configurations in this Namespace.
+    const roles = await f.fixture.pool.query<{ role_id: string }>(
+      `SELECT role_id FROM occ.iam_access_bindings WHERE identity_subject_id=$1
+       AND namespace_id IS NULL AND resource_kind IS NULL`,
+      [first.record.actorId],
+    );
+    assert.equal(roles.rows.length, 1);
+    const credentials = { email: `retry-${randomUUID()}@example.test`, password: randomUUID() };
+    const created = await f.fixture.request("POST", "/api/auth/accounts", {
+      body: { ...credentials, roleId: required(roles.rows[0]).role_id },
+    });
+    assert.equal(created.status, 201);
+    const { principalId } = f.fixture.readResponse(
+      Type.Object({ data: Type.Object({ principalId: Type.String() }), meta: Meta }),
+      created,
+    ).data;
+    assert.notEqual(principalId, first.record.actorId);
+    const session = await signInToControllerApp(f.fixture.app, credentials);
+    const iam = new NativeIAMDriver(f.fixture.state);
+    for (const kind of ["agent", "configuration"] as const) {
+      const decision = await iam.authorize({
+        principalId,
+        action: "create",
+        resource: { kind, id: f.ns, namespaceId: f.ns },
+      });
+      assert.equal(decision.allowed, true, `the noninitiator must have ${kind}:create here`);
+    }
+    const denied = await f.fixture.request("POST", f.url + "/retry", { session });
+    assertApiError(denied, 403, "FORBIDDEN");
+    assert.equal(
+      provisioningError(denied).message,
+      "Only the initiating actor can retry provisioning.",
+    );
+    assert.deepEqual(await f.job(), first);
+
+    const accepted = await f.retry();
+    assert.equal(accepted.status, 202);
+    assert.equal(
+      f.fixture.readResponse(AgentProvisioningStatusResponse, accepted).data.workId,
+      f.workId,
+    );
+    const pinned = await f.job();
+    const authorized = readPendingEffect(pinned.record.progress.pendingEffect);
+    assert.equal(
+      "cleanupRequested" in authorized && authorized.cleanupRequested === true,
+      true,
+      "an accepted backoff retry must persist cleanup permission for the confirmed reservation",
+    );
+    assert.deepEqual(authorized, { ...pending, cleanupRequested: true });
+    assert.equal(pinned.record.progress.importCleanupOnly, true);
+    assert.equal(pinned.record.progress.effectReceipt, undefined);
+    assert.deepEqual(pinned.work, first.work);
+    await f.fixture.restartApi();
+    assert.equal((await f.retry()).status, 202);
+    assert.deepEqual(
+      await f.job(),
+      pinned,
+      "a duplicate retry must leave the original grant and backoff intact",
+    );
+
+    const original = required([...f.backend.maps.values()][0]);
+    await f.pass();
+    await f.finished();
+    assert.equal(f.backend.maps.size, 0);
+    assert.deepEqual(
+      f.calls("DELETE").map((r) => (r.body as { preconditions: object }).preconditions),
+      [{ uid: original.metadata?.uid, resourceVersion: original.metadata?.resourceVersion }],
+    );
+    assert.equal(f.calls("POST").length, 1);
+    assert.equal(f.calls("PUT").length, 0);
+  },
+);
+
+test(
+  "a racing worker claim refuses reservation cleanup permission and cancellation stays terminal",
+  options,
+  async (t) => {
+    const { f, pending } = await reservationInBackoff(t);
+    const holder = await f.fixture.pool.connect();
+    let retry: ReturnType<typeof f.retry> | undefined;
+    let claimed: Awaited<ReturnType<PostgresWorkQueue["claim"]>>;
+    let committed = false;
+    try {
+      await holder.query("BEGIN");
+      // Select this job ahead of unrelated queued maintenance without changing
+      // any other job. The production queue still grants the claim itself.
+      const due = await holder.query(
+        `UPDATE occ.controller_work SET available_at = (
+           SELECT min(available_at) - interval '1 second' FROM occ.controller_work
+         ) WHERE idempotency_key=$1 AND state='queued'`,
+        [f.workId],
+      );
+      assert.equal(due.rowCount, 1);
+      claimed = required(await new PostgresWorkQueue(holder, { leaseDurationMs: 60_000 }).claim());
+      assert.equal(claimed.idempotencyKey, f.workId);
+      // The API still sees the committed backoff. Don't release the real claim
+      // until another PostgreSQL connection is waiting for our transaction's lock.
+      retry = f.retry();
+      let answered = false;
+      const noteAnswer = () => {
+        answered = true;
+      };
+      void retry.then(noteAnswer, noteAnswer);
+      await waitFor("retry to wait on the claimant", async () => {
+        assert.equal(answered, false, "Retry returned before the racing claim committed");
+        const waiting = await holder.query(
+          "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+        );
+        return waiting.rowCount ? true : undefined;
+      });
+      await holder.query("COMMIT");
+      committed = true;
+      const refused = await retry;
+      assertApiError(refused, 409, "RESOURCE_CONFLICT");
+      assert.equal(
+        provisioningError(refused).message,
+        "A worker holds this provisioning claim. Retry cleanup after the attempt finishes.",
+      );
+      const live = await f.job();
+      assert.equal(live.work?.state, "claimed");
+      assert.equal(live.work.claimToken, claimed.claimToken);
+      assert.deepEqual(live.work.leaseExpiresAt, claimed.leaseExpiresAt);
+      assert.equal(live.work.attemptCount, claimed.attemptCount);
+      assert.deepEqual(live.record.progress.pendingEffect, pending);
+    } finally {
+      try {
+        if (committed && claimed) {
+          const claim = claimed;
+          await f.fixture.state.transact((unit) =>
+            unit.provisioning.cancel(claim, {
+              code: "PROVISIONING_CANCELLED",
+              message: "Cancelled the claimed import before cleanup.",
+            }),
+          );
+        } else {
+          await holder.query("ROLLBACK");
+        }
+      } finally {
+        holder.release();
+        await retry;
+      }
+    }
+    const cancelled = await f.job();
+    assert.equal(cancelled.record.status, "cancelled");
+    assert.equal(cancelled.work?.reasonCode, "PROVISIONING_CANCELLED");
+    assertApiError(await f.retry(), 409, "RESOURCE_CONFLICT");
+    assert.deepEqual(await f.job(), cancelled);
+    assert.deepEqual(cancelled.record.progress.pendingEffect, pending);
+    assert.equal(await f.held(), true);
+    assert.equal(f.backend.maps.size, 1);
+    assert.equal(f.calls("DELETE").length, 0);
     assert.equal(f.calls("PUT").length, 0);
   },
 );
@@ -845,7 +1037,6 @@ async function retiredSourceCleanup(t: TestContext, operation: "status" | "repla
     (await f.fixture.request("POST", "/api/auth/accounts", { body: credentials })).status,
     201,
   );
-  const { signInToControllerApp } = await import("../helpers/auth-session.ts");
   const session = await signInToControllerApp(f.fixture.app, credentials);
   assertApiError(await f.fixture.request("GET", f.url, { session }), 403, "FORBIDDEN");
   assertApiError(
@@ -886,5 +1077,297 @@ test(
   options,
   async (t) => {
     await retiredSourceCleanup(t, "replay");
+  },
+);
+
+// OCC, the worker and both queue rows are real. Only Compute's credential write
+// and status response use the file's controlled external transport.
+async function inspectExpiredTransport(
+  t: TestContext,
+  observation: "absent" | "unavailable" | "configured",
+) {
+  const f = required(await admitted(t));
+  const write = f.compute.provisionAgentRuntimeCredentials.bind(f.compute);
+  const inspect = f.compute.getAgentRuntimeCredentialStatus.bind(f.compute);
+  let writes = 0;
+  let writeTarget: string | undefined;
+  f.compute.provisionAgentRuntimeCredentials = async (binding, input) => {
+    writes++;
+    writeTarget = binding.agent.id;
+    if (observation !== "absent") {
+      await write(binding, input);
+    }
+    // OCC cannot distinguish a failed send from a stored write with a lost reply.
+    throw new Error("Test transport did not acknowledge the write.");
+  };
+  const first = await f.pass();
+  const agentId = required(first.record.agentId);
+  f.fixture.cancelProvisioningAtTeardown(f.ns, agentId);
+  const original = readPendingEffect(first.record.progress.pendingEffect);
+  assert.ok(original.owner);
+  assert.equal(first.gatewayRestoreExpired, undefined);
+  assert.equal(writeTarget, agentId);
+  assert.partialDeepStrictEqual(original, { kind: "transport", targetId: agentId });
+  assert.equal(first.record.progress.effectReceipt, undefined);
+  assert.equal(first.work?.state, "queued");
+  assert.equal(first.work?.attemptCount, 1);
+  await f.expire();
+  let reads = 0;
+  let exactRead = false;
+  f.compute.getAgentRuntimeCredentialStatus = async (binding) => {
+    reads++;
+    exactRead = binding.namespace.id === f.ns && binding.agent.id === agentId;
+    if (observation === "unavailable") {
+      throw new Error("Test transport status is unavailable.");
+    }
+    return inspect(binding);
+  };
+  const after = await f.pass();
+  assert.equal(reads, 1);
+  assert.equal(exactRead, true);
+  assert.equal(after.gatewayRestoreExpired, true);
+  assert.equal(writes, 1);
+  assert.equal(after.work?.attemptCount, 2);
+  assert.equal(after.record.revisionId, undefined);
+  assert.deepEqual(readPendingEffect(after.record.progress.pendingEffect), original);
+  if (observation === "configured") {
+    assert.deepEqual(after.record.progress.effectReceipt, {
+      kind: "transport",
+      owner: original.owner,
+      targetId: agentId,
+    });
+  } else {
+    assert.equal(after.record.progress.effectReceipt, undefined);
+    assert.equal(await f.held(), true);
+  }
+  if (after.work?.state === "queued") {
+    assert.partialDeepStrictEqual(after.record.progress, {
+      error: { code: "PROVISIONING_OUTCOME_UNKNOWN" },
+    });
+  }
+  assert.equal(
+    after.work?.state,
+    "failed_permanent",
+    "an expired inspected transport must not retry the import",
+  );
+  assert.equal(after.work.reasonCode, "PROVISIONING_REJECTED");
+  assert.equal(after.record.status, "failed");
+  assert.equal(after.record.agentId, agentId);
+  assert.equal(after.record.configurationId, first.record.configurationId);
+  assert.equal(await f.held(), observation !== "configured");
+  assert.deepEqual(
+    await f.fixture.state.read((s) => s.revisions.listRevisionMetadata(f.ns, agentId)),
+    [],
+  );
+  const status = await f.status();
+  const retry = await f.retry();
+  assertApiError(retry, 409, "RESOURCE_CONFLICT");
+  assert.equal(status.workId, f.workId);
+  assert.equal(status.agentId, agentId);
+  const guidance =
+    "The Gateway import job deadline has passed. Delete the retained Agent before reusing its name, or choose a different name. Obtain a new preview and submit it with a new request ID.";
+  assert.deepEqual(status.error, { code: "PROVISIONING_REJECTED", message: guidance });
+  assert.equal(provisioningError(retry).message, guidance);
+  assert.deepEqual(await f.job(), after);
+}
+
+test(
+  "expired import retains an unconfigured pending transport without a third attempt",
+  options,
+  async (t) => {
+    await inspectExpiredTransport(t, "absent");
+  },
+);
+
+test(
+  "expired import retains an unreadable pending transport without a third attempt",
+  options,
+  async (t) => {
+    await inspectExpiredTransport(t, "unavailable");
+  },
+);
+
+test(
+  "expired import records its exact confirmed transport without resending or handing off",
+  options,
+  async (t) => {
+    await inspectExpiredTransport(t, "configured");
+  },
+);
+
+async function retiredSourceBeforeWrite(t: TestContext, operation: "status" | "replay") {
+  const f = required(await admitted(t, false, undefined, undefined, workspaceGatewayClient()));
+  await f.expire();
+  const terminal = await f.pass();
+  await f.finished();
+  assert.equal(terminal.record.status, "failed");
+  assert.equal(terminal.record.progress.importCleanupOnly, undefined);
+  assert.equal(terminal.record.progress.importSender, undefined);
+  assert.equal(f.calls("POST").length, 0);
+  const before = await f.status();
+  assert.equal(before.workId, f.workId);
+  assert.deepEqual(before.error, {
+    code: "PROVISIONING_REJECTED",
+    message:
+      "The Gateway import job deadline has passed. Obtain a new preview and submit it with a new request ID.",
+  });
+  const removed = await f.fixture.request(
+    "DELETE",
+    `/namespaces/${f.ns}/credential-sources/${f.sourceId}`,
+  );
+  assert.equal(removed.status, 204);
+  assert.equal(
+    await f.fixture.state.read((s) => s.credentialSources.findCredentialSource(f.ns, f.sourceId)),
+    undefined,
+  );
+
+  const response =
+    operation === "status"
+      ? await f.fixture.request("GET", f.url)
+      : await f.fixture.request("POST", f.provision, { body: f.body });
+  if (response.status === 409) {
+    assertApiError(response, 409, "RESOURCE_CONFLICT");
+    assert.equal(
+      provisioningError(response).message,
+      `Credential source ${f.sourceId}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`,
+    );
+  }
+  if (operation === "status") {
+    assert.equal(response.status, 200, "terminal before-write GET returns the saved expiry");
+    assert.deepEqual(
+      f.fixture.readResponse(AgentProvisioningStatusResponse, response).data,
+      before,
+    );
+  } else {
+    assert.equal(response.status, 202, "terminal before-write replay returns the saved expiry");
+    assert.deepEqual(
+      f.fixture.readResponse(AgentProvisioningResponse, response).data.provisioning,
+      before,
+    );
+    const changed = await f.fixture.request("POST", f.provision, {
+      body: { ...f.body, optionIds: ["omit:2"] },
+    });
+    assertApiError(changed, 409, "RESOURCE_CONFLICT");
+    assert.equal(
+      provisioningError(changed).message,
+      "The Agent provisioning request ID has a different plan.",
+    );
+  }
+  assertApiError(await f.retry(), 409, "RESOURCE_CONFLICT");
+  assert.deepEqual(await f.job(), terminal);
+  assert.deepEqual(await storedProvisioningCounts(f.fixture.pool, f.ns), { jobs: 1, agents: 0 });
+  assert.equal(f.calls("POST").length, 0);
+  assert.equal(f.compute.calls.length, 0);
+}
+
+test(
+  "initiator reads an import expired before its first write after Source retirement",
+  options,
+  async (t) => {
+    await retiredSourceBeforeWrite(t, "status");
+  },
+);
+
+test(
+  "initiator replays an import expired before its first write after Source retirement",
+  options,
+  async (t) => {
+    await retiredSourceBeforeWrite(t, "replay");
+  },
+);
+
+// Both credential methods are optional on Compute. Start with both so that real HTTP admission,
+// Configuration publication and transport dispatch succeed up to the lost acknowledgment. A
+// later worker can then see the same Driver identity without one of the original capabilities.
+async function expiredTransportWithoutCapability(t: TestContext, failure: "resolution" | "status") {
+  const f = required(await admitted(t));
+  const write = f.compute.provisionAgentRuntimeCredentials.bind(f.compute);
+  f.compute.provisionAgentRuntimeCredentials = async (binding, input) => {
+    await write(binding, input);
+    throw new Error("Test transport acknowledgment unavailable.");
+  };
+  const first = await f.pass();
+  const agentId = required(first.record.agentId);
+  f.fixture.cancelProvisioningAtTeardown(f.ns, agentId);
+  const original = readPendingEffect(first.record.progress.pendingEffect);
+  assert.ok(original.owner);
+  assert.partialDeepStrictEqual(original, { kind: "transport", targetId: agentId });
+  assert.equal(first.record.progress.effectReceipt, undefined);
+  assert.equal(first.work?.state, "queued");
+  assert.equal(first.work.attemptCount, 1);
+  assert.equal(first.gatewayRestoreExpired, undefined);
+  await f.expire();
+
+  const method =
+    failure === "resolution"
+      ? "provisionAgentRuntimeCredentials"
+      : "getAgentRuntimeCredentialStatus";
+  const capability = required(Object.getOwnPropertyDescriptor(f.compute, method));
+  let after: Awaited<ReturnType<typeof f.pass>>;
+  try {
+    // Shadow the Kubernetes prototype as well as the fixture's own method.
+    Object.defineProperty(f.compute, method, { value: undefined });
+    after = await f.pass();
+  } finally {
+    Object.defineProperty(f.compute, method, capability);
+  }
+  assert.equal(after.gatewayRestoreExpired, true);
+  const work = required(after.work);
+  assert.equal(work.attemptCount, 2);
+  assert.deepEqual(readPendingEffect(after.record.progress.pendingEffect), original);
+  assert.equal(after.record.progress.effectReceipt, undefined);
+  assert.equal(after.record.agentId, agentId);
+  assert.equal(after.record.configurationId, first.record.configurationId);
+  assert.equal(after.record.revisionId, undefined);
+  assert.equal(await f.held(), true);
+  assert.deepEqual(f.compute.calls, [
+    { operation: "provisionAgentRuntimeCredentials", agentId, input: {} },
+  ]);
+  if (work.state === "queued") {
+    assert.partialDeepStrictEqual(after.record.progress, {
+      error: { code: "PROVISIONING_OUTCOME_UNKNOWN" },
+    });
+  }
+  if (failure === "resolution") {
+    assert.equal(
+      work.state,
+      "failed_permanent",
+      "transport resolver failure cannot mask import expiry",
+    );
+  } else {
+    assert.equal(
+      work.state,
+      "failed_permanent",
+      "absent transport status method cannot mask import expiry",
+    );
+  }
+  assert.equal(work.reasonCode, "PROVISIONING_REJECTED");
+  assert.equal(after.record.status, "failed");
+  const status = await f.status();
+  const retry = await f.retry();
+  assertApiError(retry, 409, "RESOURCE_CONFLICT");
+  assert.equal(status.workId, f.workId);
+  assert.deepEqual(status.error, {
+    code: "PROVISIONING_REJECTED",
+    message:
+      "The Gateway import job deadline has passed. Delete the retained Agent before reusing its name, or choose a different name. Obtain a new preview and submit it with a new request ID.",
+  });
+  assert.equal(provisioningError(retry).message, required(status.error).message);
+  assert.deepEqual(await f.job(), after);
+}
+
+test(
+  "expired import keeps its pending transport when Compute cannot resolve provisioning support",
+  options,
+  async (t) => {
+    await expiredTransportWithoutCapability(t, "resolution");
+  },
+);
+
+test(
+  "expired import keeps its pending transport when Compute has no status method",
+  options,
+  async (t) => {
+    await expiredTransportWithoutCapability(t, "status");
   },
 );
