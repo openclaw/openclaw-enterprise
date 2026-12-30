@@ -17,6 +17,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
 )
 
 type workspaceManifest struct {
@@ -57,8 +59,14 @@ type reviewEntry struct {
 }
 
 type reviewArchiveIndex struct {
-	entries   map[string]reviewEntry
-	nameBytes int
+	entries    map[string]reviewEntry
+	nameBytes  int
+	protected  bool
+	hasUnicode bool
+}
+
+func nonASCIIPath(name string) bool {
+	return strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0
 }
 
 func (index *reviewArchiveIndex) add(h *tar.Header) error {
@@ -83,17 +91,23 @@ func (index *reviewArchiveIndex) add(h *tar.Header) error {
 	if name == "." || name == "" || path.IsAbs(name) || path.Clean(name) != name || strings.Count(name, "/") > 31 {
 		return errWorkspacePath
 	}
-	// Restrict this portable POSIX subset rather than reinterpret Unicode,
-	// Windows aliases, control characters, or trailing spaces at a destination.
+	// Keep the portable component and byte limits, including for omitted members.
 	for part := range strings.SplitSeq(name, "/") {
 		if part == ".." || len(part) > 255 || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
 			return errWorkspacePath
 		}
 		for _, c := range part {
-			if c < 0x20 || c > 0x7e || c == '\\' || c == ':' {
+			if c < 0x20 || c == 0x7f || c == '\\' || c == ':' {
 				return errWorkspacePath
 			}
 		}
+	}
+	if nonASCIIPath(name) {
+		if !index.protected || !validImportReviewPath(name) {
+			return errWorkspacePath
+		}
+		// These names are provisional until the manifest establishes ownership.
+		index.hasUnicode = true
 	}
 	key := strings.ToLower(name)
 	if _, exists := index.entries[key]; exists {
@@ -104,10 +118,45 @@ func (index *reviewArchiveIndex) add(h *tar.Header) error {
 	return nil
 }
 
+// The default workspace must own every non-ASCII member. Manifest declarations
+// only narrow the index here; opening or transferring bytes still needs stock
+// verification of the same staged archive.
+func (index *reviewArchiveIndex) checkUnicodeMembers(manifestName string, data []byte) error {
+	var m workspaceManifest
+	if json.Unmarshal(data, &m) != nil || m.Root+"/manifest.json" != manifestName {
+		return errWorkspaceLayout
+	}
+	if err := index.checkLayout(m, true); err != nil {
+		return err
+	}
+	root := m.payload(m.Paths.Workspaces[0]) + "/"
+	if nonASCIIPath(root) {
+		return errWorkspacePath
+	}
+	// The original lower-case index and exact directory checks still apply.
+	// Also reject full Unicode case aliases across regular files and directories.
+	fold := cases.Fold()
+	seen := make(map[string]bool, len(index.entries))
+	for _, e := range index.entries {
+		key := fold.String(e.name)
+		if seen[key] || (nonASCIIPath(e.name) && !strings.HasPrefix(e.name, root)) {
+			return errWorkspacePath
+		}
+		seen[key] = true
+	}
+	// Configuration fragments are not omitted workspace data.
+	for _, row := range m.Skipped {
+		if row.Kind == "config" && nonASCIIPath(row.Source) {
+			return errWorkspacePath
+		}
+	}
+	return nil
+}
+
 // The pinned producer includes the default state asset and records its workspace
 // as skipped(reason=covered). coveredBy is a display label, not an archive path.
-// The shared verified snapshot has already excluded PostgreSQL captures.
-func (index *reviewArchiveIndex) checkLayout(m workspaceManifest, resolvedIncludes bool) error {
+// All import modes require the verified snapshot to exclude PostgreSQL captures.
+func (index *reviewArchiveIndex) checkLayout(m workspaceManifest, allowConfigRows bool) error {
 	state := m.Paths.State
 	workspace, agent := state+"/workspace", state+"/agents/main/agent"
 	if m.Schema != 1 || (m.Platform != "linux" && m.Platform != "darwin") || !m.Options.IncludeWorkspace ||
@@ -148,9 +197,9 @@ func (index *reviewArchiveIndex) checkLayout(m workspaceManifest, resolvedInclud
 				return errWorkspaceLayout
 			}
 		case "config":
-			// Only activation can corroborate these rows against the verified
-			// archive using readArchivedIncludes. Offline review stays strict.
-			if !resolvedIncludes {
+			// Transfer preflight does not interpret includes. Activation must
+			// corroborate these rows with readArchivedIncludes; offline review refuses.
+			if !allowConfigRows {
 				return errWorkspaceLayout
 			}
 		case "state", "credentials":

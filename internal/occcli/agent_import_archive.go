@@ -133,9 +133,10 @@ func inspectImportSnapshot(ctx context.Context, archive string, index *reviewArc
 		return "", err
 	}
 	// Scan the expanded stream before the verifier can spool SQLite files.
-	// Interpret only the manifest from the copy that passes verification.
+	// Use manifest data for preparation only after the same copy passes verification.
 	var manifest gatewayArchiveHeader
 	if index != nil {
+		index.protected = protected
 		if err := os.Chmod(staged, 0400); err != nil {
 			return "", errors.New("cannot protect the staged workspace backup")
 		}
@@ -143,6 +144,9 @@ func inspectImportSnapshot(ctx context.Context, archive string, index *reviewArc
 	manifestName, manifestData, err := readIndexedGatewayEntry(ctx, staged, index, func(name string) bool {
 		return strings.Count(name, "/") == 1 && path.Base(name) == "manifest.json"
 	})
+	if err == nil && index != nil && index.hasUnicode {
+		err = index.checkUnicodeMembers(manifestName, manifestData)
+	}
 	if err != nil {
 		return "", fmt.Errorf("OpenClaw could not verify the backup: local archive check failed: %w", err)
 	}

@@ -323,7 +323,8 @@ export async function verifyGatewayImportSourceOutput(options) {
 
   // Recover our Source from the confirmed private receipt even on a CLI killed
   // by SIGPIPE. Never delete by name alone or trust an ID printed on stderr.
-  let ledger, events;
+  let ledger;
+  let events;
   try {
     ledger = await readEnrollmentReceipt(receipt);
     events = ledger

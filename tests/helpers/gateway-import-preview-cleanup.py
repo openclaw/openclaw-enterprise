@@ -6,10 +6,12 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import uuid
@@ -22,6 +24,19 @@ name_conflict = "An Agent with this name already exists in this Namespace. Choos
 apply_cases = ("include-activate", "include-decline", "include-decline-apply", "include-file-digest",
                "include-archive-digest", "include-file-size", "include-json5", "include-layout",
                "apply-name-conflict")
+
+
+# A single captured archive can be reused with two CLI binaries. Keep fixture
+# expectations independent of the CLI and of the peer's response.
+member_cases = {"member-upload": "clean", "member-activate": "include-activate",
+                "member-wrong-archive": "include-archive-digest", "member-wrong-file": "include-file-digest",
+                "member-decline": "include-decline", "member-offline": "offline",
+                "member-cancel-upload": "decline-upload", "member-unsafe-option": "ineligible-option"}
+member_instruction = b"Use the captured instructions for this review."
+omitted_members = {"notes/café.txt": b"Private note omitted from review.",
+                   "notes/équipe/plan.txt": b"Private plan omitted from review."}
+index_refusal = (b"Error: OpenClaw could not verify the backup: local archive check failed: "
+                 b"workspace review refuses unsupported, duplicate or conflicting archive paths and entry types")
 
 
 # Each component fits a POSIX filename. The complete NFC path is 1,024 code
@@ -119,6 +134,42 @@ def assert_work_result(rc, stdout, diagnostic, *, sink, fmt, reply, request, wor
                    (b"/dev/stdout", os.fsencode(os.devnull), b"bad file descriptor", b"broken pipe", b"http://", b"https://"))
 
 
+def create_member_archive(root):
+    """Create once in a caller-owned private directory; never rewrite the stock tar."""
+    archive = root / "members.tar.gz"
+    assert root.is_dir() and not archive.exists()
+    def stock(home, *args):
+        return subprocess.run(["openclaw", *args], cwd=home,
+                              env={"PATH": os.environ["PATH"], "HOME": str(home), "OPENCLAW_HOME": str(home)},
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=90).stdout
+
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        home = Path(tmp)
+        stock(home, "setup", "--baseline")
+        workspace = home / ".openclaw" / "workspace"
+        if workspace.exists():
+            shutil.rmtree(workspace)
+        for name, content in {"AGENTS.md": member_instruction, **omitted_members}.items():
+            dest = workspace / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(content)
+        stock(home, "backup", "create", "--verify", "--output", archive)
+    # The original state is gone. Check the archive independently, then confirm
+    # that its regular workspace members really contain the two kinds of data.
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        report = json.loads(stock(Path(tmp), "backup", "verify", archive, "--json"))
+        assert report["ok"] is True and report["sqliteInventoryVerified"] is True and report["symlinkCount"] == 0
+    with tarfile.open(archive, "r:gz") as capture:
+        manifest, = (m for m in capture if m.name.count("/") == 1 and m.name.endswith("/manifest.json"))
+        spec = json.load(capture.extractfile(manifest))
+        ws, = spec["paths"]["workspaceDirs"]
+        prefix = spec["archiveRoot"] + "/payload/posix" + ws + "/"
+        for name, content in {"AGENTS.md": member_instruction, **omitted_members}.items():
+            member = capture.getmember(prefix + name)
+            assert member.isfile() and capture.extractfile(member).read() == content
+    return archive
+
+
 def stock_instructions(root, cases):
     """Capture only disposable stock state; the CLI cannot consult the source after capture."""
     home = root / "stock-home"
@@ -161,6 +212,10 @@ def stock_instructions(root, cases):
 
 
 def verify(occ, archive, case, instruction=None):
+    member_case = case in member_cases
+    if member_case:
+        case = member_cases[case]
+        instruction = member_instruction
     assert os.geteuid() != 0, "cleanup permission proof requires an unprivileged user"
     assert 0 < archive.stat().st_size <= 16 << 20, "use the small disposable stock backup"
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -170,7 +225,7 @@ def verify(occ, archive, case, instruction=None):
     route = "/namespaces/" + namespace + "/agents/import-preview"
     requests = []
     action, sink, fmt, work_reply = work_cases.get(case, (None, "ok", "json", "matched"))
-    applying = case in apply_cases or action is not None
+    applying = case in apply_cases or action is not None or case == "ineligible-option"
     work = "agent-provisioning:" + uuid.uuid4().hex
     provision = "/namespaces/" + namespace + "/agents/provision"
     posts = []
@@ -182,12 +237,21 @@ def verify(occ, archive, case, instruction=None):
 
     inventory = []
     activation = case.startswith("include-")
-    if activation:
+    if activation or member_case:
         file_digest = hashlib.sha256(instruction).hexdigest()
         inventory = [{"path": "AGENTS.md", "size": len(instruction) + (case == "include-file-size"),
                       "sha256": "0" * 64 if case == "include-file-digest" else file_digest,
                       "options": [{"action": "omit", "optionId": "skip"},
                                   {"action": "activate", "destination": "AGENTS.md", "optionId": "enable"}]}]
+    option_ids = ["enable"] if activation else []
+    if member_case:
+        for i, (name, data) in enumerate(omitted_members.items()):
+            omit_id = f"omit-{i}"
+            inventory.append({"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                              "options": [{"action": "omit", "optionId": omit_id}]})
+            option_ids.append(omit_id)
+        if case == "ineligible-option":
+            inventory[1]["options"].append({"action": "activate", "destination": inventory[1]["path"], "optionId": "invalid"})
     if case in path_cases:
         inventory = [{"path": path_cases[case], "size": 0, "sha256": hashlib.sha256(b"").hexdigest(),
                       "options": [{"action": "omit", "optionId": "skip"}]}]
@@ -230,7 +294,7 @@ def verify(occ, archive, case, instruction=None):
                 posted = self.rfile.read(int(self.headers["Content-Length"]))
                 body = json.loads(posted)
                 assert body == {"kind": "gatewayImport", "requestId": body["requestId"], "previewId": preview,
-                                "inventoryDigest": inventory_digest, "optionIds": ["enable"] if activation else [], "development": False}
+                                "inventoryDigest": inventory_digest, "optionIds": option_ids, "development": False}
                 assert json.loads(receipt.read_bytes())["request"] == body
                 if case == "apply-name-conflict":
                     self.reply(409, {"error": {"code": "RESOURCE_CONFLICT", "message": name_conflict}})
@@ -301,6 +365,8 @@ def verify(occ, archive, case, instruction=None):
                "agent", "import", "--archive", archive, "--name", target["name"],
                "--model", target["model"], "--source-id", target["sourceId"]]
         receipt = root / "receipt.json"
+        if case == "offline":
+            cmd = cmd[:cmd.index("--archive")] + ["--review-workspace", "--archive", archive]
         if applying:
             cmd = cmd[:cmd.index("--archive")] + ["--apply", preview, "--receipt", receipt]
             if activation:
@@ -311,10 +377,37 @@ def verify(occ, archive, case, instruction=None):
             sink = "pipe"
         child = start_cli(stack, cmd, root, scratch, slave, slave, stdout_sink(stack, "ok" if action == "resume" else sink))
         terminal = bytearray()
+        def drain_terminal():
+            while select.select([master], [], [], 0)[0]:
+                terminal.extend(os.read(master, 8192))
+                assert len(terminal) <= 65536
+
+        def assert_member_privacy(data):
+            for name, content in omitted_members.items():
+                for part in name.split("/"):
+                    if not part.isascii():
+                        assert all(spelling not in data for spelling in
+                                   (part.encode(), part.encode("unicode_escape"), json.dumps(part)[1:-1].encode()))
+                assert content not in data
+
         def prompt(pattern, message):
             deadline = time.monotonic() + 60
             while not (match := re.search(pattern, terminal)):
-                assert time.monotonic() < deadline and child.poll() is None, message
+                exited = child.poll() is not None
+                if member_case and case in ("clean", "include-activate") and exited:
+                    # Emit a discriminating red marker only for the signed parent's
+                    # exact failure, after checking the request and disclosure boundary.
+                    drain_terminal()
+                    out, _ = child.communicate()
+                    assert child.returncode == 1 and not out and terminal.splitlines()[-1:] == [index_refusal], message
+                    assert b"Type UPLOAD " not in terminal and b"Type ACTIVATE " not in terminal and b"Type APPLY " not in terminal
+                    assert requests == ([route + "/" + preview] if applying else [])
+                    assert not posts and not receipt.exists() and not select.select([server], [], [], 0)[0]
+                    assert not list(scratch.iterdir()) and member_instruction not in terminal
+                    assert_member_privacy(terminal)
+                    label = "ACTIVATION_GET_ONLY" if applying else "UPLOAD_NO_REQUEST"
+                    raise AssertionError("MEMBER_INDEX_" + label + ": exit=1; " + index_refusal.decode())
+                assert time.monotonic() < deadline and not exited, message
                 if select.select([master], [], [], 0.1)[0]:
                     terminal.extend(os.read(master, 8192))
                     assert len(terminal) <= 65536
@@ -334,6 +427,11 @@ def verify(occ, archive, case, instruction=None):
             if activation:
                 prompt(rb"Choose option number \(Enter omits\): ", "no private option selection")
                 os.write(master, b"2\r")
+                if member_case:
+                    for i in range(len(omitted_members)):
+                        prompt(rb"(?s)File " + str(i + 2).encode() + rb": excluded file .*?Choose option number \(Enter omits\): ",
+                               "missing omit-only file choice")
+                        os.write(master, b"\r")
                 if case in ("include-activate", "include-decline", "include-decline-apply"):
                     prompt(rb"Type ACTIVATE ", "stock include did not reach instruction confirmation")
                     assert b'  | "' + instruction + b'"' in terminal, "archived instruction not displayed"
@@ -345,26 +443,50 @@ def verify(occ, archive, case, instruction=None):
                 if case != "include-decline-apply":
                     server.handle_request()
                     expected_requests.append(provision)
-        else:
+        elif case != "offline":
             prompt(rb"Type UPLOAD ", "no stock-verified upload prompt")
             (staged,) = scratch.glob("occ-import-*")
             if deny_cleanup:
                 # Leave the copy readable for upload but deny unlink during real RemoveAll.
                 staged.chmod(0o500)
                 stack.callback(staged.chmod, 0o700)
-            consent(b"UPLOAD", case != "cancel")
-            if case != "cancel":
+            if member_case:
+                assert not select.select([server], [], [], 0)[0], "request before upload consent"
+            upload = case not in ("cancel", "decline-upload")
+            consent(b"UPLOAD", upload)
+            if upload:
                 server.handle_request()
                 expected_requests.append(route)
         stdout, _ = child.communicate(timeout=60)
         stdout = stdout or b""
-        while select.select([master], [], [], 0)[0]:
-            terminal += os.read(master, 8192)
-            assert len(terminal) <= 65536
+        drain_terminal()
         assert requests == expected_requests
         assert not select.select([server], [], [], 0)[0], "unexpected additional request"
         assert all(os.fsencode(p) not in terminal + stdout for p in (root, archive)), "private path disclosed"
         assert key_material.encode() not in terminal + stdout, "fixture key disclosed"
+        if member_case:
+            assert_member_privacy(stdout + terminal + (receipt.read_bytes() if receipt.exists() else b""))
+            if case in ("decline-upload", "ineligible-option"):
+                assert child.returncode == 1 and not stdout and not receipt.exists() and not list(scratch.iterdir())
+                assert b"Type ACTIVATE " not in terminal and b"Type APPLY " not in terminal
+                if case == "decline-upload":
+                    assert b"Gateway import canceled" in terminal
+                else:
+                    assert b"expired, mismatched or unsafe Gateway import preview" in terminal
+                    assert b"Choose option number" not in terminal
+                return
+            if case == "offline":
+                assert child.returncode == 1 and not stdout and terminal.splitlines() == [index_refusal]
+                assert not receipt.exists() and not list(scratch.iterdir())
+                return
+            if case == "clean":
+                report = json.loads(stdout)
+                assert report["archiveDigest"] == digest and report["inventoryDigest"] == inventory_digest
+                assert report["workspaceFiles"] == len(inventory) and report["imported"] is False
+            if case == "include-activate":
+                (posted, original), = posts
+                assert private_receipt() == original
+                assert_work_output(stdout, fmt, json.loads(posted)["requestId"], work, "queued")
         if action:
             (posted, original), = posts
             request = json.loads(posted)["requestId"]
@@ -481,13 +603,24 @@ if __name__ == "__main__":
     cases = ("clean", "json", "table", "yaml", "target", "archive", "namespace", "envelope", "cancel")
     cases += ("stdout-full", "stdout-full-cleanup", "stdout-pipe", "preview-name-conflict",
               "preview-name-near-match") + tuple(path_cases) + apply_cases + tuple(work_cases)
+    if sys.argv[1:2] == ["--create-member-archive"]:
+        assert len(sys.argv) == 3
+        create_member_archive(Path(sys.argv[2]).resolve())
+        sys.exit(0)
+    cases += tuple(member_cases)
     selected = sys.argv[3:] or cases
     assert all(case in cases for case in selected)
     with tempfile.TemporaryDirectory() as tmp:
         if any(case.startswith("include-") for case in selected):
             stock_archive, captures, instruction = stock_instructions(Path(tmp).resolve(), selected)
+        # Normal integration invocation creates the extra stock capture once.
+        # Focused invocations supply it explicitly, so qualification can reuse the same bytes.
+        if not sys.argv[3:]:
+            member_archive = create_member_archive(Path(tmp).resolve())
+        else:
+            member_archive = Path(sys.argv[2]).resolve()
         for case in selected:
-            archive = Path(sys.argv[2]).resolve()
+            archive = member_archive if case in member_cases else Path(sys.argv[2]).resolve()
             if case.startswith("include-"):
                 archive = captures.get(case, stock_archive)
             verify(os.path.abspath(sys.argv[1]), archive, case, instruction if case.startswith("include-") else None)

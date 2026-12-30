@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -35,6 +36,52 @@ func TestGatewayImportArchiveEntryLimit(t *testing.T) {
 			files, err := os.ReadDir(scratch)
 			if err != nil || len(files) != 0 {
 				t.Fatal("private archive staging was not cleaned up")
+			}
+		})
+	}
+}
+
+// Use header-only inputs here for geometry that a POSIX stock producer will not
+// normally create. The CLI fixture separately covers stock capture and consent.
+func TestProtectedImportMemberScope(t *testing.T) {
+	const manifest = `{"archiveRoot":"capture","schemaVersion":1,"platform":"linux","options":{"includeWorkspace":true},
+	"paths":{"stateDir":"/.openclaw","configPath":"/.openclaw/openclaw.json","configSourcePath":"/.openclaw/openclaw.json",
+	"oauthDir":"/.openclaw/credentials","workspaceDirs":["/.openclaw/workspace"],"agentRoots":[{"agentId":"main","sourcePath":"/.openclaw/agents/main/agent"}]},
+	"assets":[{"kind":"state","sourcePath":"/.openclaw","archivePath":"capture/payload/posix/.openclaw"}],
+	"skipped":[{"kind":"workspace","sourcePath":"/.openclaw/workspace","reason":"covered","coveredBy":"/.openclaw"}]}`
+	const state = "capture/payload/posix/.openclaw/"
+	for _, tc := range []struct {
+		name    string
+		members []string
+		allow   bool
+	}{
+		{"omitted descendants", []string{"workspace/領収書/", "workspace/領収書/mai.txt"}, true},
+		{"outside workspace", []string{"credentials/", "credentials/été.txt"}, false},
+		{"workspace lookalike", []string{"logs/", "logs/workspace/", "logs/workspace/été.txt"}, false},
+		{"file as directory", []string{"workspace/Café", "workspace/café/mai.txt"}, false},
+		{"folded directory and file", []string{"workspace/Straße/", "workspace/Straße/mai.txt", "workspace/STRASSE"}, false},
+		{"inexact parent", []string{"workspace/Été/", "workspace/été/mai.txt"}, false},
+		{"decomposed", []string{"workspace/cafe\u0301.txt"}, false},
+		{"format control", []string{"workspace/été\u2060.txt"}, false},
+		{"trailing dot", []string{"workspace/été./", "workspace/été./mai.txt"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			index := reviewArchiveIndex{protected: true, entries: make(map[string]reviewEntry)}
+			var err error
+			for _, rel := range append([]string{"", "workspace/"}, tc.members...) {
+				h := tar.Header{Name: state + rel, Typeflag: tar.TypeReg}
+				if strings.HasSuffix(h.Name, "/") {
+					h.Typeflag = tar.TypeDir
+				}
+				if err = index.add(&h); err != nil {
+					break
+				}
+			}
+			if err == nil {
+				err = index.checkUnicodeMembers("capture/manifest.json", []byte(manifest))
+			}
+			if tc.allow != (err == nil) {
+				t.Errorf("allow=%v: %v", tc.allow, err)
 			}
 		})
 	}
