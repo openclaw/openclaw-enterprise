@@ -41,12 +41,14 @@ requirements. A local check leaves the runtime comparison open.
   pins. Recheck manifest and image at restore. Use two real releases for AC-2.
   For mismatch, require both versions, a remedy and no new Agent or Gateway.
 - Require [protected staging](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy).
-  Check encrypted mounts, read-only root, home, `os.tmpdir()`, SQLite scratch and
-  restore target. Exclude node fallback. Persist allocation intent before CREATE.
-  After a lost reply, require the original provisioner to rule out late creation
-  and verify that it allocated nothing or destroyed the original volume and key.
-  Test restart, same-name replacement, late creation, quota exhaustion, killed
-  helpers, expiry and verified volume and key disposal (AC-6).
+  Connect the installed allocator to the selected Kubernetes Driver's preview
+  path. One proposed node-local implementation uses a fully allocated fixed-size
+  file per import as a loop device for ext4. Before upload, verify an active
+  encryption policy with a fresh allocation key on every writable staging path.
+  Check mounts, read-only root, home, `os.tmpdir()`, SQLite scratch and restore
+  target; refuse node fallback. Record intent before CREATE. Serialize retries
+  and retirement at the point of allocation. Pin each phase's writer to the
+  registration and allocation. After retirement allow only key and backing disposal.
 - Return separate archive and inventory SHA-256 digests on authorized creation
   and retrieval. Freeze name, Configuration, execution mode, model, Source bindings,
   Sandbox registration, image and policy. Report incompatible versions, incomplete
@@ -216,12 +218,17 @@ stock `occ dev up` proves import. The First Agent fixture owner must:
   support, Kubernetes Compute and in-cluster PostgreSQL. Use the selected image
   for verification and restore. Require the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml),
   not administrator credentials, for provisioning.
-- Exercise the [Installation](../../internal/occdev/kubernetes.go) with private,
-  capacity-limited staging. Do not treat a `local-path` storage request as a quota.
-  Before AC-6, verify every scratch path, enforce a combined hard limit and prove
-  key removal and storage disposal on a disposable sample. Pod deletion alone
-  does not prove cleanup. Refuse upload without protection. Remove the fixture
-  resources on failure too.
+- For AC-6, verify the default [Installation](../../internal/occdev/kubernetes.go)
+  refuses missing storage before reading bytes. Exercise the installed allocator
+  through selected Compute. Deny pool privileges to Compute workloads, reject
+  unencrypted scratch and a second writer, and exhaust the combined quota.
+  Retire before allocation, then deliver a delayed CREATE: require `NeverAllocated`.
+  Lose a create reply. Separately, crash after backing creation but before
+  recording success; restart the allocator and replace the Namespace. Recover
+  from the original pool and durable registration, never the replacement.
+  After helper death or expiry, verify key absence and backing destruction for
+  `Destroyed`. Unreachable originals stay unresolved. Remove fixture resources
+  on failure. Storage alone cannot qualify Sandbox or Proxy launch.
 
 Extend [provisioning integration](../../tests/integration/kubernetes-compute-provisioning-api-case.ts)
 for admission, ownership and recovery. Register scenarios. Record behavioral
@@ -258,6 +265,8 @@ and RFC implementation status with each affected change.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30: Specify opt-in storage ownership and proof of retirement before and after allocation. Revises `89782e7a3c61`.
 
 - 2026-12-30: Specify storage cleanup after lost replies and authority for launch and Source delivery. Review of `af3928bc39d7` and `923a0073ce3e`.
 

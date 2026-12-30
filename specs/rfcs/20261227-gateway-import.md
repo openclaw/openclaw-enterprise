@@ -67,19 +67,25 @@ Compare versions inside the restore image; local checks cannot prove compatibili
 
 ### Protect the archive and every temporary copy
 
-The [verifier](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167)
-spools uncompressed snapshots. Before upload, Kubernetes Compute must reserve
-private encrypted storage per import with a hard limit across the archive, extraction,
-journals, scratch and conversion output. Exclude other writers. Only the
-isolated helper reads the archive. Require a read-only root. Verify mounts,
-home, working directory, temporary directory, `TMPDIR`, `TMP`, `TEMP` and restore
-target. Refuse fallback paths. Never spool on API or proxy disks or log contents.
+Kubernetes import is opt-in. A separate allocator owns a dedicated bounded pool
+on designated nodes. Only the allocator gets pool device and mount privileges,
+not Compute or helpers.
 
-Bind creation intent to the original cluster, Namespace UID and allocation.
-On completion, cancellation, failure or expiry, stop writers and revoke access.
-The installed provisioner must prevent late creation and prove nonallocation
-or destruction of that allocation and its key. A missing claim proves neither.
-After crashes, retry unresolved cleanup and audit it. Retain only redacted receipts.
+Before upload, reserve private encrypted storage. Cap each import's archive,
+[verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167),
+extraction, journals, scratch and conversion output together. Pin the sole
+writer per phase. Only the isolated helper reads the archive. Verify read-only
+root, mounts, home, working and temporary directories, `TMPDIR`, `TMP`, `TEMP`
+and restore target. Forbid fallback paths, API/proxy spooling and content logs.
+
+Outside the tenant Namespace, durably bind each registration to original cluster,
+Namespace UID, node, pool and allocation identities. The allocator serializes
+creation and retirement. On completion, cancellation, failure or expiry, fence
+late creates, drain writers and permit only disposal. Recover after Namespace
+deletion. `NeverAllocated` requires allocator history proving nonallocation;
+`Destroyed` requires verified key removal and original backing destruction.
+Keep inaccessible or changed storage unresolved. Retry cleanup; retain redacted
+audit receipts only.
 
 ### Review the workspace separately
 
@@ -274,14 +280,12 @@ Configurations. The Driver conditionally deletes only the unchanged original. Pr
 hold uncertain cases. Status and retry explain expiry, new previews and retained
 Agents. Ordinary provisioning is unchanged.
 
-Compute owns staging and the offline helper, separate from the Gateway and its
-credentials. Check image and storage identities. Missing helpers, expired
-reservations and changed targets cannot authorize deployment.
-
-Optional [Compute](../../packages/contracts/src/drivers/compute/index.ts) initial state validates placement and capacity,
-accepts an Agent-bound restore reference in `prepareRevision`, reports completion
-or refusal and cleans staging. Restore before creating the Gateway Deployment.
-Unsupported Drivers refuse import.
+[Compute](../../packages/contracts/src/drivers/compute/index.ts) owns staging and the offline helper,
+isolated from the Gateway and its credentials. Verify image and storage identities,
+placement and capacity. Optional initial state accepts an Agent-bound restore
+reference in `prepareRevision`. Restore before Gateway Deployment creation;
+report completion or refusal and clean staging. Refuse unsupported Drivers,
+missing helpers, expired reservations and changed targets.
 
 Extend [Sandbox](../../packages/contracts/src/drivers/sandbox/index.ts) with
 optional workspace validation, pre-enrollment staging and reserved-instance
@@ -341,9 +345,9 @@ Compute and a matching runtime. All criteria remain open.
   Sandboxes before upload and changed destinations before queuing. Verify an
   instruction marker stays absent from PostgreSQL work and setup rows, backups
   and Secrets.
-- **AC-6:** Verify scratch mounts and quotas during verification and extraction.
-  Interrupt each stage; restart the worker. Check for no readable copies after
-  cleanup or timeout and an audit record for failed cleanup.
+- **AC-6:** Check mounts and quota during verification and extraction. Interrupt
+  each stage; restart the worker. Verify disposal after timeout; require no
+  readable copies after cleanup. Audit failures.
 - **AC-4 (future Attach):** On disposable macOS and Linux, pair, inspect, restart
   and detach. Refuse second owners and commands after revocation. Preserve
   the original service and files.
@@ -356,7 +360,7 @@ Compute and a matching runtime. All criteria remain open.
 | Platform: verification location? | Isolated staging with consent. Verify the exact restored bytes. |
 | Runtime: older backups? | Require matching versions and verified schemas until upgrade pairs pass continuity checks. |
 | Storage: initial layouts? | One SQLite agent. Avoid cross-agent disclosure and external database writes. |
-| Storage: who confirms disposal? | The installed provisioner. Claim deletion alone cannot prove backing storage is gone. |
+| Storage: who confirms disposal? | The allocator, not claim deletion. |
 | Configuration: recover expired writes? | Driver receipts. Only the backend can distinguish a late write from a replacement. |
 | Security: archived identities? | Fresh identities and explicit Sources. Old grants cannot authorize OCE access. |
 | Sandbox: workspace trees? | Separate handoff. The bootstrap Secret cannot preserve a tree. |
