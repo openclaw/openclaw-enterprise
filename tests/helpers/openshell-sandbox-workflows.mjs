@@ -2822,7 +2822,9 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
 
   // Retry delivery on this revision, then update the static credential through its
   // write-only API. The running Harness must continue to serve authenticated turns.
-  const push = observeCredentialPush(topology.placement, topology.providerSandboxName, modelName);
+  const observePush = () =>
+    observeCredentialPush(topology.placement, topology.providerSandboxName, modelName);
+  const push = observePush();
   const resynced = await credentialPush.run(push, () =>
     request("POST", `${topology.agentPath}/credentials/push`, { sources: [sourceId] }),
   );
@@ -2832,15 +2834,18 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     [{ sourceId, outcome: "succeeded" }],
     `OpenShell credential push must succeed. ${push.detail()}`,
   );
-  const updateCredential = async (secret, previous) => {
-    const response = await request(
-      "PATCH",
-      `/namespaces/${namespaceId}/credential-sources/${sourceId}`,
-      { secret },
+  const updateCredential = async (step, secret, previous) => {
+    const update = observePush();
+    const response = await credentialPush.run(update, () =>
+      request("PATCH", `/namespaces/${namespaceId}/credential-sources/${sourceId}`, { secret }),
     );
     assertModelCredentialResponse(response, secret);
     assertModelCredentialResponse(response, modelCredential);
-    assert.equal(response.status, 200, "the static Source update must reach its delivery Provider");
+    assert.equal(
+      response.status,
+      200,
+      `OpenShell ${step} PATCH must reach the delivery Provider. ${update.detail(response)}`,
+    );
     assert.equal(response.data.id, sourceId);
     assert.equal(response.data.state, "ready");
     const current = await readProvider(modelName);
@@ -2943,8 +2948,8 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     await siblingTurn("before-withdrawal");
   }
   const syntheticCredential = `synthetic-withdrawal-${randomUUID()}`;
-  const synthetic = await updateCredential(syntheticCredential, original);
-  await updateCredential(modelCredential, synthetic);
+  const synthetic = await updateCredential("synthetic", syntheticCredential, original);
+  await updateCredential("restore", modelCredential, synthetic);
   if (topology.vaultCustody) {
     await assertAgentVisibleMaterialExcludesCredentials(topology, [syntheticCredential]);
   }

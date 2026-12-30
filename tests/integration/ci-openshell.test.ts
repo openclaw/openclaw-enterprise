@@ -492,6 +492,29 @@ test("OpenShell push failures retain only the target receipt and safe Gateway di
   assert.match(published.message, /getSandbox failed .*14/);
   assert.doesNotMatch(published.message, /private/);
 
+  // Both custody and delivery failures can return 503. Only one confirms the update.
+  const delivery = {
+    status: 503,
+    error: {
+      code: "DEPENDENCY_UNAVAILABLE",
+      message: "The credential source was updated, but credential delivery failed.",
+    },
+    meta: { requestId: "private-request" },
+  };
+  const patch = redactFailureDetail(new Error(push.detail(delivery)), [], "");
+  assert.ok(patch?.message);
+  assert.match(patch.message, /Source updated but delivery failed/);
+  assert.match(patch.message, /getSandbox failed .*14.*Primary Sandbox Provider state=FAILED/);
+  assert.doesNotMatch(patch.message, /private|The credential source/);
+
+  const restore = observeCredentialPush("workspace", "sandbox", "model");
+  const unconfirmed = restore.detail({
+    ...delivery,
+    error: { ...delivery.error, message: "A required platform dependency is unavailable." },
+  });
+  assert.match(unconfirmed, /Source update unconfirmed.*No Gateway call observed/);
+  assert.doesNotMatch(unconfirmed, /private|state=FAILED|delivery failed|platform dependency/);
+
   await push.call(
     "getSandboxProviderStatus",
     async () => ({

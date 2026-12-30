@@ -4,6 +4,7 @@ import type {
   OpenShellProviderResponse,
   OpenShellSandboxResponse,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { CredentialDeliveryFailedError } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { waitUntil } from "./wait-for.ts";
 
@@ -51,7 +52,7 @@ const readinessReasons = [
 // Observe the Proxy's receipt poll. A new Provider-only read would create a separate OBSERVE receipt.
 export function observeCredentialPush(workspace: string, sandbox: string, provider: string) {
   let lastCall = "No Gateway call observed";
-  let readiness = "No target receipt observed";
+  let readiness = "No receipt observed for the primary Sandbox";
   return {
     async call<T>(method: string, invoke: () => Promise<T>, args: readonly unknown[] = []) {
       const name = pushCalls.has(method) ? method : "other";
@@ -86,10 +87,23 @@ export function observeCredentialPush(workspace: string, sandbox: string, provid
       const update =
         receipt?.kind === "PROVIDER_MUTATION_KIND_UPDATE" && receipt.receiptId === receiptId;
       const completed = status?.completedOperationId === receiptId;
-      readiness = `Provider state=${state ?? "unknown"} reason=${reason ?? "unknown"} update=${update} completed=${completed}`;
+      readiness = `Primary Sandbox Provider state=${state ?? "unknown"} reason=${reason ?? "unknown"} update=${update} completed=${completed}`;
       return result;
     },
-    detail: () => `${lastCall}. ${readiness}.`,
+    detail(patch?: { status: number; error?: unknown }) {
+      const gateway = `${lastCall}. ${readiness}.`;
+      if (patch === undefined) {
+        return gateway;
+      }
+      const error = asRecord(patch.error);
+      const outcome =
+        patch.status === 503 &&
+        error?.code === "DEPENDENCY_UNAVAILABLE" &&
+        error.message === new CredentialDeliveryFailedError().message
+          ? "Source updated but delivery failed"
+          : "Source update unconfirmed";
+      return `${outcome}. ${gateway}`;
+    },
   };
 }
 
