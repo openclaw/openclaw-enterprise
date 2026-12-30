@@ -563,50 +563,87 @@ const (
 	reviewWholeBound reviewExpressionMode = true
 )
 
+func reviewIndentColumn(data []byte, column int) int {
+	for _, c := range data {
+		switch c {
+		case ' ':
+			column++
+		case '\t':
+			column += 4 - column%4
+		default:
+			return column
+		}
+	}
+	return column
+}
+
+func reviewGapLine(gap []byte) (int, bool) {
+	last := bytes.LastIndexAny(gap, "\r\n")
+	if last < 0 {
+		return -1, false
+	}
+	indent := reviewIndentColumn(gap[last+1:], 0)
+	if last > 0 && gap[last] == '\n' && gap[last-1] == '\r' {
+		last--
+	}
+	return indent, bytes.ContainsAny(gap[:last], "\r\n")
+}
+
 // Read just the tokens that distinguish a paired comparison from a start
 // tag. The cursor moves forward, never past another '<'. Parentheses need
 // only a depth counter, not a recursive expression parser.
-func reviewExpression(data []byte, mode reviewExpressionMode) bool {
+func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn int) bool {
 	const space = " \t\n\f\r"
 	// Keep the gap after each token: spaces can separate a note, while a
 	// Markdown list starts on a new line. Failed matches leave it untouched.
 	var gap []byte
-	advance := func(size int) {
+	itemColumn, lineColumn := 0, -1
+	var blank, outdentedMath bool
+	atItemBoundary := func(complete bool) bool {
+		if len(data) == 0 || itemColumn == 0 || lineColumn < 0 || lineColumn >= itemColumn {
+			return false
+		}
+		if blank || complete && outdentedMath {
+			return true
+		}
+		line := data
+		if end := bytes.IndexAny(line, "\r\n"); end >= 0 {
+			line = line[:end]
+		}
+		return reviewTableBullet.Match(line) || reviewTableBlock.Match(line) || bytes.HasPrefix(line, []byte(">"))
+	}
+	advance := func(size int) bool {
+		if size != 0 && itemColumn != 0 && lineColumn >= 0 {
+			if atItemBoundary(false) {
+				return false
+			}
+			outdentedMath = lineColumn < itemColumn
+		}
 		rest := data[size:]
 		data = bytes.TrimLeft(rest, space)
 		gap = rest[:len(rest)-len(data)]
+		lineColumn, blank = reviewGapLine(gap)
+		return true
 	}
 	advance(0)
 	take := func(token string) bool {
 		if !bytes.HasPrefix(data, []byte(token)) {
 			return false
 		}
-		advance(len(token))
-		return true
+		return advance(len(token))
 	}
 	term := func(name *regexp.Regexp) bool {
 		size := reviewOperandSize(data, name)
 		if size == 0 {
 			return false
 		}
-		advance(size)
-		return true
+		return advance(size)
 	}
-	wholeBound := mode == reviewWholeBound
+	wholeBound := func() bool { return mode == reviewWholeBound || itemColumn != 0 }
 	// Only leading groups on the left can wrap the entire comparison.
 	// Groups opened in a call or after an infix operator must close on that side.
 	wrappers := 0
 	readSide := func(name *regexp.Regexp, left bool) bool {
-		skipSign := func() bool {
-			lineStart := bytes.ContainsAny(gap, "\r\n")
-			if !take("+") && !take("-") {
-				return false
-			}
-			if !left && lineStart && len(gap) != 0 {
-				wholeBound = true
-			}
-			return true
-		}
 		depth := 0
 		first := true
 		// A spaced note or new list item is ambiguous only after a complete
@@ -614,10 +651,30 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 		// text or a delimited span distinguishes prose. Bare numbers, groups,
 		// and arithmetic continuations do not get that fallback.
 		possibleProse := false
+		readSign := func() bool {
+			if len(data) == 0 || data[0] != '+' && data[0] != '-' {
+				return true
+			}
+			markerColumn := lineColumn
+			if !advance(1) {
+				return false
+			}
+			possibleProse = false
+			if !left && mode == reviewPairedTail && itemColumn == 0 && markerColumn >= 0 && len(gap) != 0 {
+				padding := reviewIndentColumn(gap, markerColumn+1) - markerColumn - 1
+				if padding < 1 || padding > 4 {
+					padding = 1
+				}
+				itemColumn = markerColumn + 1 + padding
+				outdentedMath = false
+				return lineColumn < 0 || lineColumn >= itemColumn
+			}
+			return true
+		}
 	operand:
 		for {
-			if skipSign() {
-				possibleProse = false
+			if !readSign() {
+				return false
 			}
 			for take("(") {
 				possibleProse = false
@@ -626,7 +683,9 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 				} else {
 					depth++
 				}
-				skipSign()
+				if !readSign() {
+					return false
+				}
 			}
 			if len(data) != 0 && (data[0] == '.' || data[0] >= '0' && data[0] <= '9') {
 				possibleProse = false
@@ -646,8 +705,8 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 				grouped := depth > 0 || wrappers > 0
 				spaced := len(gap) != 0
 				horizontal := spaced && !bytes.ContainsAny(gap, "\r\n\f")
-				if mode == reviewPairedTail && !left && !grouped && spaced && !horizontal {
-					wholeBound = false
+				if !grouped && atItemBoundary(true) {
+					itemColumn = 0
 				}
 				if possibleProse {
 					// A separator can follow the word, as in "Review, *95%*".
@@ -678,7 +737,7 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 				case left && len(data) > 0 && data[0] == '>':
 					return depth == 0
 				case take("("): // Argument list after a complete term.
-					possibleProse = !wholeBound && !left && horizontal && (!grouped || possibleProse)
+					possibleProse = !wholeBound() && !left && horizontal && (!grouped || possibleProse)
 					if !take(")") {
 						depth++
 						continue operand
@@ -708,8 +767,10 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 					// on the expression path, including malformed ones.
 					bullet := !left && !grouped && size == 1 && strings.ContainsRune("-+*", rune(data[0])) &&
 						bytes.ContainsAny(gap, "\r\n")
-					advance(size)
-					possibleProse = !wholeBound && bullet && len(gap) != 0 && !bytes.ContainsAny(gap, "\r\n\f")
+					if !advance(size) {
+						return false
+					}
+					possibleProse = !wholeBound() && bullet && len(gap) != 0 && !bytes.ContainsAny(gap, "\r\n\f")
 					continue operand
 				}
 			}
@@ -719,10 +780,11 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 		readSide(reviewMiddleName, true) && (take(">=") || take(">"))) {
 		return false
 	}
-	return readSide(reviewBoundName, false) && (!wholeBound || len(data) == 0)
+	return readSide(reviewBoundName, false) && (!wholeBound() || len(data) == 0) &&
+		(itemColumn == 0 || nextBlockColumn < itemColumn)
 }
 
-type reviewCell struct{ start, end int }
+type reviewCell struct{ start, end, nextBlockColumn int }
 
 var (
 	reviewTableBlock   = regexp.MustCompile(`^(?:(?:#{1,6}|[0-9]{1,9}[.)])(?:[ \t]|$)|\x60{3}|~{3}|=+$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
@@ -897,7 +959,7 @@ func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([
 					kind = missingTerm
 				case bytes.ContainsRune(after, '<'):
 					kind = newField
-				case !reviewExpression(reviewDecodePipes(after, reviewPipeEscapes(after, 0, nil)).text, reviewWholeBound):
+				case !reviewExpression(reviewDecodePipes(after, reviewPipeEscapes(after, 0, nil)).text, reviewWholeBound, -1):
 					kind = notBound
 				}
 			}
@@ -1013,7 +1075,11 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 	begin := 0
 	cut := func(end, next int) {
 		if bytes.IndexByte(data[begin:end], '<') >= 0 {
-			cells = append(cells, reviewCell{begin, end})
+			nextColumn := -1
+			if end < len(data) && end > 0 && (data[end-1] == '\n' || data[end-1] == '\r') {
+				nextColumn = reviewIndentColumn(data[end:], 0)
+			}
+			cells = append(cells, reviewCell{begin, end, nextColumn})
 		}
 		begin = next
 	}
@@ -1110,7 +1176,7 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 	view := reviewDecodePipes(data, removed)
 	offset := view.offsets()
 	for i, cell := range cells {
-		cells[i] = reviewCell{offset(cell.start), offset(cell.end)}
+		cells[i].start, cells[i].end = offset(cell.start), offset(cell.end)
 	}
 	return cells, view
 }
@@ -1137,13 +1203,13 @@ func hasReviewMarkup(data []byte) bool {
 			for len(cells) > 0 && cells[0].end <= at {
 				cells = cells[1:]
 			}
-			begin, end := 0, len(expression.text)
+			begin, end, nextColumn := 0, len(expression.text), -1
 			if len(cells) > 0 && cells[0].start <= at {
-				begin, end = cells[0].start, cells[0].end
+				begin, end, nextColumn = cells[0].start, cells[0].end, cells[0].nextBlockColumn
 			}
 			left, _ := utf8.DecodeLastRune(bytes.TrimRight(expression.text[begin:at], " \t\n\f\r"))
 			operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
-			if !operand || !reviewExpression(expression.text[offset(i):end], reviewPairedTail) {
+			if !operand || !reviewExpression(expression.text[offset(i):end], reviewPairedTail, nextColumn) {
 				if seen == nil {
 					seen = make([]bool, len(data)+1)
 				}

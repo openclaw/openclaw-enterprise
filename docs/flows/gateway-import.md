@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/851aa357-d678-4d17-aecd-506f3e7e96d1
+last_updated_session: authoring-run/d9defc69-d9d0-4683-94ad-b5b258024501
 ---
 
 # Gateway backup check flow
@@ -176,8 +176,8 @@ Review does not select or restore any file.
   digits, as in `0<x && (margin >= -.12_50E+3)`. Either side of `>` or `>=`
   can contain arithmetic, calls or nested parentheses: `0<x && (elapsed + 2 > timeout)`
   and `0<x && max(base, drift) >= budget + 2` qualify without evaluation.
-  A complete bound may precede a note or bullet. A bullet supplying a missing operand
-  must finish as arithmetic: `- 3 * factor` qualifies; `- 3 reminders` does not.
+  A bullet supplying an operand must be arithmetic throughout. Its content indentation
+  includes later lines, even across blanks. Outdented prose after a blank is separate.
   Spaced calls remain arithmetic. In a note or list item,
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
@@ -235,6 +235,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 08:10: Check the full borrowed list item. (authoring-run/d9defc69-d9d0-4683-94ad-b5b258024501 - 504ff16189)
 
 - 2026-12-30 07:12: Require arithmetic throughout a borrowed bullet. (authoring-run/851aa357-d678-4d17-aecd-506f3e7e96d1 - d457b9b114)
 

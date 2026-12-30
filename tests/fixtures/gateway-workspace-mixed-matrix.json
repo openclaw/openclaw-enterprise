@@ -195,6 +195,57 @@
     "parent": "omit"
   },
   {
+    "id": "item-arithmetic",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- max(.5,\n    (2 + offset))\n  * (scale | mask)\n\nNotes follow.",
+    "expect": "copy"
+  },
+  {
+    "id": "item-blank-tab",
+    "text": "A | B\r\n--- | ---\r\n0<x \\|\\| y>10 +\r\n\r\n \t-\t3\r\n \t\r\n\t\treminders, then retry.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-dedent",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n  -   3\n\n     Notes follow.",
+    "expect": "copy"
+  },
+  {
+    "id": "item-fold",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\n  factor\n  reminders for tomorrow",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-indent",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n  reminders for the operator",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-lazy",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\nreminders for the operator",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-nested",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n\n  1. Read the notes",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-sibling-dangling",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\n- 2",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-sibling",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 * 2\n- 4 reminders",
+    "expect": "copy"
+  },
+  {
     "id": "later-markup",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || fallback || (wait for disk) |\n<details open>",
     "expect": "omit"
