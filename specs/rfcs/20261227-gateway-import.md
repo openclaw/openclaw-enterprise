@@ -8,15 +8,15 @@ author: roboclaw-bot
 
 - **ID:** RFC-20261227-gateway-import
 - **Created:** 2026-12-27
-- **Last updated:** 2026-12-28
+- **Last updated:** 2026-12-30
 - **RFC PR:** [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062)
 - **Implementation plan:** [Migrate a standalone Gateway](../plans/20261227-gateway-import.md)
 
 ## Summary
 
-Recommend **Migrate** first: restore conversations and reviewed settings from a
-verified backup into a new OpenClaw Enterprise (OCE) Agent. **Attach** would
-manage the original Gateway, including on macOS. Both remain proposals.
+Recommend **Migrate** first: restore conversations and reviewed settings from a verified
+backup into a new OpenClaw Enterprise (OCE) Agent. **Attach** would manage an existing
+Gateway in place, including on macOS. Both remain proposals.
 
 ## Motivation
 
@@ -36,10 +36,9 @@ Agent or run both copies.
 
 ### Pre-upload target inspection: deferred
 
-Recommend deferring a separate target inspection to follow-on work. It would
-need its own workload, permissions and recovery, yet could not establish which
-image restores the archive. Milestone 1 has no inspection Job, commissioning
-step or version-check queue. Local checks do not establish compatibility.
+Defer separate target inspection: it cannot establish which image restores the
+archive. Milestone 1 has no inspection Job, commissioning or version-check queue.
+Compare versions inside the restore image; local checks cannot prove compatibility.
 
 ### Migrate: preview before creating an Agent
 
@@ -69,20 +68,18 @@ step or version-check queue. Local checks do not establish compatibility.
 ### Protect the archive and every temporary copy
 
 The [verifier](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167)
-writes uncompressed snapshots under the OS temporary directory. Before accepting
-bytes, Compute must provide private, encrypted storage per import for the upload,
-verifier scratch, extracted files, database journals and conversion output.
-Run the helper with a read-only root. Point its home, working directory,
-`TMPDIR`, `TMP`, `TEMP` and restore target into that storage. Check the actual
-temporary directory and mounts before verification. Refuse unprotected disks,
-shared scratch and fallback paths. Charge simultaneous copies against the quota.
-Only the isolated helper can read the raw archive. Do not buffer it on API or
-proxy disks, retain snapshots or include helper output in diagnostics.
+spools uncompressed snapshots. Before upload, Kubernetes Compute must reserve
+private encrypted storage per import with a hard limit across the archive, extraction,
+journals, scratch and conversion output. Exclude other writers. Only the
+isolated helper reads the archive. Require a read-only root. Verify mounts,
+home, working directory, temporary directory, `TMPDIR`, `TMP`, `TEMP` and restore
+target. Refuse fallback paths. Never spool on API or proxy disks or log contents.
 
-Compute stops all writers and revokes access on failure, cancellation, expiry
-or completion. Delete the temporary copies and their encryption key. Reconcile
-cleanup after a crash, audit unresolved cleanup and retry until verified. Keep
-redacted status and receipts, never recoverable uploads.
+Bind creation intent to the original cluster, Namespace UID and allocation.
+On completion, cancellation, failure or expiry, stop writers and revoke access.
+The installed provisioner must prevent late creation and prove nonallocation
+or destruction of that allocation and its key. A missing claim proves neither.
+After crashes, retry unresolved cleanup and audit it. Retain only redacted receipts.
 
 ### Review the workspace separately
 
@@ -184,10 +181,10 @@ Compute must inventory the verified archive independently of SQLite references.
 [Full backups](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#cold-transcript-backups)
 can retain detached cold transcripts that neither the database nor the SDK lists.
 Account for every transcript file, embedded payload, session, generation and event.
-Match verified copies of the same history without importing them twice. Compare
-this inventory with the OpenClaw reader's records. Before provisioning, refuse
-any history that Compute cannot identify and preserve, including detached files
-with no verifiable session or branch. Never infer ownership from a filename.
+Match verified duplicate copies once and compare the inventory with the OpenClaw
+reader. Before provisioning, refuse history that Compute cannot identify and
+preserve, including detached files without a verifiable session or branch.
+Filenames cannot establish ownership.
 
 Copy supported text messages
 into clean stores with the OpenClaw SDK. Read back IDs, parent links, timestamps,
@@ -196,21 +193,19 @@ valid for the new identity. Exclude old device grants, saved sign-ins, pending
 deliveries, approvals and schedules. Do not copy raw databases or replay jobs.
 Refuse conversion on any discrepancy. Do not silently flatten branches.
 
-Compute restores the clean stores to a fresh Agent-owned Gateway volume.
-Exclude other writers; a ReadWriteOnce claim alone does not guarantee this.
-Restrict initial access to the importing operator and authorized administrators, or refuse.
+Restore to a fresh Agent-owned Gateway volume. Exclude other writers;
+ReadWriteOnce alone is insufficient. Restrict initial access to the importing
+operator and authorized administrators, or refuse.
 
-Reserve the Sandbox instance and initialize its workspace without enrollment
-or Harness execution. Bind durable receipts to Agent, archive digest, workspace
-manifest and storage identities. Verify both before starting the enrollment-only
-Gateway. Enroll the reserved instance and recheck its workspace receipt before
-Harness activation. Only then admit authorized users. OCC blocks competing
-deployments until activation and provisioning succeed. Saving the first revision
-does not release the hold. Failed imports stay blocked. Hold partial writes or
+Reserve the Sandbox and initialize its workspace without enrollment or execution.
+Bind durable receipts for both stores to the Agent, archive digest, workspace manifest and storage identities.
+Verify both before starting the enrollment-only Gateway. Enroll that instance,
+recheck its workspace receipt and activate the Harness before admitting users.
+OCC blocks competing deployments until activation and provisioning succeed,
+including after saving the first revision. Hold failures, partial writes and
 identity changes for recovery. Never overwrite later work. Recover lost replies
-from provisioning status.
-Report retained resources, including enrolled Sources. Preserve shared Sources.
-Stop and isolate failed targets before restarting the source.
+from provisioning status. Report retained resources, including enrolled Sources. Preserve shared Sources.
+Isolate and stop failed targets before restarting the source.
 
 ### Attach: design only
 
@@ -266,23 +261,22 @@ Configuration receipt with the exact provisioning effect, not in the public stat
 
 ### Driver contracts
 
-Recommend optional [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts)
-recovery for import. Require support before consuming the preview. Distinguish
-unsent, confirmed and uncertain writes. Bind receipts to the operation and
-persistent backend identity. Matching values cannot identify the original.
-Absence cannot exclude a late write. If the original sender confirms a reservation
-but never sent the document, return a cleanup-only receipt, not proof of storage.
+Require the [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts)
+recovery capability for import only. Before consuming a preview, check support.
+Distinguish non-dispatch, reservation without a document send,
+stored and uncertain writes. Bind opaque receipts to operation and persistent
+backend identity. Matching values cannot establish ownership. Absence cannot
+exclude a late write. Only the original sender can confirm a reservation with
+no document send. Its receipt authorizes cleanup only.
 
-After expiry, allow only inspection and cleanup under a live claim. OCC must
-exclude recorded Configurations. The Driver may conditionally delete only the
-unchanged original. Preserve replacements. Hold uncertain cases. Status and
-retry explain expiry, how to obtain a new preview and what to do with a retained Agent.
-Ordinary provisioning is unchanged.
+After expiry, inspect and clean up only under a live claim. Exclude recorded
+Configurations. The Driver conditionally deletes only the unchanged original. Preserve replacements and
+hold uncertain cases. Status and retry explain expiry, new previews and retained
+Agents. Ordinary provisioning is unchanged.
 
-Compute owns private staging and the offline restore helper. Check the selected
-image and storage identity before accepting a restore result. A missing helper,
-expired reservation or changed target cannot authorize deployment. Keep
-verification separate from the Gateway process and its credentials.
+Compute owns staging and the offline helper, separate from the Gateway and its
+credentials. Check image and storage identities. Missing helpers, expired
+reservations and changed targets cannot authorize deployment.
 
 Optional [Compute](../../packages/contracts/src/drivers/compute/index.ts) initial state validates placement and capacity,
 accepts an Agent-bound restore reference in `prepareRevision`, reports completion
@@ -299,8 +293,15 @@ completion. Return a receipt or refusal. Recover lost replies from the receipt,
 not stream replay. Deny raw-backup and Gateway-claim access. Reject unsupported
 providers before upload.
 
-Attach separately needs enrollment, observation, scoped control and release
-without destruction. Keep SSH ownership checks unchanged.
+At launch, require the Gateway to enforce the enrolled device's authority for
+worker commands and session hosting. Require the selected Credential Proxy to
+bind Source delivery to that reserved Sandbox and process before writing.
+[Provider attachment](../../apps/controller/src/backends/openshell/proto/gateway.proto)
+checks name and version, not [immutable identity](https://github.com/ai-openshell/openshell/issues/5794).
+Refuse upload without both guarantees.
+
+Attach separately needs enrollment, observation, scoped control and nondestructive
+release. Preserve SSH ownership checks.
 
 ## Simplifications
 
@@ -355,9 +356,11 @@ Compute and a matching runtime. All criteria remain open.
 | Platform: verification location? | Isolated staging with consent. Verify the exact restored bytes. |
 | Runtime: older backups? | Require matching versions and verified schemas until upgrade pairs pass continuity checks. |
 | Storage: initial layouts? | One SQLite agent. Avoid cross-agent disclosure and external database writes. |
+| Storage: who confirms disposal? | The installed provisioner. Claim deletion alone cannot prove backing storage is gone. |
 | Configuration: recover expired writes? | Driver receipts. Only the backend can distinguish a late write from a replacement. |
 | Security: archived identities? | Fresh identities and explicit Sources. Old grants cannot authorize OCE access. |
 | Sandbox: workspace trees? | Separate handoff. The bootstrap Secret cannot preserve a tree. |
+| Activation: who authorizes launch and Source delivery? | Gateway and selected Proxy, at the exact receiver. Stock observations are insufficient. |
 | Security: instructions active by default? | No. Startup reads require file-specific consent. |
 | Compute: check versions before upload? | Defer. Compare inside the restoring image so a stale result cannot authorize a different image. |
 | Compute: SSH for macOS? | Enrolled-host Driver. Linux units cannot express launchd or non-destructive detach. |

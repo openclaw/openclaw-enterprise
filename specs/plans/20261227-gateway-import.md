@@ -28,33 +28,30 @@ requirements. A local check leaves the runtime comparison open.
 
 ### 2. Preview a backup without creating an Agent
 
-- After explicit destination and consent, stream the archive from [occ](../../internal/occcli/cli.go)
-  through the [client](../../internal/occclient/client.go). Never read live state.
-  Register the [route](../../packages/contracts/src/api/routes.ts). [Agent handlers](../../apps/controller/src/http/agents.ts)
-  check Namespace grants before reading, enforce limits without `Content-Length`
-  and audit refusals without payloads.
-- Extend the [Compute contract](../../packages/contracts/src/drivers/compute/index.ts)
-  for preview and initial state. Refuse unsupported Drivers, runtime images and
-  placements before upload. Keep storage and helper execution inside
-  [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts).
-  Give the offline verifier no service account token, network or Gateway
-  credentials. Use the exact Gateway image. Compare the package version with
-  the manifest before extraction. Reject missing versions, mismatches and
-  changed pins before provisioning. Recheck the verified manifest and pin at
-  restore. For AC-2, use two real releases. Require both versions and a remedy
-  for an older archive. Check that no Agent or Gateway was created.
-- Require [protected staging](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy)
-  before upload. Verify `os.tmpdir()`, home, restore target and SQLite scratch
-  on that encrypted mount. Require a read-only root and no node fallback. Test
-  quota exhaustion with simultaneous copies, killed helpers,
-  expired previews and worker recovery of abandoned volumes and keys (AC-6).
-- Compute hashes the immutable upload with SHA-256. Return that digest, distinct
-  from the inventory digest, on both authorized preview creation and retrieval.
-  Freeze the name, reviewed Configuration, execution mode, model, Source bindings,
-  image and policy with the preview. Verify with the target runtime. Return
-  a report for incompatible versions, incomplete inventories and unsupported
-  layouts. Expire private staging even if the caller disconnects. Prove AC-2
-  through the CLI and real API. Keep apply unavailable.
+- After destination confirmation and consent, stream from [occ](../../internal/occcli/cli.go)
+  via the [client](../../internal/occclient/client.go). Read only the archive, not live state.
+  Register the [route](../../packages/contracts/src/api/routes.ts).
+  [Agent handlers](../../apps/controller/src/http/agents.ts) check Namespace grants before
+  reading, enforce limits without `Content-Length` and audit refusals without payloads.
+- Extend [Compute](../../packages/contracts/src/drivers/compute/index.ts) for preview and initial state.
+  Refuse unsupported Drivers, images and placements before upload. Run the offline
+  [Kubernetes helper](../../apps/controller/src/drivers/compute/kubernetes/index.ts) without network,
+  service account token or Gateway credentials. Compare the installed package with
+  the manifest before extraction. Reject missing or unequal versions and changed
+  pins. Recheck manifest and image at restore. Use two real releases for AC-2.
+  For mismatch, require both versions, a remedy and no new Agent or Gateway.
+- Require [protected staging](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy).
+  Check encrypted mounts, read-only root, home, `os.tmpdir()`, SQLite scratch and
+  restore target. Exclude node fallback. Persist allocation intent before CREATE.
+  After a lost reply, require the original provisioner to rule out late creation
+  and verify that it allocated nothing or destroyed the original volume and key.
+  Test restart, same-name replacement, late creation, quota exhaustion, killed
+  helpers, expiry and verified volume and key disposal (AC-6).
+- Return separate archive and inventory SHA-256 digests on authorized creation
+  and retrieval. Freeze name, Configuration, execution mode, model, Source bindings,
+  Sandbox registration, image and policy. Report incompatible versions, incomplete
+  history and unsupported layouts. Honor expiry even after disconnect. Prove AC-2
+  through CLI and API; keep Apply unavailable.
 
 ### 3. Turn reviewed settings into provisioning inputs
 
@@ -62,12 +59,10 @@ requirements. A local check leaves the runtime comparison open.
   configuration. Pass the result through the regular Configuration and Compute
   validators. Report replacements and omissions without showing values.
 - Reuse [Credential Source enrollment](../../docs/reference/credential-sources.md).
-  Check each Source's Namespace, permissions, provider and intended use. Require
-  confirmation before enrollment. With renewed consent, POST the archive,
-  name, model and returned Source ID to `import-preview`. Confirm the new
-  bindings, inventory and preview ID before Apply. Verify the original GET
-  stays unchanged, unresolved bindings block Apply and the new Agent uses
-  the selected Source. Check reports and provisioning data for key absence.
+  Check Namespace, permissions, provider and use. Confirm enrollment separately.
+  Renew consent before posting the archive, name, model and Source ID. Require
+  unchanged GET, confirmed bindings and inventory before Apply. Refuse unresolved
+  bindings. Check the Agent's Source and verify no key enters reports or work.
 - Apply the [workspace file rules](../rfcs/20261227-gateway-import.md#review-the-workspace-separately).
   Show separate decisions for document placement and instruction activation.
   Recompute each digest in staging. Reuse the [bootstrap validation limits](../../packages/contracts/src/workspace-setup.ts)
@@ -102,27 +97,21 @@ requirements. A local check leaves the runtime comparison open.
   Only protected references and digests travel with work for file delivery.
   Transfer cleanup to the job. At its deadline stop restore and clean staging;
   never extend preview or admit twice.
-- Add an optional recovery capability to the [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts).
-  Check support before consuming the preview. Reuse the
-  existing effect identity and store the selected Driver identity. The exact
-  create must distinguish confirmed storage, a confirmed reservation without
-  a document send, definite non-dispatch and an unknown outcome. Return opaque
-  receipts for confirmed outcomes. A timeout, lost claim or missing document
-  proves neither non-dispatch nor completion. Preserve the original evidence on
-  replays. Never clear an earlier uncertain send on a later refusal.
-- On create, persist evidence that binds the operation to the job, Namespace,
-  document and backend object. The Kubernetes Driver reserves the ConfigMap
-  name with an operation marker. It publishes the document and the server-assigned
-  UID together, conditional on the reservation’s UID and resource version.
-  After a lost reply, verify the marker, document and recorded UID against the
-  live object before issuing a storage receipt. Hold an identical replacement,
-  even if it carries copied markers. Keep backend fields and callbacks out of OCC.
-- Only the original sender under a live claim may record a confirmed reservation
-  when it knows it never sent the document. Persist its receipt for cleanup only.
-  It cannot authorize publication, another create or handoff. On authorized retry,
-  verify the original empty reservation and conditionally delete it. Confirmed
-  absence with that receipt can settle cleanup. Hold a lost reservation reply,
-  an uncertain document write or a changed object.
+- Require [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts)
+  recovery before consuming the preview. Persist the Driver and effect identities.
+  Distinguish storage, reservation without send, definite non-dispatch and
+  uncertainty. Retain original receipts on replay. Neither timeout, lost claim,
+  absence nor a later refusal settles an uncertain send.
+- Bind evidence to job, Namespace, document and backend object. Kubernetes reserves
+  the ConfigMap name with an operation marker. Publish document and server-assigned
+  UID together, conditional on reservation UID and resource version. Recover a lost
+  reply by comparing live marker, document and recorded UID. Hold even identical
+  replacements. Keep backend details out of OCC.
+- Only the original sender under a live claim can certify an unsent reservation.
+  Its receipt permits cleanup only, never publication, creation or handoff.
+  On authorized retry, conditionally delete the verified empty reservation or
+  settle confirmed absence with that receipt. Hold lost reservation replies,
+  uncertain writes and changed objects.
 - Under a live claim, OCC must verify that the pending write has no recorded
   Configuration or Agent. Check the metadata again when marking cleanup before
   deletion. The Driver verifies the receipt and document and atomically checks
@@ -195,6 +184,9 @@ requirements. A local check leaves the runtime comparison open.
 - After both receipts, start the Gateway for enrollment only. Omit and report
   archived channels. Reject effective channel settings, credentials or network
   grants before start. Supply fresh node setup to the reserved instance.
+  Require the [launch guarantees](../rfcs/20261227-gateway-import.md#driver-contracts).
+  In separate tests, revoke the grant or replace the process before launch.
+  Verify refusal without credential delivery or execution.
   Recheck storage, instance and completion marker before Harness activation.
   Keep user access closed until enrollment and activation succeed. Stop on
   reservation changes. Test first start without a node, restart between phases
@@ -255,16 +247,19 @@ failure on the parent and success on the candidate. Keep provider proof separate
 
 ## Delivery record
 
-No runtime proof yet. With each implementation change, update the affected
-[CLI](../../docs/reference/cli.md), [Compute](../../docs/reference/drivers/compute.md),
-[provisioning flow](../../docs/flows/agent-provisioning.md), operator guide,
-OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
+[Two stock releases](https://github.com/openclaw/openclaw-enterprise/pull/9062) produced
+verified backups. Installed storage, launch and end-to-end restore remain unproven.
+Update [CLI](../../docs/reference/cli.md), [Compute](../../docs/reference/drivers/compute.md),
+[provisioning](../../docs/flows/agent-provisioning.md), guides, OpenAPI, cheat sheets
+and RFC implementation status with each affected change.
 
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30: Specify storage cleanup after lost replies and authority for launch and Source delivery. Review of `af3928bc39d7` and `923a0073ce3e`.
 
 - 2026-12-28: Propose Configuration Driver receipts and cleanup-only recovery after import expiry. Revises `b2cd7521713e`.
 
