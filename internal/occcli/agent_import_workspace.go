@@ -785,7 +785,7 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 		(itemColumn == 0 || nextBlockColumn < itemColumn)
 }
 
-type reviewCell struct{ start, end, nextBlockColumn int }
+type reviewSpan struct{ start, end, nextBlockColumn int }
 
 var (
 	reviewTableBlock   = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\x60{3}|~{3}|=+$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
@@ -1041,8 +1041,11 @@ func (row reviewTableRow) boundaries(runs []reviewPipeRun, width int, continuesN
 	return pipes, columns
 }
 
-func (row reviewTableRow) startsBlock() bool {
-	return reviewTableBlock.Match(row.text) || reviewOrderedItem.Match(row.text) || reviewWordBullet.Match(row.text)
+func (row reviewTableRow) blockStart() (int, bool) {
+	if marker := reviewOrderedItem.FindIndex(row.text); marker != nil {
+		return row.content + marker[1], true
+	}
+	return row.line, reviewTableBlock.Match(row.text) || reviewWordBullet.Match(row.text)
 }
 
 func (row reviewTableRow) startsOr() bool {
@@ -1081,8 +1084,8 @@ func reviewFirstSingle(runs []reviewPipeRun) int {
 	return -1
 }
 
-func reviewTableCells(data []byte) ([]reviewCell, reviewTextView) {
-	var cells []reviewCell
+func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
+	var spans []reviewSpan
 	var edits []reviewTextEdit
 	projectQuote := func(row reviewTableRow) {
 		if row.depth == 0 || len(edits) != 0 && edits[len(edits)-1].end > row.line {
@@ -1106,7 +1109,7 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewTextView) {
 	begin := 0
 	cut := func(end, next, nextColumn int) {
 		if bytes.IndexByte(data[begin:end], '<') >= 0 {
-			cells = append(cells, reviewCell{begin, end, nextColumn})
+			spans = append(spans, reviewSpan{begin, end, nextColumn})
 		}
 		begin = next
 	}
@@ -1115,6 +1118,7 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewTextView) {
 			cut(at, at+1, -1)
 		}
 	}
+	mayHaveTable := bytes.IndexByte(data, '|') >= 0
 	var prev reviewTableRow
 	width := 0
 	lastTag := -1
@@ -1134,16 +1138,18 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewTextView) {
 		}
 		row := readReviewTableRow(data, line, end, prev.depth)
 		tag := bytes.LastIndexByte(row.text, '<')
-		if (width != 0 || pendingCell) && row.depth != prev.depth {
+		if row.depth != prev.depth {
 			cut(line, line, row.boundaryColumn)
 			width, pendingCell = 0, false
 		}
-		if width == 0 {
+		if mayHaveTable && width == 0 {
 			if w := row.dividerWidth(); w != 0 && prev.depth == row.depth {
 				runs, _ := reviewLinePipes(prev.text, 0, false)
 				pipes, columns := prev.boundaries(runs, w, false, false)
 				if columns == w && (len(pipes) != 0 || bytes.ContainsRune(row.text, '|')) {
-					cut(prev.line, prev.line, prev.boundaryColumn)
+					if begin < prev.line {
+						cut(prev.line, prev.line, prev.boundaryColumn)
+					}
 					projectRow(prev)
 					cutPipes(pipes)
 					cut(line, next, row.boundaryColumn)
@@ -1153,7 +1159,15 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewTextView) {
 				}
 			}
 		}
-		if width != 0 || pendingCell {
+		afterBlank := len(prev.text) == 0 && len(row.text) != 0
+		tableContinuation := pendingCell && (reviewTableBullet.Match(row.text) ||
+			groupDepth > 0 && (bytes.HasPrefix(row.text, []byte("|")) || bytes.HasPrefix(row.text, []byte(`\|`))))
+		content, block := row.blockStart()
+		if block || afterBlank && !tableContinuation ||
+			width == 0 && !pendingCell && reviewTableBlock.Match(prev.text) {
+			cut(line, content, row.boundaryColumn)
+			width, pendingCell = 0, false
+		} else if width != 0 || pendingCell {
 			if groupDepth > 0 && lastTag >= begin && row.hasLeadingBorder(width != 0) {
 				cut(line, line, row.boundaryColumn)
 			}
@@ -1168,14 +1182,8 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewTextView) {
 			groupDepth = nextDepth
 			newRow := row.startsNewRow(tag, reviewFirstSingle(runs))
 			switch {
-			case row.startsBlock():
-				cut(line, line, row.boundaryColumn)
-				width, pendingCell = 0, false
 			case detached && !newRow:
 				width, pendingCell = 0, open
-				if open {
-					projectQuote(row)
-				}
 			case width == 0:
 				cut(line, line, row.boundaryColumn)
 				pendingCell = false
@@ -1197,6 +1205,9 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewTextView) {
 				projectRow(row)
 			}
 		}
+		if width == 0 {
+			projectQuote(row)
+		}
 		if tag >= 0 {
 			lastTag = row.content + tag
 			if (width != 0 || pendingCell) && lastTag >= begin {
@@ -1209,10 +1220,10 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewTextView) {
 	cut(len(data), len(data), -1)
 	view := reviewProjectText(data, edits)
 	offset := view.offsets()
-	for i, cell := range cells {
-		cells[i].start, cells[i].end = offset(cell.start), offset(cell.end)
+	for i, span := range spans {
+		spans[i].start, spans[i].end = offset(span.start), offset(span.end)
 	}
-	return cells, view
+	return spans, view
 }
 
 func hasReviewMarkup(data []byte) bool {
@@ -1220,12 +1231,11 @@ func hasReviewMarkup(data []byte) bool {
 		return true
 	}
 	var seen []bool
-	var cells []reviewCell
 	start := bytes.IndexByte(data, '<')
-	expression := reviewTextView{text: data}
-	if start >= 0 && bytes.IndexByte(data, '|') >= 0 {
-		cells, expression = reviewTableCells(data)
+	if start < 0 {
+		return false
 	}
+	spans, expression := reviewComparisonSpans(data)
 	offset := expression.offsets()
 	for start >= 0 {
 		i := start + 1
@@ -1234,16 +1244,17 @@ func hasReviewMarkup(data []byte) bool {
 			// A complete paired comparison also spells a tag with boolean
 			// attributes. Give the expression precedence between operands.
 			at := offset(start)
-			for len(cells) > 0 && cells[0].end <= at {
-				cells = cells[1:]
+			for len(spans) > 0 && spans[0].end <= at {
+				spans = spans[1:]
 			}
-			begin, end, nextColumn := 0, len(expression.text), -1
-			if len(cells) > 0 && cells[0].start <= at {
-				begin, end, nextColumn = cells[0].start, cells[0].end, cells[0].nextBlockColumn
+			paired := false
+			if len(spans) > 0 && spans[0].start <= at {
+				span := spans[0]
+				left, _ := utf8.DecodeLastRune(bytes.TrimRight(expression.text[span.start:at], " \t\n\f\r"))
+				operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
+				paired = operand && reviewExpression(expression.text[offset(i):span.end], reviewPairedTail, span.nextBlockColumn)
 			}
-			left, _ := utf8.DecodeLastRune(bytes.TrimRight(expression.text[begin:at], " \t\n\f\r"))
-			operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
-			if !operand || !reviewExpression(expression.text[offset(i):end], reviewPairedTail, nextColumn) {
+			if !paired {
 				if seen == nil {
 					seen = make([]bool, len(data)+1)
 				}

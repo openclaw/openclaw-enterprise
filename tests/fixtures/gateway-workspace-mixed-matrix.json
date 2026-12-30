@@ -667,5 +667,59 @@
     "text": "A | B\r\n:--- | ---:\r\n0<x && y>=10\r\n* * *\r\nNotes",
     "expect": "copy",
     "parent": "omit"
+  },
+  {
+    "id": "unframed-break",
+    "text": "0<x && y>10\n\n* * *",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "unframed-count",
+    "text": "0<x && y>10 +\n\n2 requests remain.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-heading",
+    "text": "# Limit 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-list",
+    "text": "1) <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-paragraph",
+    "text": "Limit 12\n\n  <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-pipe",
+    "text": "Label | State\r\n0<x && y>10 +\r\n \t\r\n  (2 * 3)",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-quote-exit",
+    "text": "> 0<x && y>10 +\n2",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-quoted",
+    "text": "> 0<x && y>10 +\n>  -.5",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "unframed-signed",
+    "text": "0<x && y>max(2,\r\n \t-1.25E+2) *\n+.5",
+    "expect": "copy",
+    "parent": "copy"
   }
 ]
