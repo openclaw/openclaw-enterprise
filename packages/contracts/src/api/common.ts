@@ -75,8 +75,25 @@ export const RevisionHarnessSchema = Type.Object(
   { additionalProperties: false },
 );
 export const SandboxPolicyVersion = Type.Integer({ minimum: 1, maximum: 2147483647 });
+export const AgentConfigurationReviewId = Type.String({
+  pattern: "^[a-f0-9]{64}$",
+  description:
+    "Pass the draft's reviewId as expectedReviewId to deploy only if the reviewed settings and policies still match.",
+});
+export const AgentDetailQuery = Type.Object(
+  {
+    view: Type.Optional(
+      Type.Literal("configuration", {
+        description:
+          "Return the authored settings and OCC's resolution for this Agent draft or revision instead of the ordinary detail response.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
 export const AgentDeploymentBody = Type.Object(
   {
+    expectedReviewId: Type.Optional(AgentConfigurationReviewId),
     development: Type.Optional(
       Type.Boolean({
         default: false,
@@ -1431,4 +1448,5 @@ export const UpdatePresetBody = Type.Object(
 );
 
 export type FirstDeploymentIntent = Type.Static<typeof FirstDeploymentIntent>;
+export type AgentDetailQuery = Type.Static<typeof AgentDetailQuery>;
 export type AgentStopQuery = Type.Static<typeof AgentStopQuery>;

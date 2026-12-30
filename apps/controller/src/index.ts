@@ -460,6 +460,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         if (typeof schema.$id === "string") {
           schema.title ??= schema.$id;
           switch (schema.$id) {
+            case "AgentConfigurationReview":
             case "RegisterTokenServiceSourceBody":
             case "RegisterGcpWorkloadIdentitySourceBody":
             case "RegisterGitHubAppTokenServiceSourceBody":

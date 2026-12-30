@@ -1,10 +1,15 @@
-import { SandboxPolicyDecisionSchema } from "../sandbox-policy.ts";
+import { SandboxNetworkGrantsSchema, SandboxPolicyDecisionSchema } from "../sandbox-policy.ts";
+import {
+  CredentialPresentationSchema,
+  DeploymentRequestMatchSchema,
+} from "../deployment-request-match.ts";
 import { Type } from "typebox";
 import { ComputePreparationFailureEvidenceSchema } from "../compute-preparation.ts";
 import { ConnectionDestinationsSchema } from "./connection-templates.ts";
 import { OAuthScope } from "./oauth.ts";
 
 import {
+  AgentConfigurationReviewId,
   AgentId,
   RepositoryNetworkGrantSchema,
   PresetId,
@@ -25,6 +30,7 @@ import {
   GitHubNumericId,
   AgentNetworkProxySchema,
   HarnessExecutionModeSchema,
+  HarnessSettings,
   RevisionHarnessSchema,
   ModelProviderId,
   HarnessAuthBindingSchema,
@@ -1918,6 +1924,118 @@ export const AgentRevisionReadResponse = Type.Object(
   { additionalProperties: false },
 );
 
+const AuthoredAgentConfigurationSchema = Type.Object(
+  {
+    ...Type.Pick(AgentSchema, [
+      "configurationId",
+      "backendId",
+      "executionMode",
+      "gatewayManagedMode",
+      "harnessAuth",
+      "credentialSources",
+      "modelProviderId",
+      "networkProxy",
+      "pluginDriver",
+      "plugins",
+      "pluginApprovers",
+    ]).properties,
+    configurationGeneration: ConfigurationGeneration,
+    values: Type.Optional(ConfigurationValues),
+    platformDrivers: Type.Array(Type.String()),
+    networkAdditions: SandboxNetworkGrantsSchema,
+    repositoryAccess: Type.Optional(
+      Type.Object(
+        {
+          ...RepositoryAccessSchema.properties,
+          assignmentVersion: Type.Optional(RepositoryAssignmentVersion),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+    secretBindings: Type.Optional(SecretBindings),
+    development: Type.Boolean(),
+    harnessOverrides: HarnessSettings,
+  },
+  { additionalProperties: false },
+);
+
+const CredentialInjectionRuleSchema = Type.Object(
+  { ...DeploymentRequestMatchSchema.properties, presentation: CredentialPresentationSchema },
+  { additionalProperties: false },
+);
+
+const ReviewedCredentialBindingSchema = Type.Object(
+  {
+    bindingRef: Type.String(),
+    sourceId: CredentialSourceId,
+    sourceName: Name,
+    projection: Type.Object({ environment: Type.String() }, { additionalProperties: false }),
+    injectionPolicy: Type.Object(
+      { allowedRequests: Type.Array(CredentialInjectionRuleSchema) },
+      { additionalProperties: false },
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const ResolvedAgentConfigurationSchema = Type.Union([
+  Type.Object(
+    { status: Type.Literal("unavailable"), reason: Type.String() },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      status: Type.Literal("resolved"),
+      native: Type.Optional(ConfigurationValues),
+      harness: RevisionHarnessSchema,
+      plugins: AgentSchema.properties.plugins,
+      compute: AgentRevisionSchema.properties.compute,
+      sandboxDriverId: AgentRevisionSchema.properties.sandboxDriverId,
+      networkAccessPolicy: Type.Object(
+        { allowed: Type.Array(DeploymentRequestMatchSchema) },
+        { additionalProperties: false },
+      ),
+      credentialBindings: Type.Array(ReviewedCredentialBindingSchema),
+    },
+    { additionalProperties: false },
+  ),
+]);
+
+export const AgentConfigurationReviewSchema = Type.Object(
+  {
+    agentId: AgentId,
+    revisionId: Type.Optional(RevisionId),
+    reviewId: Type.Optional(AgentConfigurationReviewId),
+    configuration: AuthoredAgentConfigurationSchema,
+    resolvedConfiguration: ResolvedAgentConfigurationSchema,
+  },
+  { $id: "AgentConfigurationReview", additionalProperties: false },
+);
+
+export const AgentConfigurationReviewResponse = Type.Object(
+  { data: AgentConfigurationReviewSchema, meta: Meta },
+  { additionalProperties: false },
+);
+
+// Swagger lifts the shared $id into one component. Each exact read can validate on its own.
+function detailResponse<T extends Type.TSchema[]>(schema: Type.TUnion<T>, description: string) {
+  return Type.Object(
+    {
+      data: Type.Union([...schema.anyOf, AgentConfigurationReviewSchema], {
+        description: `${description} With \`view=configuration\`, returns an AgentConfigurationReview instead.`,
+      }),
+      meta: Meta,
+    },
+    { additionalProperties: false },
+  );
+}
+
+export const AgentDetailResponse = detailResponse(AgentReadSchema, agentReadDescription);
+export const AgentRevisionDetailResponse = detailResponse(
+  AgentRevisionReadSchema,
+  agentRevisionReadDescription,
+);
+
 // List items omit the native configuration document and other admitted snapshot payloads.
 // They retain the Harness descriptor and any recorded Harness settings; historical rows
 // may predate those settings. Detail reads report unreadable saved configuration.
@@ -2514,6 +2632,7 @@ export type AgentRevisionSummaryWire = Type.Static<typeof AgentRevisionSummarySc
 export type PluginUnavailableReason = Type.Static<typeof PluginUnavailableReason>;
 export type AgentReadResponse = Type.Static<typeof AgentReadResponse>;
 export type AgentRevisionReadResponse = Type.Static<typeof AgentRevisionReadResponse>;
+export type AgentConfigurationReviewResponse = Type.Static<typeof AgentConfigurationReviewResponse>;
 export type AgentWire = Type.Static<typeof AgentSchema>;
 export type AgentRuntimeCredentialStatusWire = Type.Static<
   typeof AgentRuntimeCredentialStatusSchema
