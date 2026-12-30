@@ -3774,6 +3774,15 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       maxAttempts: 1,
       emit() {},
     });
+    // Runs only after the first Worker stops, for a deployment that waits across a cutover.
+    const supersedingWorker = createControllerWorker({
+      pool: new pg.Pool({ connectionString: databaseUrl }),
+      drivers,
+      githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock },
+      pollIntervalMs: 15,
+      maxAttempts: 1,
+      emit() {},
+    });
     const mintsBeforeWorker = github.issuesOfTokens.length;
     try {
       const {
@@ -3963,9 +3972,156 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
           ?.activeRevisionId,
         undefined,
       );
+
+      // Issue 9033: a maintenance tick of a replaced Repository revision is still queued when
+      // its successor activates. The staged authority check can never pass for it again, so the
+      // Worker must end it as superseded. A retry would keep a Source that only the replaced
+      // revision used undeletable until the attempt budget ends.
+      const unusedTemplate = await request("POST", "/connection-templates", {
+        namespaceId,
+        displayName: `Replaced revision only ${randomUUID()}`,
+        mode: "static",
+        destinations: [{ host: "api.github.com", port: 443, path: "/user", methods: ["GET"] }],
+      });
+      assert.equal(unusedTemplate.statusCode, 201, unusedTemplate.body);
+      const unusedSource = await request("POST", `${base}/credential-sources`, {
+        name: `Replaced revision only ${randomUUID()}`,
+        type: "static",
+        connectionTemplateId: unusedTemplate.json().data.id,
+        secret: randomUUID(),
+      });
+      assert.equal(unusedSource.statusCode, 201, unusedSource.body);
+      const unusedSourceId: string = unusedSource.json().data.id;
+      const replacedAgent = await request("POST", `${base}/agents`, {
+        name: `Replaced Git maintenance ${randomUUID()}`,
+        configurationId: config.json().data.id,
+        executionMode: "dedicated",
+        harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+        credentialSources: [
+          { sourceId: modelSource.id },
+          { sourceId: unusedSourceId, environment: "REPLACED_REVISION_TOKEN" },
+        ],
+        repositoryAccess: selected("read", "write"),
+      });
+      assert.equal(replacedAgent.statusCode, 201, replacedAgent.body);
+      const replacedAgentId: string = replacedAgent.json().data.id;
+      const replacedAgentPath = `${base}/agents/${replacedAgentId}`;
+      const replacedAgentState = () =>
+        state.read((view) => view.agents.findAgent(namespaceId, replacedAgentId));
+      const replacedDeploy = await request("POST", `${replacedAgentPath}/deploy`, {});
+      assert.equal(replacedDeploy.statusCode, 202, replacedDeploy.body);
+      const replacedRevision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, replacedAgentId, replacedDeploy.json().data.id),
+      );
+      assert.ok(replacedRevision && isNativeStagedRepositoryRevision(replacedRevision));
+      await succeed(`agent_revision:${replacedRevision.id}:reconcile`);
+      assert.equal((await replacedAgentState())?.activeRevisionId, replacedRevision.id);
+      // Hold the tick that activation queued, as a busy Worker would, until after the cutover.
+      const heldMaintenance = await pool.query<{ idempotency_key: string }>(
+        `UPDATE occ.controller_work SET available_at=clock_timestamp() + interval '1 hour'
+         WHERE namespace_id=$1 AND revision_id=$2 AND starts_with(idempotency_key, $3) AND state='queued'
+         RETURNING idempotency_key`,
+        [namespaceId, replacedRevision.id, `agent_revision:${replacedRevision.id}:maintenance:`],
+      );
+      assert.equal(heldMaintenance.rowCount, 1);
+      const heldMaintenanceKey = heldMaintenance.rows[0]!.idempotency_key;
+
+      const withoutUnusedSource = await request("PATCH", replacedAgentPath, {
+        configurationId: config.json().data.id,
+        credentialSources: [{ sourceId: modelSource.id }],
+      });
+      assert.equal(withoutUnusedSource.statusCode, 200, withoutUnusedSource.body);
+      const replacedStop = await request("POST", `${replacedAgentPath}/stop`);
+      assert.equal(replacedStop.statusCode, 202, replacedStop.body);
+      await waitFor("the Worker to stop the first Repository revision", async () => {
+        const agent = await replacedAgentState();
+        return agent?.desiredRuntimeState === "stopped" && agent.activeRevisionId === undefined
+          ? agent
+          : undefined;
+      });
+      const successorDeploy = await request("POST", `${replacedAgentPath}/deploy`, {});
+      assert.equal(successorDeploy.statusCode, 202, successorDeploy.body);
+      const successorId: string = successorDeploy.json().data.id;
+      const successorRevision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, replacedAgentId, successorId),
+      );
+      assert.ok(successorRevision && isNativeStagedRepositoryRevision(successorRevision));
+      await succeed(`agent_revision:${successorId}:reconcile`);
+      assert.equal((await replacedAgentState())?.activeRevisionId, successorId);
+
+      // The held tick is still open, so the Source stays referenced through the old revision.
+      assert.equal((await work(heldMaintenanceKey))?.state, "queued");
+      const heldDeletion = await request("DELETE", `${base}/credential-sources/${unusedSourceId}`);
+      assert.equal(heldDeletion.statusCode, 409, heldDeletion.body);
+      const stopsBeforeStaleTick = stop.mock.callCount();
+      await resumeDeployment(heldMaintenanceKey);
+      const staleTick = await succeed(heldMaintenanceKey);
+      assert.equal(staleTick.reasonCode, "REVISION_SUPERSEDED");
+      // Supersession queues retirement of the old runtime. That work holds the Source until
+      // the Worker confirms the stop, then nothing of the replaced revision refers to it.
+      await waitFor("the replaced revision's work to settle", async () => {
+        const open = await pool.query(
+          `SELECT 1 FROM occ.controller_work
+           WHERE namespace_id=$1 AND revision_id=$2 AND state IN ('queued', 'claimed')`,
+          [namespaceId, replacedRevision.id],
+        );
+        return open.rowCount === 0 || undefined;
+      });
+      const deletedUnusedSource = await request(
+        "DELETE",
+        `${base}/credential-sources/${unusedSourceId}`,
+      );
+      assert.equal(deletedUnusedSource.statusCode, 204, deletedUnusedSource.body);
+      // The successor keeps serving: retirement stops only the replaced revision.
+      const serving = await replacedAgentState();
+      assert.equal(serving?.activeRevisionId, successorId);
+      assert.equal(serving?.desiredRuntimeState, "running");
+      const retirementStops = stop.mock.calls
+        .slice(stopsBeforeStaleTick)
+        .map(({ arguments: [stopped] }) => stopped.id);
+      assert.ok(retirementStops.length > 0);
+      assert.ok(retirementStops.every((stopped) => stopped === replacedRevision.id));
+      // The audit trail names the active revision that replaced the stale one.
+      const superseded = await pool.query(
+        `SELECT details->>'activeRevisionId' AS active_revision_id FROM occ.audit_events
+         WHERE resource_id=$1 AND action='openclaw.agents.lifecycle.supersede'`,
+        [replacedRevision.id],
+      );
+      assert.deepEqual(superseded.rows, [{ active_revision_id: successorId }]);
+
+      // The same holds for a deployment that still waits when a newer revision activates, as
+      // after a retry backoff: it ends as superseded, not as an unavailable dependency.
+      const waitingStop = await request("POST", `${replacedAgentPath}/stop`);
+      assert.equal(waitingStop.statusCode, 202, waitingStop.body);
+      await waitFor("the Worker to stop the successor", async () => {
+        const agent = await replacedAgentState();
+        return agent?.desiredRuntimeState === "stopped" && agent.activeRevisionId === undefined
+          ? agent
+          : undefined;
+      });
+      await worker.stop();
+      const waitingDeploy = await request("POST", `${replacedAgentPath}/deploy`, {});
+      assert.equal(waitingDeploy.statusCode, 202, waitingDeploy.body);
+      const waitingKey = `agent_revision:${waitingDeploy.json().data.id}:reconcile`;
+      const heldDeployment = await pool.query(
+        `UPDATE occ.controller_work SET available_at=clock_timestamp() + interval '1 hour'
+         WHERE namespace_id=$1 AND idempotency_key=$2 AND state='queued'`,
+        [namespaceId, waitingKey],
+      );
+      assert.equal(heldDeployment.rowCount, 1);
+      const newestDeploy = await request("POST", `${replacedAgentPath}/deploy`, {});
+      assert.equal(newestDeploy.statusCode, 202, newestDeploy.body);
+      const newestId: string = newestDeploy.json().data.id;
+      await supersedingWorker.start();
+      await succeed(`agent_revision:${newestId}:reconcile`);
+      assert.equal((await replacedAgentState())?.activeRevisionId, newestId);
+      await resumeDeployment(waitingKey);
+      assert.equal((await succeed(waitingKey)).reasonCode, "REVISION_SUPERSEDED");
+      assert.equal((await replacedAgentState())?.activeRevisionId, newestId);
     } finally {
       permitCreatorPrepare.resolve();
       await worker.stop();
+      await supersedingWorker.stop();
     }
 
     // Make the enrolled receipt due in the controlled Kubernetes store. The actual API
