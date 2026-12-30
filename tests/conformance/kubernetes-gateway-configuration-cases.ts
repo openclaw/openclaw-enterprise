@@ -113,6 +113,15 @@ export function enforceDedicatedGatewayToolAllowlist() {
     asRecord(managedGatewayConfiguration(waitOnly, waitOnly, false).tools)?.gatewayPolicy,
   );
   assert.deepEqual(asRecord(nothing?.actions)?.subagents, []);
+  // Upstream removed the `remove` action of `process` (openclaw/openclaw#230127). A policy
+  // saved with it keeps its other reviewed process actions.
+  const savedProcess = {
+    tools: { gatewayPolicy: { allow: ["process"], actions: { process: ["kill", "remove"] } } },
+  };
+  const processPolicy = asRecord(
+    asRecord(managedGatewayConfiguration(savedProcess, savedProcess, false).tools)?.gatewayPolicy,
+  );
+  assert.deepEqual(asRecord(processPolicy?.actions)?.process, ["kill"]);
   assert.throws(
     () => managedGatewayConfiguration(standard, standard, false, undefined, ["gateway_exec"]),
     /must not grant Gateway administrative tools/,

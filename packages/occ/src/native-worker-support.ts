@@ -10,6 +10,10 @@ import type { SandboxDriver, SandboxFacet } from "@openclaw-enterprise/contracts
  * not qualify the flow. Flip it by hand, together with the assertion in
  * tests/conformance/configuration-occ-sandbox-cases.ts and the native worker notes in
  * docs/reference/harness-execution.md and deploy/runtime/README.md.
+ *
+ * TODO: the pinned source retired inference on the node (openclaw/openclaw#224889), so this
+ * flow is not qualified and a Dedicated OpenClaw session cannot start a turn. Qualify the
+ * replacement flow, or set this to false, when the Dedicated OpenClaw inference RFC is decided.
  */
 export const PINNED_OPENCLAW_RUNTIME_SUPPORTS_NATIVE_WORKERS: boolean = true;
 

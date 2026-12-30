@@ -102,8 +102,10 @@ runtime:
 ```
 
 `custom-image` is the only declaration value; no API or Agent Configuration
-field can set it. The pinned runtime already supplies native-worker support,
-so its Dedicated OpenClaw flow needs no declaration. Use this optional block
+field can set it. OCC reports native-worker support for the pinned runtime, so
+its Dedicated OpenClaw flow needs no declaration. The pinned runtime
+[cannot start a Dedicated OpenClaw turn](harness-execution.md#native-worker-support).
+Use this optional block
 only for a separately selected custom image with automatic required worker
 placement and node-local inference. It does not add runtime features or waive
 the required provisioning SandboxDriver and its containment facets. See
