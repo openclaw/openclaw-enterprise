@@ -36,9 +36,10 @@ a count of excluded session metadata fields, and excluded row counts by store.
 Agent and shared counts are required. An absent optional store has no count;
 zero means it was present with no excluded rows. Neither table names nor source
 values belong in the response. Apply names the original preview; it does not
-accept replacement counts or a review digest. If the selected Sandbox, Compute
-or Source binding changed after review, or the preview predates destination
-binding, obtain a new preview and submit it with a new request ID. An exact
+accept replacement counts or a review digest. If the selected Sandbox registration changes, even with the same Driver ID and implementation,
+obtain a new preview and submit it with a new request ID. The same rule applies to a
+changed Compute identity or Source binding and to unused previews that predate the
+registration pin. OCC does not return the registration configuration in the report. An exact
 replay of a committed request returns its existing job without reopening the
 preview.
 
@@ -46,7 +47,7 @@ Before upload, OCC requires durable preview storage. Use PostgreSQL, not in-memo
 state. The selected Compute Driver must support Gateway managed mode because
 Apply enables it for the new Agent. OCC also checks
 [protected Compute staging](../drivers/compute.md#property-import-preview),
-worker-capable Sandbox support, transactional Namespace policy, workspace
+worker-capable Sandbox support with a verifiable Installation registration, transactional Namespace policy, workspace
 selection, receipt verification and Configuration recovery. If the destination
 lacks a required capability, ask the Installation operator to verify support.
 If the preview expired, create a new preview before Apply. On a verified version mismatch, select an image

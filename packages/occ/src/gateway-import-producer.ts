@@ -286,6 +286,7 @@ type ProducerDependencies = Pick<
   | "settings"
   | "selectedIAM"
   | "sandboxPolicy"
+  | "sandboxRegistrationFor"
   | "runtimeCredentials"
   | "modelPolicyAgent"
   | "resourceValues"
@@ -362,8 +363,10 @@ export function createGatewayImportProducer(
           "Gateway import requires durable preview storage. Use a PostgreSQL-backed Installation.",
       };
     }
+    const registration = sandbox && d.sandboxRegistrationFor(sandbox);
     if (
       !sandbox ||
+      !registration ||
       !supportsProvisioningIAM(iam) ||
       !isGatewayConfigurationRecovery(settings.gatewayImportRecovery) ||
       !supportsGatewayImportSelection(compute) ||
@@ -378,13 +381,11 @@ export function createGatewayImportProducer(
     ) {
       return { compute, refusal: refusals.unavailable };
     }
+    const binding = gatewayImportDestinationBinding(namespaceId, source, sandbox);
     return {
       compute,
-      target: {
-        ...owner,
-        ...target,
-        ...gatewayImportDestinationBinding(namespaceId, source, sandbox),
-      },
+      target: { ...owner, ...target, ...binding },
+      destinationBindingDigest: gatewayImportDestinationDigest(binding, registration),
     };
   }
   // Validate the initial Configuration outside the transaction before reporting a missing
@@ -393,7 +394,20 @@ export function createGatewayImportProducer(
     if (destination.target === undefined) {
       throw refused("unavailable", destination.refusal);
     }
-    return { compute: destination.compute, target: destination.target };
+    return destination;
+  }
+
+  function requireSameDestination(
+    current: ReturnType<typeof requireAvailable>,
+    reviewed: ReturnType<typeof requireAvailable>,
+  ) {
+    if (
+      current.compute !== reviewed.compute ||
+      current.destinationBindingDigest !== reviewed.destinationBindingDigest ||
+      !isDeepStrictEqual(current.target, reviewed.target)
+    ) {
+      throw refused("changed");
+    }
   }
 
   async function validateConfig(
@@ -451,7 +465,8 @@ export function createGatewayImportProducer(
     // Authorize the exact destination before reporting a transport limit. Preparing
     // the reader must not open it: only a protected Compute reservation can do that.
     const archive = prepareArchive();
-    const { target, compute } = requireAvailable(destination);
+    const reviewed = requireAvailable(destination);
+    const { target, compute, destinationBindingDigest } = reviewed;
     const driver = compute.importPreview!;
     signal.throwIfAborted();
     async function reserveAndStage() {
@@ -475,9 +490,7 @@ export function createGatewayImportProducer(
         const fresh = await d.transactions.transact(async (state) =>
           requireAvailable(await authorizeTarget(owner, metadata, initial, state)),
         );
-        if (fresh.compute !== compute || !isDeepStrictEqual(fresh.target, target)) {
-          throw refused("changed");
-        }
+        requireSameDestination(fresh, reviewed);
       }
       await reauthorize();
       let delivered = 0;
@@ -570,9 +583,7 @@ export function createGatewayImportProducer(
       discardAfterFailure,
       async verifiedPreview(state): Promise<FrozenGatewayImportPreview> {
         const fresh = requireAvailable(await authorizeTarget(owner, metadata, config, state));
-        if (fresh.compute !== compute || !isDeepStrictEqual(fresh.target, target)) {
-          throw refused("changed");
-        }
+        requireSameDestination(fresh, reviewed);
         active.throwIfAborted();
         verifiedReservation(target, reservation, Date.now());
         return {
@@ -581,7 +592,7 @@ export function createGatewayImportProducer(
           sourceId: data.sourceId,
           configuration: { ...config },
           compute: { id: compute.id, implementation: compute.implementation },
-          destinationBindingDigest: gatewayImportDestinationDigest(target),
+          destinationBindingDigest,
           expiresAt: data.expiresAt,
           stagingRetainedUntil: reservation.stagingRetainedUntil,
           restoreId: reservation.restoreId,
@@ -602,7 +613,7 @@ export function createGatewayImportProducer(
   ) {
     const owner = { actorId, namespaceId, previewId, installationId: d.installationId };
     await authorize(actorId, namespaceId);
-    const { preview, target, compute, metadata } = await d.transactions.transact(async (state) => {
+    const { preview, reviewed, metadata } = await d.transactions.transact(async (state) => {
       const preview = await state.provisioning.findGatewayImportPreview(owner);
       if (!preview) {
         throw refused("expired");
@@ -622,16 +633,18 @@ export function createGatewayImportProducer(
         normalizeProvisioningConfiguration(preview.configuration),
         state,
       );
-      const { target, compute } = requireAvailable(destination);
+      const reviewed = requireAvailable(destination);
+      const { compute, destinationBindingDigest } = reviewed;
       if (
-        preview.destinationBindingDigest !== gatewayImportDestinationDigest(target) ||
+        preview.destinationBindingDigest !== destinationBindingDigest ||
         preview.compute.id !== compute.id ||
         preview.compute.implementation !== compute.implementation
       ) {
         throw refused("changed");
       }
-      return { preview, target, compute, metadata };
+      return { preview, reviewed, metadata };
     });
+    const { target, compute } = reviewed;
     independent();
     const {
       restoreId,
@@ -674,11 +687,8 @@ export function createGatewayImportProducer(
     await validateConfig(namespaceId, config, compute);
     await d.transactions.transact(async (state) => {
       const fresh = requireAvailable(await authorizeTarget(owner, metadata, config, state));
-      if (
-        fresh.compute !== compute ||
-        !isDeepStrictEqual(fresh.target, target) ||
-        !isDeepStrictEqual(await state.provisioning.findGatewayImportPreview(owner), preview)
-      ) {
+      requireSameDestination(fresh, reviewed);
+      if (!isDeepStrictEqual(await state.provisioning.findGatewayImportPreview(owner), preview)) {
         throw refused("changed");
       }
     });

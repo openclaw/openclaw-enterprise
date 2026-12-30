@@ -1,7 +1,7 @@
 ---
 created: "2026-12-28"
-updated: "2026-12-29"
-last_updated_session: authoring-run/671baefa-1a77-461f-a4b2-b05f5068ee8c
+updated: "2026-12-30"
+last_updated_session: authoring-run/0c121885-9de1-479a-922d-d429749c21fd
 ---
 
 # Gateway import preview flow
@@ -82,8 +82,9 @@ It validates `sourceReview` before returning Compute's commitment and exclusion
 counts. Table names, source values and the underlying history stay private.
 Only allowed preferences can enter the destination Configuration.
 
-The final transaction rechecks the verified target and saves a digest of its Sandbox
-identity and Source binding with the other preview pins through
+OCC binds the selected Sandbox view and its Installation registration, including the
+registration's configuration ID, to the authorized Source. It compares this digest
+before staging, during reauthorization, and again before saving the preview through
 `packages/occ/src/state/postgres-provisioning.ts:insertGatewayImportPreview`.
 PostgreSQL stages the mutation audit on the same unit of work. Its affected resource
 is the Namespace, with the preview ID in the event details. Its authorization
@@ -105,7 +106,7 @@ unspent preview expires at `expires_at`; spent staging uses the original
 `staging_retained_until` deadline. Neither deadline grants access. OCC reauthorizes
 the Source and compares the [destination binding](../../packages/occ/src/gateway-import-destination.ts)
 and Compute identity with the stored pins before reading private evidence. It
-rechecks the preview, expiry and binding before disclosure. Compute owns
+rechecks the preview, expiry and binding before disclosure. An unused preview that predates the registration pin cannot be read or spent. Its original retirement deadlines still apply. Compute owns
 the immutable omission evidence; PostgreSQL does not store the review or its
 source data. GET does not renew the reservation. [Provisioning](agent-provisioning.md) owns later Apply.
 
@@ -128,6 +129,8 @@ source data. GET does not renew the reservation. [Provisioning](agent-provisioni
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 16:15: Bind unused previews to the installed Sandbox registration. (authoring-run/0c121885-9de1-479a-922d-d429749c21fd - d4b84c9e)
 
 - 2026-12-29 17:59: Distinguish the preview mutation target from its authorization. (authoring-run/671baefa-1a77-461f-a4b2-b05f5068ee8c - 4bd98ee506)
 

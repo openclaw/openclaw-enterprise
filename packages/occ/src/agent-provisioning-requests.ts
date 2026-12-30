@@ -29,6 +29,8 @@ import {
   type Agent,
   type AgentNetworkProxy,
   type ComputeDriver,
+  type DriverRegistrationRef,
+  type SandboxDriver,
   type CredentialSource,
   type AuditEvent,
   type BackendRef,
@@ -148,6 +150,7 @@ export interface ProvisioningRequestDependencies {
     "selectedDriver" | "validateConfigurationContent" | "authorizeBindings"
   >;
   readonly sandboxPolicy: Pick<ReturnType<typeof createSandboxPolicyOperations>, "sandboxDriver">;
+  readonly sandboxRegistrationFor: (sandbox: SandboxDriver) => DriverRegistrationRef | undefined;
   readonly requireGatewaySourceDelivery: (instanceId: string, compute: ComputeDriver) => void;
   readonly authorizeNetworkProxySource: ReturnType<typeof createNetworkProxySourceAuthorization>;
   readonly selectedIAM: () => IAMDriver;
@@ -204,9 +207,15 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
   ) {
     const source = requireGatewayImportSource(authorizedSource);
     const sandbox = sandboxPolicy.sandboxDriver();
-    const binding =
-      sandbox && gatewayImportDestinationBinding(preview.namespaceId, source, sandbox);
-    if (!binding || gatewayImportDestinationDigest(binding) !== preview.destinationBindingDigest) {
+    const registration = sandbox && dependencies.sandboxRegistrationFor(sandbox);
+    if (
+      !sandbox ||
+      !registration ||
+      gatewayImportDestinationDigest(
+        gatewayImportDestinationBinding(preview.namespaceId, source, sandbox),
+        registration,
+      ) !== preview.destinationBindingDigest
+    ) {
       throw new ResourceStateConflictError(
         "The reviewed Gateway import destination changed. Obtain a new preview and submit it with a new request ID.",
       );

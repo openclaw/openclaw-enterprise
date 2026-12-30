@@ -978,6 +978,13 @@ export function createControllerComposition(
     settings: configurationOperations,
     requireGatewaySourceDelivery,
     sandboxPolicy: sandboxPolicyOperations,
+    sandboxRegistrationFor(sandbox) {
+      const selected = drivers.selection("sandbox");
+      const owner = selected?.owner;
+      return selected?.driver === sandbox && owner?.require("sandbox") === sandbox
+        ? owner.ref
+        : undefined;
+    },
     authorizeNetworkProxySource,
     selectedIAM: () => publicController.selectedDriver("iam"),
     channels: deploymentChannels,

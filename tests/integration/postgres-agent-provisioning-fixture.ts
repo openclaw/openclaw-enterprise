@@ -576,6 +576,7 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
     cancelQueuedWorkAtTeardown,
     computeDriver,
     sandboxDriver: drivers.sandboxDriver,
+    sandboxRegistration: drivers.sandboxRegistration,
     pool,
     configurationDriver,
     revokeCurrentPrincipal,

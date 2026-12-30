@@ -688,7 +688,8 @@
     {
       "path": "tests/integration/postgres-gateway-import-preview-audit.test.ts",
       "expectedTests": [
-        "creating a Gateway preview audits the Namespace and retains Agent-create authorization"
+        "creating a Gateway preview audits the Namespace and retains Agent-create authorization",
+        "a Gateway preview follows the configured Sandbox registration across cold restarts"
       ],
       "ownership": {
         "scenario": "agent/first-start"

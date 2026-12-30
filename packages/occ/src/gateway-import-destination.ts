@@ -3,6 +3,7 @@ import {
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type ComputeImportPreviewTarget,
   type CredentialSource,
+  type DriverRegistrationRef,
 } from "@openclaw-enterprise/contracts";
 import { canonicalProvisioningJson } from "./agent-provisioning.ts";
 import { ResourceStateConflictError } from "./errors.ts";
@@ -44,11 +45,19 @@ export function gatewayImportDestinationBinding(
   };
 }
 
-/** Stored separately from archive and inventory pins. Keep this encoding stable for live previews. */
-export function gatewayImportDestinationDigest({
-  sandbox: { id, implementation },
-  sourceBindingDigest,
-}: DestinationBinding) {
-  const pins = { sandbox: { id, implementation }, sourceBindingDigest };
+/** OCC binds its selected owner independently of the target carried by Compute. */
+export function gatewayImportDestinationDigest(
+  { sandbox: { id, implementation }, sourceBindingDigest }: DestinationBinding,
+  registration: Readonly<DriverRegistrationRef>,
+) {
+  const pins = {
+    sandbox: { id, implementation },
+    registration: {
+      id: registration.id,
+      implementation: registration.implementation,
+      configurationId: registration.configurationId,
+    },
+    sourceBindingDigest,
+  };
   return createHash("sha256").update(canonicalProvisioningJson(pins)).digest("hex");
 }

@@ -190,6 +190,7 @@ export async function importDestinationDigest(
       requireGatewayImportSource(source),
       required(fixture.sandboxDriver),
     ),
+    required(fixture.sandboxRegistration).ref,
   );
 }
 

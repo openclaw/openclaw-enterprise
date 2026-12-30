@@ -83,7 +83,14 @@ test("Gateway destination commitments round-trip the reviewed Source and Sandbox
 
   // Independent portable encoding: UTF-8 JSON, sorted keys, no Compute reservation
   // fields or Driver methods. A consumer can verify the same commitment after transport.
+  const registration = model.selection.credentialDeliveryRegistration.ref;
+  assert.equal(model.selection.credentialDeliveryRegistration.require("sandbox"), sandbox);
   const encoded = JSON.stringify({
+    registration: {
+      configurationId: registration.configurationId,
+      id: registration.id,
+      implementation: registration.implementation,
+    },
     sandbox: { id, implementation },
     sourceBindingDigest: binding.sourceBindingDigest,
   });
@@ -93,8 +100,14 @@ test("Gateway destination commitments round-trip the reviewed Source and Sandbox
     sandbox: { implementation, id },
   });
   const received: typeof binding = JSON.parse(transported);
-  assert.equal(gatewayImportDestinationDigest(binding), expected);
-  assert.equal(gatewayImportDestinationDigest(received), expected);
+  assert.equal(gatewayImportDestinationDigest(binding, registration), expected);
+  // Unspent previews from before the registration pin have a different encoding.
+  const previous = JSON.stringify({
+    sandbox: { id, implementation },
+    sourceBindingDigest: binding.sourceBindingDigest,
+  });
+  assert.notEqual(expected, createHash("sha256").update(previous, "utf8").digest("hex"));
+  assert.equal(gatewayImportDestinationDigest(received, registration), expected);
 });
 
 test(

@@ -1,18 +1,32 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { request } from "node:http";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
 import Type from "typebox";
 import { Check } from "typebox/value";
 import { GatewayImportPreviewResponse, Meta } from "../../packages/contracts/src/api/common.ts";
-import type { ComputeDriver } from "../../packages/contracts/src/index.ts";
+import { AgentProvisioningResponse } from "../../packages/contracts/src/api/resources.ts";
+import type {
+  ComputeDriver,
+  ComputeImportPreviewEvidence,
+} from "../../packages/contracts/src/index.ts";
+import { assertApiError } from "../helpers/api-error.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import { openShellDelivery } from "./postgres-agent-provisioning-dependency-cases.ts";
 import { importStorage } from "./postgres-agent-provisioning-import-storage.ts";
-import { createFixture, createModelSource, required } from "./postgres-agent-provisioning-setup.ts";
+import { provisioningFixtureDrivers } from "./postgres-agent-provisioning-fixture.ts";
+import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
+import {
+  createFixture,
+  createModelSource,
+  provisioningError,
+  required,
+  storedProvisioningCounts,
+  type Fixture,
+} from "./postgres-agent-provisioning-setup.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
 const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
@@ -77,6 +91,70 @@ function auditStaging(payload: Buffer): NonNullable<ComputeDriver["importPreview
   };
 }
 
+async function createPreview(
+  fixture: Fixture,
+  namespaceId: string,
+  sourceId: string,
+  payload: Buffer,
+) {
+  const address = await fixture.app.listen({ host: "127.0.0.1", port: 0 });
+  const headers = authenticatedHeaders(fixture.session);
+  const url = new URL(`/namespaces/${namespaceId}/agents/import-preview`, address);
+  let released = false;
+  const response = await new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+    const req = request(
+      url,
+      {
+        method: "POST",
+        agent: false,
+        signal: AbortSignal.timeout(10_000),
+        headers: {
+          ...headers,
+          host: new URL(required(fixture.session.origin)).host,
+          "content-type": "application/gzip",
+          "content-length": payload.length,
+          expect: "100-continue",
+          "x-occ-import-metadata": Buffer.from(
+            JSON.stringify({ name: "Audit preview", model: "openai/gpt-5.1", sourceId }),
+          ).toString("base64url"),
+        },
+      },
+      async (res) => {
+        try {
+          let body = "";
+          for await (const part of res) {
+            body += String(part);
+            assert.ok(body.length <= 65536);
+          }
+          resolve({ status: required(res.statusCode), body: JSON.parse(body) as unknown });
+        } catch (error) {
+          reject(error);
+        } finally {
+          req.destroy();
+        }
+      },
+    );
+    req.on("information", (info) => {
+      if (info.statusCode !== 103) {
+        return;
+      }
+      if (released || info.headers["x-occ-import-ready"] !== "reserved") {
+        req.destroy(new Error("Unexpected preview readiness signal"));
+        return;
+      }
+      released = true;
+      req.end(payload);
+    });
+    req.once("error", reject);
+    req.flushHeaders();
+  });
+  assert.equal(response.status, 201);
+  assert.equal(released, true);
+  const envelope = Type.Object({ data: GatewayImportPreviewResponse, meta: Meta });
+  assert.ok(Check(envelope, response.body));
+  return response.body;
+}
+
 test(
   "creating a Gateway preview audits the Namespace and retains Agent-create authorization",
   { ...requiresPostgres, timeout: 60_000 },
@@ -103,62 +181,7 @@ test(
     const actorId = await fixture.administratorPrincipalId();
     const sourceId = await createModelSource(fixture, namespaceId, "openai");
     const installation = required(await fixture.state.loadInstallation());
-    const address = await fixture.app.listen({ host: "127.0.0.1", port: 0 });
-    const headers = authenticatedHeaders(fixture.session);
-    const url = new URL(`/namespaces/${namespaceId}/agents/import-preview`, address);
-    let released = false;
-    const response = await new Promise<{ status: number; body: unknown }>((resolve, reject) => {
-      const req = request(
-        url,
-        {
-          method: "POST",
-          agent: false,
-          signal: AbortSignal.timeout(10_000),
-          headers: {
-            ...headers,
-            host: new URL(required(fixture.session.origin)).host,
-            "content-type": "application/gzip",
-            "content-length": payload.length,
-            expect: "100-continue",
-            "x-occ-import-metadata": Buffer.from(
-              JSON.stringify({ name: "Audit preview", model: "openai/gpt-5.1", sourceId }),
-            ).toString("base64url"),
-          },
-        },
-        async (res) => {
-          try {
-            let body = "";
-            for await (const part of res) {
-              body += String(part);
-              assert.ok(body.length <= 65536);
-            }
-            resolve({ status: required(res.statusCode), body: JSON.parse(body) as unknown });
-          } catch (error) {
-            reject(error);
-          } finally {
-            req.destroy();
-          }
-        },
-      );
-      req.on("information", (info) => {
-        if (info.statusCode !== 103) {
-          return;
-        }
-        if (released || info.headers["x-occ-import-ready"] !== "reserved") {
-          req.destroy(new Error("Unexpected preview readiness signal"));
-          return;
-        }
-        released = true;
-        req.end(payload);
-      });
-      req.once("error", reject);
-      req.flushHeaders();
-    });
-    assert.equal(response.status, 201);
-    assert.equal(released, true);
-    const envelope = Type.Object({ data: GatewayImportPreviewResponse, meta: Meta });
-    assert.ok(Check(envelope, response.body));
-    const { data, meta } = response.body;
+    const { data, meta } = await createPreview(fixture, namespaceId, sourceId, payload);
     const { previewId } = data;
     assert.ok(
       data.namespaceId === namespaceId && data.actorId === actorId && data.sourceId === sourceId,
@@ -215,5 +238,163 @@ test(
     assert.ok(event.authorization.principalId === actorId);
     assert.deepEqual(event.authorization.resource, { kind: "agent", id: namespaceId, namespaceId });
     assert.equal(event.resource_kind, "namespace");
+  },
+);
+
+test(
+  "a Gateway preview follows the configured Sandbox registration across cold restarts",
+  { ...requiresPostgres, timeout: 60_000 },
+  async (t: TestContext) => {
+    const payload = gzipSync("synthetic registration review");
+    const backend = await importStorage(t);
+    const original = await openShellDelivery(t, true);
+    const staged = auditStaging(payload);
+    let evidence: ComputeImportPreviewEvidence | undefined;
+    const read = t.mock.fn(async () => ({
+      status: "ready" as const,
+      evidence: required(evidence),
+    }));
+    const select = t.mock.fn(async () => ({ workspaceManifestDigest: sha("empty selection") }));
+    const peer: NonNullable<ComputeDriver["importPreview"]> = {
+      ...staged,
+      async stage(...args) {
+        const result = await staged.stage(...args);
+        if (result.status === "ready") {
+          evidence = result.evidence;
+        }
+        return result;
+      },
+      read,
+    };
+    const computeFor = (runtime: typeof original) =>
+      Object.assign(createRuntimeComputeDriver(runtime), {
+        importPreview: peer,
+        selectInitialStateWorkspace: select,
+        async verifyInitialStateReceipts(): Promise<never> {
+          throw new Error("Unexpected handoff");
+        },
+      });
+    const fixture = await createFixture(t, {
+      openShell: original,
+      computeDriver: computeFor(original),
+      configurationDriver: backend.driver,
+    });
+    const { id: ns } = await fixture.bootstrapNamespace();
+    backend.bind(ns);
+    const sourceId = await createModelSource(fixture, ns, "openai");
+    const { data: preview } = await createPreview(fixture, ns, sourceId, payload);
+    const path = `/namespaces/${ns}/agents/import-preview/${preview.previewId}`;
+    const body = {
+      kind: "gatewayImport",
+      requestId: "req_" + randomUUID(),
+      previewId: preview.previewId,
+      inventoryDigest: preview.inventoryDigest,
+      optionIds: [],
+      development: true,
+    };
+    const apply = () => fixture.request("POST", `/namespaces/${ns}/agents/provision`, { body });
+    const unspent = () =>
+      fixture.state.read((s) => s.provisioning.findGatewayImportPreview(preview));
+    const frozen = required(await unspent());
+
+    // A different valid backend setting rotates the Installation registration without
+    // changing the selected IDs, implementation, actor, Source or staging evidence.
+    const settings = buildSandboxInstallation();
+    required(settings.backend[0]).configuration.port += 1;
+    const other = await openShellDelivery(t, true, undefined, settings);
+    const ref = (runtime: typeof original) => required(runtime.sandboxRegistration).ref;
+    assert.equal(ref(original).id, ref(other).id);
+    assert.equal(ref(original).implementation, ref(other).implementation);
+    assert.notEqual(ref(original).configurationId, ref(other).configurationId);
+    await fixture.restartApi(
+      {},
+      provisioningFixtureDrivers({
+        openShell: other,
+        computeDriver: computeFor(other),
+        configurationDriver: backend.driver,
+        secretDriver: fixture.secretDriver,
+      }),
+    );
+    const get = await fixture.request("GET", path);
+    assertApiError(get, 409, "RESOURCE_CONFLICT");
+    assert.equal(provisioningError(get).details?.[0]?.message, "changed");
+    const refused = await apply();
+    assertApiError(refused, 409, "RESOURCE_CONFLICT");
+    assert.match(provisioningError(refused).message, /destination changed/i);
+    assert.equal(read.mock.callCount(), 0);
+    assert.equal(select.mock.callCount(), 0);
+    assert.deepEqual(await unspent(), frozen);
+    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 0, agents: 0 });
+
+    // Reload the original file, producing new Driver instances with the same durable
+    // owner identity. No re-capture, policy change or worker execution is necessary.
+    const restored = await openShellDelivery(t, true);
+    assert.deepEqual(ref(restored), ref(original));
+    assert.notEqual(restored.sandboxDriver, original.sandboxDriver);
+    await fixture.restartApi(
+      {},
+      provisioningFixtureDrivers({
+        openShell: restored,
+        computeDriver: computeFor(restored),
+        configurationDriver: backend.driver,
+        secretDriver: fixture.secretDriver,
+      }),
+    );
+    // Recreate the previous persisted encoding at the verified-metadata boundary.
+    // There is no private staging behind this historical row. Neither route may
+    // consult Compute to upgrade it, rewrite it, or spend it.
+    const {
+      sandbox: { id, implementation },
+      sourceBindingDigest,
+    } = required(evidence).reservation;
+    const oldDigest = sha(JSON.stringify({ sandbox: { id, implementation }, sourceBindingDigest }));
+    assert.notEqual(frozen.destinationBindingDigest, oldDigest);
+    const legacy = {
+      ...frozen,
+      previewId: randomUUID(),
+      restoreId: randomUUID(),
+      destinationBindingDigest: oldDigest,
+    };
+    await fixture.state.transact((s) => s.provisioning.insertGatewayImportPreview(legacy));
+    const legacyGet = await fixture.request(
+      "GET",
+      `/namespaces/${ns}/agents/import-preview/${legacy.previewId}`,
+    );
+    assertApiError(legacyGet, 409, "RESOURCE_CONFLICT");
+    assert.equal(provisioningError(legacyGet).details?.[0]?.message, "changed");
+    const legacyApply = await fixture.request("POST", `/namespaces/${ns}/agents/provision`, {
+      body: { ...body, requestId: "req_" + randomUUID(), previewId: legacy.previewId },
+    });
+    assertApiError(legacyApply, 409, "RESOURCE_CONFLICT");
+    assert.match(provisioningError(legacyApply).message, /destination changed/i);
+    assert.equal(read.mock.callCount(), 0);
+    assert.equal(select.mock.callCount(), 0);
+    assert.deepEqual(
+      await fixture.state.read((s) => s.provisioning.findGatewayImportPreview(legacy)),
+      legacy,
+    );
+    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 0, agents: 0 });
+
+    const current = await fixture.requestChecked(
+      Type.Object({ data: GatewayImportPreviewResponse, meta: Meta }),
+      "GET",
+      path,
+    );
+    assert.equal(current.status, 200);
+    assert.deepEqual(current.data, preview);
+    const admitted = await apply();
+    assert.equal(admitted.status, 202);
+    const handle = fixture.readResponse(AgentProvisioningResponse, admitted).data.provisioning;
+    fixture.cancelQueuedWorkAtTeardown(handle.workId, "Registration case complete");
+    assert.equal(await unspent(), undefined);
+    const replay = await apply();
+    assert.equal(replay.status, 202);
+    assert.deepEqual(
+      fixture.readResponse(AgentProvisioningResponse, replay).data.provisioning,
+      handle,
+    );
+    assert.equal(read.mock.callCount(), 1);
+    assert.equal(select.mock.callCount(), 1);
+    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 1, agents: 0 });
   },
 );
