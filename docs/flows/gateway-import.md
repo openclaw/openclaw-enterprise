@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/6ddeb625-d409-4fe5-bef8-4c628e093a1e
+last_updated_session: authoring-run/851aa357-d678-4d17-aecd-506f3e7e96d1
 ---
 
 # Gateway backup check flow
@@ -77,15 +77,15 @@ Report per-model `agentRuntime.id` scopes (defaults, main, both; bare field: nei
 
 Authored `env.shellEnv` requires `enabled: false`; optional `timeoutMs` must be a nonnegative safe integer. Stock migrates flat environment strings for discovery but archives the original. Reject flat or nested layout-changing names, even shadowed. Never load a shell or apply variables.
 
-- **Archive:** 16,384 entries; 4 MiB of names. Printable ASCII: 1,024 bytes, 32 components, 255 bytes each. Reject links, ambiguity and conflicts.
-- **Offline workspace:** 1,024 entries including directories; 1 MiB/file, 16 MiB total including omissions. Exclude directories. Root `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` stay inactive (16 KiB each).
+- **Archive:** 16,384 entries; 4 MiB of names. Printable ASCII paths: 1,024 bytes, 32 components, 255 bytes/component. Reject links, ambiguity and conflicts.
+- **Offline workspace:** 1,024 entries (count directories; omit them), 1 MiB/file, 16 MiB including omissions. Root `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` stay inactive (16 KiB each).
 - **Text:** Invalid UTF-8 or NUL stops candidate review. Omit candidates/bootstrap files with C0 (except tab/CR/LF), DEL, C1 or Unicode format characters (`Cf`).
-- **Names:** Regular `docs/` and `memory/` `.md`/`.txt` names start alphanumeric; letters, digits, spaces, underscores and hyphens follow. Stems: 96 characters; parent components: 255 bytes. Omit reserved stems and directories, including `claude` and `gemini` (case-insensitive).
-- **Content:** Omit nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Attributes may be Boolean, quoted, unquoted or punctuated (`@change`). Names alone do not indicate sensitivity.
-- **Comparisons:** `latency < 20 ms` qualifies. Paired bounds permit `&&`/`||`, `>`/`>=`, digit-leading names (`12_items`, `1east`), arithmetic, calls and nesting (`0<x && max(base, drift) >= budget + 2`). Signed decimals permit leading points, single underscores between digits and signed or unsigned `e`/`E` exponents (`-.12_50E+3`). Require complete operands and parentheses without evaluation. Punctuation can end bounds. After a complete operand, whitespace can introduce same-line notes (including nested parentheses); close before another `<`. New-line bullets (`- `, `+ ` or `* `) can start lists. In both, matching stars mark same-line words or quantities (`*disk*`, `**24h**`). Attached factors or calls, spaced calls (`max (base - 1, drift)`) and continuations (`- 2 * factor`) remain arithmetic.
-- **Pipe tables:** Match header/divider widths and quote depth. Rows may omit trailing cells; separators and new rows end cells. Only confirmed rows decode `\|` as pipe and `\|\|` as OR. Across blanks, pending comparisons continue without table escapes. Borders, numbered lists, other blocks and quotes cannot supply operands. Keep opening `||` after `<name`. Fit other pairs to width: prefer borders, then breaks after operators or argument separators, before fields containing `<`, then before incomplete bounds. Preserve grouped and continued OR; break ties from the right. Otherwise split only unpaired pipes. Markup checks, sizes and digests use original bytes; tags anywhere disqualify the file.
+- **Names:** Regular `.md`/`.txt` names under `docs/` or `memory/`: alphanumeric start, then letters, digits, spaces, underscores or hyphens. Stems: 96 characters; parents: 255 bytes/component. Omit reserved stems/directories, including `claude` and `gemini` (case-insensitive).
+- **Content:** Omit nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Tags admit Boolean, quoted, unquoted or punctuated attributes (`@change`). Names alone cannot establish sensitivity.
+- **Comparisons:** `latency < 20 ms` qualifies. Paired `&&`/`||` bounds admit `>`/`>=`, digit-leading names (`12_items`, `1east`), arithmetic, calls and nesting (`0<x && max(base, drift) >= budget + 2`). Signed decimals allow leading points, single underscores between digits and optionally signed `e`/`E` exponents (`-.12_50E+3`). Require complete operands and balanced parentheses without evaluation. Punctuation can end bounds. Complete operands allow spaced same-line notes (nesting permitted; close before `<`) or new-line bullets (`-`, `+`, `*`). Matching stars in either mark same-line text (`*disk*`, `**24h**`). Attached factors/calls, spaced calls and operator continuations remain arithmetic.
+- **Pipe tables:** Match header/divider widths and quote depths; trailing cells are optional. Separators/new rows end cells. Only confirmed rows decode `\|` (pipe) and `\|\|` (OR). Pending comparisons cross blanks without table escapes. After `0<x && y>10 +`, a borrowed bullet must finish as arithmetic: `- 3 * factor` qualifies; `- 3 reminders` does not. After `0<x && y>10`, either qualifies. Borders, numbered lists, other blocks and quotes cannot supply operands. Keep opening `||` after `<name`. Fit other pairs to width: prefer borders, breaks after operators/argument separators, before fields containing `<`, then before incomplete bounds. Preserve grouped and continued OR; break ties from the right. Otherwise split only unpaired pipes. Check original bytes for markup, sizes and digests; tags anywhere disqualify.
 
-`classifyWorkspaceFile` separates inactive bootstrap files from [document candidates](../guides/cli.md#review-workspace-files-locally). Collisions fail: `docs/notes/week 1.md` and `memory/notes/week 1.md` both map to `imported/notes/week 1.md`. Report relative paths, sizes, digests and omission counts after cleanup; select and restore nothing.
+`classifyWorkspaceFile` separates inactive bootstrap files from [document candidates](../guides/cli.md#review-workspace-files-locally). Reject collisions (`docs/notes/week 1.md`, `memory/notes/week 1.md` → `imported/notes/week 1.md`). After cleanup report relative paths, sizes, digests and omission counts; select/restore nothing.
 
 ### 5. Prepare credentials without restoring old settings
 
@@ -144,6 +144,8 @@ Cancellation leaves staging empty; removal continues.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 07:12: Require arithmetic throughout a borrowed bullet. (authoring-run/851aa357-d678-4d17-aecd-506f3e7e96d1 - d457b9b114)
 
 - 2026-12-30 06:44: Distinguish active table rows from pending comparisons during offline review. (authoring-run/6ddeb625-d409-4fe5-bef8-4c628e093a1e - 8745287e12ac265b5a51f73d147ad9c459f7bc1a)
 

@@ -32,9 +32,69 @@
     "expect": "copy"
   },
   {
+    "id": "borrow-count-complete",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n- 3 reminders",
+    "expect": "copy"
+  },
+  {
+    "id": "borrow-count-product-complete",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n- 3 * factor",
+    "expect": "copy"
+  },
+  {
+    "id": "borrow-count-product",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 * factor",
+    "expect": "copy"
+  },
+  {
+    "id": "borrow-count-unfinished-complete",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n- 3 *",
+    "expect": "omit"
+  },
+  {
+    "id": "borrow-count-unfinished",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *",
+    "expect": "omit"
+  },
+  {
+    "id": "borrow-count",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 reminders",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "borrow-decimal-units",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n- .75e+2 GiB",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "borrow-escaped",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 \\|\\| factor",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
     "id": "borrow-factor",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 *||2 || (wait for disk) |",
     "expect": "omit"
+  },
+  {
+    "id": "borrow-group",
+    "text": "A | B\r\n--- | ---\r\n0<x \\|\\| y>10 +\r\n \t\r\n- max(.5,\r\n factor) * (24h | mask)\r\n\r\nNotes follow.",
+    "expect": "copy"
+  },
+  {
+    "id": "borrow-punctuation",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n+\t2.5, then retry.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "borrow-wrapped",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\n  2 reminders",
+    "expect": "omit",
+    "parent": "copy"
   },
   {
     "id": "dangling-call",
