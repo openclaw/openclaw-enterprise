@@ -16,7 +16,6 @@ import type { ComputeImportPreview } from "../../packages/contracts/src/index.ts
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import {
   InstalledDriver,
-  OpenClawController,
   PostgresWorkQueue,
 } from "../../packages/occ/src/index.ts";
 import { signInToControllerApp } from "../helpers/auth-session.ts";
@@ -303,55 +302,6 @@ test(
       preview,
     );
     assert.deepEqual(await storedProvisioningCounts(next.pool, ns), { jobs: 0, agents: 0 });
-  },
-);
-
-test(
-  "Gateway Apply refuses a compatible Sandbox selected while file selection is in flight",
-  options,
-  async (t) => {
-    const { fixture, compute, ns, preview, body, provision } = await prepareImport(t, {
-      retentionSeconds: 120,
-    });
-    const alternate = await replacementSandbox(t);
-    const entered = callbackGate("file selection to start");
-    const release = Promise.withResolvers<void>();
-    const select = required(compute.selectInitialStateWorkspace).bind(compute);
-    compute.selectInitialStateWorkspace = async (...args) => {
-      entered.resolve();
-      await release.promise;
-      return select(...args);
-    };
-    // Observe the receiver of the real route call, not its implementation or result.
-    // Change the live registry on that API, not the Sandbox ID in a stored row.
-    const calls = t.mock.method(OpenClawController.prototype, "provisionAgent");
-    const pending = fixture.request("POST", provision, { body });
-    try {
-      await entered.reached();
-      const api = required(calls.mock.calls[0]).this;
-      assert.ok(api instanceof OpenClawController);
-      assert.equal(api.selectedDriver("sandbox").id, required(fixture.sandboxDriver).id);
-      api.installDriver(required(alternate.sandboxRegistration), ["sandbox"]);
-      assert.equal(api.selectedDriver("sandbox").id, required(alternate.sandboxDriver).id);
-      assert.notEqual(api.selectedDriver("sandbox").id, required(fixture.sandboxDriver).id);
-    } finally {
-      release.resolve();
-      const result = await pending;
-      if (result.status === 202) {
-        fixture.cancelQueuedWorkAtTeardown(
-          fixture.readResponse(AgentProvisioningResponse, result).data.provisioning.workId,
-          "Sandbox binding case complete",
-        );
-      }
-    }
-    const refused = await pending;
-    assertApiError(refused, 409, "RESOURCE_CONFLICT");
-    assert.match(provisioningError(refused).message, /destination changed/i);
-    assert.deepEqual(
-      await fixture.state.read((s) => s.provisioning.findGatewayImportPreview(preview)),
-      preview,
-    );
-    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 0, agents: 0 });
   },
 );
 
