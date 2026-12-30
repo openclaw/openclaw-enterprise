@@ -610,7 +610,7 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 		if end := bytes.IndexAny(line, "\r\n"); end >= 0 {
 			line = line[:end]
 		}
-		return reviewTableBullet.Match(line) || reviewTableBlock.Match(line) || bytes.HasPrefix(line, []byte(">"))
+		return reviewTableBlock.Match(line) || bytes.HasPrefix(line, []byte(">"))
 	}
 	advance := func(size int) bool {
 		if size != 0 && itemColumn != 0 && lineColumn >= 0 {
@@ -623,6 +623,10 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 		data = bytes.TrimLeft(rest, space)
 		gap = rest[:len(rest)-len(data)]
 		lineColumn, blank = reviewGapLine(gap)
+		if lineColumn >= 0 && lineColumn < itemColumn && reviewSiblingMarker(data) {
+			data = data[:0]
+			nextBlockColumn = lineColumn
+		}
 		return true
 	}
 	advance(0)
@@ -787,7 +791,8 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 type reviewCell struct{ start, end, nextBlockColumn int }
 
 var (
-	reviewTableBlock   = regexp.MustCompile(`^(?:(?:#{1,6}|[0-9]{1,9}[.)])(?:[ \t]|$)|\x60{3}|~{3}|=+$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
+	reviewTableBlock   = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\x60{3}|~{3}|=+$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
+	reviewOrderedItem  = regexp.MustCompile(`^[0-9]{1,9}[.)](?:[ \t]|$)`)
 	reviewWordBullet   = regexp.MustCompile(`^[-+*][ \t]+[\pL_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?[ \t]+[\pL_]`)
 	reviewTableBullet  = regexp.MustCompile(`^[-+*](?:[ \t]|$)`)
 	reviewTableDivider = regexp.MustCompile("^:?-+:?$")
@@ -1014,8 +1019,15 @@ func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([
 	return pipes, columns
 }
 
+func reviewSiblingMarker(data []byte) bool {
+	if end := bytes.IndexAny(data, "\r\n"); end >= 0 {
+		data = data[:end]
+	}
+	return reviewOrderedItem.Match(data) || reviewTableBullet.Match(data) && !reviewTableBlock.Match(data)
+}
+
 func (row reviewTableRow) startsBlock() bool {
-	return reviewTableBlock.Match(row.text) || reviewWordBullet.Match(row.text)
+	return reviewTableBlock.Match(row.text) || reviewOrderedItem.Match(row.text) || reviewWordBullet.Match(row.text)
 }
 
 func (row reviewTableRow) startsOr() bool {

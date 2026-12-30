@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/d9defc69-d9d0-4683-94ad-b5b258024501
+last_updated_session: authoring-run/dd9dfb63-18fb-41d2-a996-a37c32db364b
 ---
 
 # Gateway backup check flow
@@ -176,16 +176,16 @@ Review does not select or restore any file.
   digits, as in `0<x && (margin >= -.12_50E+3)`. Either side of `>` or `>=`
   can contain arithmetic, calls or nested parentheses: `0<x && (elapsed + 2 > timeout)`
   and `0<x && max(base, drift) >= budget + 2` qualify without evaluation.
-  A bullet supplying an operand must be arithmetic throughout. Its content indentation
-  includes later lines, even across blanks. Outdented prose after a blank is separate.
+  A borrowed operand must be arithmetic through its item. Indentation continues across
+  blanks; a sibling or outdented paragraph after a blank is separate.
   Spaced calls remain arithmetic. In a note or list item,
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
   stars still continues a product. A note must close before another `<`.
-  Headers and dividers must match widths and quote depths. Trailing cells are optional.
-  Across blanks, arithmetic continues without table escapes. Row borders and numbered lists
-  end the comparison; their contents cannot supply operands. In cells, `\|` means pipe
-  and `\|\|` means OR. Markup checks, sizes and digests use original bytes.
+  Match header and divider widths and quote depths. Trailing cells are optional.
+  Across blanks, arithmetic continues without table escapes. Row borders and numbered
+  lists cannot supply operands. In cells, `\|` means pipe and `\|\|` means OR.
+  Check markup, sizes and digests on original bytes.
   After `<name`, OR stays logical. Other pairs match the width: prefer borders, then breaks
   after operators or argument separators, before fields containing `<`, then before
   incomplete bounds. Preserve grouped and continued OR when possible. Break ties
@@ -235,6 +235,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 09:11: End borrowed arithmetic before a sibling marker. (authoring-run/dd9dfb63-18fb-41d2-a996-a37c32db364b - 39f0b9ba4a)
 
 - 2026-12-30 08:10: Check the full borrowed list item. (authoring-run/d9defc69-d9d0-4683-94ad-b5b258024501 - 504ff16189)
 

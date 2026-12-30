@@ -315,6 +315,33 @@
     "parent": "omit"
   },
   {
+    "id": "sibling-group",
+    "text": "A | B\r\n--- | ---\r\n0<x \\|\\| y>10 +\r\n\r\n\t-\tmax(.5,\r\n\t\t2 * scale)\r\n\t+ 10%",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "sibling-markup",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n- 10% <input disabled>",
+    "expect": "omit"
+  },
+  {
+    "id": "sibling-nested",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n  - 10%",
+    "expect": "omit"
+  },
+  {
+    "id": "sibling-percent",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n- 10%",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "sibling-term",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\n* 10%",
+    "expect": "omit"
+  },
+  {
     "id": "single-column-or",
     "text": "| Limit |\n| --- |\n| 0<x && y>10 ||",
     "expect": "omit"
