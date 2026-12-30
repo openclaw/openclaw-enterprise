@@ -351,6 +351,9 @@ Legacy terminal rows derive `reason_code` from matching activation or terminal
 reconcile audit evidence, otherwise `LEGACY_OUTCOME_UNKNOWN`, with `NULL` `result_data`.
 
 Activation schedules maintenance at the shortest applicable Driver interval.
+A staged dedicated OpenClaw revision always has a 60-second one: after its Sandbox
+restarts, later passes prepare and activate the Harness again without rewriting
+the network policy.
 Each claim reauthorizes its actor. `ControllerWorker.runtimeSuccessor` blocks
 repair of a serving predecessor as `SUCCESSOR_EXECUTION_ADMISSION_UNAVAILABLE`
 when a scoped successor could have changed execution. A matching terminal

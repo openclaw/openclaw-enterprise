@@ -8725,8 +8725,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
         if (staged !== undefined) {
           const configuration = expected!;
           const signal = sandboxContext.signal;
-          let serving = nodeEnrolled && native && this.nodeEnrollment !== undefined;
-          if (!serving && sandboxDriver.harnessStatus !== undefined) {
+          // An enrolled dedicated OpenClaw worker serves through its node, and its exposure
+          // is withdrawn: the node's connection is the only read left. A provider that
+          // restarts a failed runtime leaves an idle supervisor whose node stays away
+          // (OpenShell, issue 8240), so prepare it again. Preparation changes nothing while
+          // the Harness runs.
+          const servesThroughNode = nodeEnrolled && native && this.nodeEnrollment !== undefined;
+          let serving =
+            servesThroughNode &&
+            (credentialActivationRequested || (await this.workspaceNodeReady(revision, namespace)));
+          if (!serving && !servesThroughNode && sandboxDriver.harnessStatus !== undefined) {
             try {
               const status = await sandboxDriver.harnessStatus({
                 ...harnessContext,
@@ -8789,6 +8797,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
           let network = await sandboxDriver.observeNetworkPolicy!(proxyContext, snapshot);
           if (
             !serving &&
+            // A live edit may have replaced the deployed snapshot since enrollment: never
+            // write it again. A policy that differs keeps this pass pending below.
+            !servesThroughNode &&
             !network.matches &&
             network.state !== "failed" &&
             !isNativeStagedRepositoryRevision(revision)

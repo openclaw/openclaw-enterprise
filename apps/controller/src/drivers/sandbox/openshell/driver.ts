@@ -512,6 +512,8 @@ function harnessPort(requirements: Pick<HarnessWorkloadRequirements, "environmen
 // Sandbox is active. A signalled Harness exits 0 through tini, so ON_FAILURE would leave it
 // down. Stop and delete discard the exit, so the policy never fights a revision shutdown.
 // A deleted or evicted Pod is an infrastructure error that OpenShell never restarts.
+// A staged supervisor is restarted too (issue 8240): it starts idle again, and the
+// worker's next maintenance pass prepares and activates it with current authorization.
 const SANDBOX_RESTART_POLICY = "SANDBOX_RESTART_POLICY_ALWAYS";
 // Adoption compares specs exactly. Sandboxes created before OCC set the policy were stored as
 // NEVER (OpenShell normalizes an unset policy), and they stay adoptable for their revision.
@@ -2478,7 +2480,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
           undefined,
           this.nativeSourceOwner,
         ).idle as typeof supervisorSpec.policy,
-        restart_policy: "SANDBOX_RESTART_POLICY_NEVER",
       };
     } else if (publicWorkerGit) {
       spec.environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(publicWorkerGitTrust);

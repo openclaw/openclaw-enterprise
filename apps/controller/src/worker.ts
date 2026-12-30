@@ -2758,6 +2758,15 @@ export class ControllerWorker {
         isServiceAccountHarnessAuth(revision.harnessAuth))
         ? 60_000
         : undefined,
+      // A staged dedicated OpenClaw Harness that the Sandbox provider restarted idles until
+      // a pass prepares and activates it again (issue 8240). Like every pass, this one first
+      // rechecks the deployer and the Source grants; a refusal ends the chain and leaves the
+      // runtime as it is.
+      revision.credentialDeployment !== undefined &&
+      revision.harness.id === "openclaw" &&
+      revision.harness.mode === "dedicated"
+        ? 60_000
+        : undefined,
       this.maintenanceIntervalMs,
       repositoryInterval,
       standingInterval,

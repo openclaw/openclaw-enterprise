@@ -115,8 +115,11 @@ OpenShell reads the phase from `GetSandbox`. A completed phase maps to `lost`
 with `HARNESS_EXITED`. An error phase, including a deleted or evicted Pod, maps
 to `lost` with `SANDBOX_FAILED`. An unreadable record is `unknown`.
 
-OpenShell normally sets `restart_policy: ALWAYS`. The repository Git path sets
-`NEVER`, and older Sandboxes can also retain `NEVER`. When the gateway reports a starting
+OCC creates every Sandbox with `restart_policy: ALWAYS`, staged Sandboxes included.
+A Sandbox keeps the policy it was created with, so older Sandboxes can retain `NEVER`.
+A restarted staged Sandbox idles until the Worker prepares and activates it again
+in a maintenance pass. A staged dedicated OpenClaw revision has one every 60 seconds.
+When the gateway reports a starting
 process with an exit code and a positive restart count, the Driver returns
 `starting` with `HARNESS_RESTARTING`. It maps the `GetSandbox` fields `exit_code` and
 `restart_count` to `exitCode` and `restarts`. On first startup the Driver
