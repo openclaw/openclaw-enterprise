@@ -1,7 +1,7 @@
 ---
 created: "2026-12-09"
-updated: "2026-12-11"
-last_updated_session: "authoring-run/8eb9b52a-083a-4855-8e3e-51fbb017f0a6"
+updated: "2026-12-26"
+last_updated_session: "authoring-run/4999fd19-28dd-424e-b093-806094258f3d"
 ---
 
 # Agent audit export flow
@@ -129,6 +129,12 @@ the same event ID, capped backoff, and shared `Retry-After` pauses. Workers
 mark expired `sending = true` leases as unconfirmed because the receiver may
 have accepted part of the batch before interruption.
 
+Preparation renews the lease only for events in the new request. Another
+worker can reclaim an interrupted event from the same claim before settlement.
+In `packages/occ/src/state/postgres-audit-otlp.ts:createPostgresAuditOtlp`,
+`settle` counts an unconfirmed attempt only if it removes the event or
+schedules it for retry under that lease.
+
 ## Debugging and Verification
 
 - Read `audit.otlp_health` in the worker logs for queue age, overload, failed
@@ -148,6 +154,7 @@ have accepted part of the batch before interruption.
 
 ## Changelog
 
+- 2026-12-26 21:17: Explain how settlement counts unconfirmed attempts after a partial lease handoff. (authoring-run/4999fd19-28dd-424e-b093-806094258f3d - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 - 2026-12-11 21:04: Move export to 0145 and account for revoked send intents. (authoring-run/8eb9b52a-083a-4855-8e3e-51fbb017f0a6 - 78883406355e2e091a55b39964c1b7c3d11255d0)
 
 - 2026-12-11 07:28: Move export to 0143 after retention. (authoring-run/fc086f45-37d7-4a6b-85c8-2eddc5992b4d - 0e66b76552e4da81b5e560065ba5742cae7775e1)

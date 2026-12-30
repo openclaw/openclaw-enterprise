@@ -66,7 +66,7 @@ export interface AuditOtlpSettlement {
   readonly receiverDelayMs?: number;
   readonly accepted?: boolean;
   readonly rejected?: number;
-  readonly unconfirmed?: number;
+  readonly unconfirmedIds?: readonly string[];
   readonly failed?: boolean;
 }
 
@@ -228,8 +228,7 @@ export function createPostgresAuditOtlp(
     },
 
     async settle(claim: AuditOtlpClaim, settlement: AuditOtlpSettlement): Promise<void> {
-      const skipLocked = settlement.skipLocked === true;
-      const lockClause = skipLocked ? "FOR UPDATE SKIP LOCKED" : "FOR UPDATE";
+      const lockClause = settlement.skipLocked ? "FOR UPDATE SKIP LOCKED" : "FOR UPDATE";
       // Settlement uses its own bounded deadline independent of shutdown signal so
       // an in-flight commit is never aborted mid-flight during graceful shutdown.
       await query(
@@ -252,7 +251,7 @@ export function createPostgresAuditOtlp(
              available_at = clock_timestamp() + ($3::int * interval '1 millisecond')
            FROM targets
            WHERE q.slot = targets.slot AND targets.retry
-           RETURNING 1
+           RETURNING q.event_id
          ), removed AS (
            DELETE FROM occ.audit_otlp_outbox q
            USING targets
@@ -262,10 +261,10 @@ export function createPostgresAuditOtlp(
          UPDATE occ.audit_otlp_health SET
            failed_requests = failed_requests + CASE WHEN $4 THEN 1 ELSE 0 END,
            rejected_events = rejected_events + $5::bigint,
-           unconfirmed_events = unconfirmed_events + CASE
-             WHEN $12 THEN (SELECT count(*)::bigint FROM removed WHERE event_id = ANY($8::text[]))
-             ELSE $6::bigint
-           END,
+           -- A renewed send can outlive an interrupted event from the same claim.
+           unconfirmed_events = unconfirmed_events
+             + (SELECT count(*) FROM retried WHERE event_id = ANY($6::text[]))
+             + (SELECT count(*) FROM removed WHERE event_id = ANY($6::text[])),
            latest_acceptance = CASE WHEN $7 THEN clock_timestamp() ELSE latest_acceptance END
          WHERE EXISTS (SELECT 1 FROM retried)
             OR EXISTS (SELECT 1 FROM removed WHERE event_id = ANY($8::text[]))`,
@@ -275,13 +274,12 @@ export function createPostgresAuditOtlp(
           settlement.retryDelayMs ?? 0,
           settlement.failed ?? false,
           settlement.rejected ?? 0,
-          settlement.unconfirmed ?? 0,
+          settlement.unconfirmedIds ?? [],
           settlement.accepted ?? false,
           settlement.sent,
           destinationId,
           settlement.receiverDelayMs ?? 0,
           settlement.exclude ?? [],
-          skipLocked,
         ],
         { timeoutMs: 5_000, lockTimeoutMs: 2_000 },
       );

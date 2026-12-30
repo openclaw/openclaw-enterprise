@@ -752,6 +752,85 @@ test(
 );
 
 test(
+  "Audit export counts an interrupted send once after a partial lease handoff",
+  options,
+  async (t) => {
+    const app = await setupExportFixture(t);
+    const { pool, collector, receipts } = app;
+    // The same interruption counts once whether the mixed worker or a peer settles it.
+    for (const handoff of [false, true]) {
+      const receiptStart = receipts.length;
+      const before = await app.readHealth();
+      const interrupted = app.event();
+      const fresh = app.event();
+
+      // Hold real acknowledgments after HTTP completes, outside the Collector's send timeout.
+      const resume = Promise.withResolvers<void>();
+      let accepted = 0;
+      const paused: AuditOtlpCollector = {
+        destinationId: collector.destinationId,
+        async send(prepare, signal) {
+          const result = await collector.send(prepare, signal);
+          if (result.status === "accepted") {
+            accepted += 1;
+            await resume.promise;
+          }
+          return result;
+        },
+      };
+
+      await writeBulk(pool, [interrupted]);
+      const original = await app.startWorker(paused);
+      let mixed: Awaited<ReturnType<typeof app.startWorker>>;
+      try {
+        await waitUntil("the original send to reach the Collector", () => accepted === 1);
+        await pool.query(
+          "UPDATE occ.audit_otlp_outbox SET available_at=clock_timestamp() WHERE event_id=$1 AND sending",
+          [interrupted.id],
+        );
+        await writeBulk(pool, [fresh]);
+        mixed = await app.startWorker(paused);
+        await waitUntil("the fresh send to reach the Collector", () => accepted === 2);
+
+        if (handoff) {
+          // Prove the worker owns both intents, then expire only the one it did not renew.
+          const expired = await pool.query(
+            `UPDATE occ.audit_otlp_outbox x SET available_at=clock_timestamp()
+               FROM occ.audit_otlp_outbox y
+              WHERE x.event_id=$1 AND y.event_id=$2 AND x.lease_id=y.lease_id
+                AND x.sending AND y.sending AND y.available_at > clock_timestamp()`,
+            [interrupted.id, fresh.id],
+          );
+          assert.equal(expired.rowCount, 1, "both events must share the mixed claim");
+          const peer = await app.startWorkerAndWaitForBacklog(collector);
+          await peer.stop();
+          assert.deepEqual(await pending(pool), [fresh.id]);
+          assert.deepEqual(await app.readHealth(), {
+            ...before,
+            unconfirmedEvents: before.unconfirmedEvents + 1,
+          });
+        }
+      } finally {
+        resume.resolve();
+      }
+
+      // The fresh acceptance must not hide or double-count the interrupted send.
+      await waitForDrain(pool, "the fresh acceptance to settle");
+      await Promise.all([original.stop(), mixed.stop()]);
+      assert.deepEqual(receivedIds(receipts.slice(receiptStart)), [interrupted.id, fresh.id]);
+      const after = await app.readHealth();
+      assert.equal(after.unconfirmedEvents - before.unconfirmedEvents, 1);
+      assert.equal(after.failedRequests, before.failedRequests);
+      assert.equal(after.rejectedEvents, before.rejectedEvents);
+      assert.ok(
+        after.latestAcceptance &&
+          (!before.latestAcceptance || after.latestAcceptance > before.latestAcceptance),
+      );
+    }
+  },
+);
+
+test(
   "Audit writes and queued exports survive concurrent approval rollback and revocation",
   options,
   async (t) => {
