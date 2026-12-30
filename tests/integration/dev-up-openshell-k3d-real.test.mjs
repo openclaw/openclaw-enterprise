@@ -484,7 +484,6 @@ after(releaseKubernetesProfile);
 
 async function startKubernetesProfile() {
   assertStockOpenShellImages();
-  assertOpenShellOwnerModelSelection(process.env);
   await access(occ);
   // LocalSetup requires a canonical parent; macOS temporary roots may be symlinks.
   const root = await mkdtemp(join(await realpath(tmpdir()), "oce-dev-up-openshell-real-"));
@@ -539,7 +538,6 @@ async function startKubernetesProfile() {
     await rm(root, { recursive: true, force: true });
   };
 
-  await preflightOpenShellOwnerBrowser(root, cluster);
   const result = await startDevelopment(environment);
   assert.match(result.stdout, /Sandbox Driver: openshell/);
   assert.match(result.stdout, /OpenClaw Enterprise development stack is ready/);
@@ -1054,6 +1052,7 @@ test(
     timeout: 1_200_000,
   },
   async (t) => {
+    assertOpenShellOwnerModelSelection(process.env);
     const {
       root,
       stateDirectory,
@@ -1068,6 +1067,7 @@ test(
       namespace,
       inventory,
     } = await kubernetesProfile();
+    await preflightOpenShellOwnerBrowser(root, cluster);
     // The controller can disappear after Local Setup has reported success. Exercise
     // first-agent's real preflight before any credential or Agent write, then restore
     // only this test-owned Deployment and continue the normal managed workflow.
