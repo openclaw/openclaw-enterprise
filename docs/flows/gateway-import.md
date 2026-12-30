@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/e5e2859d-5bff-4e13-9dc7-33c53de508d2
+last_updated_session: authoring-run/1cfe030d-46cb-44a4-9d5d-767d4abfdd4f
 ---
 
 # Gateway backup check flow
@@ -73,19 +73,19 @@ Report per-model `agentRuntime.id` scopes (defaults, main, both; bare field: nei
 
 ### 4. Review captured workspace files
 
-`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification. Require two tar terminator blocks, manifest, JSON without `$include`, default workspace and one implicit or explicit main.
+`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification. Require two tar terminator blocks, manifest, JSON without `$include`, default workspace and one main (implicit or explicit).
 
-If present, `env.shellEnv` requires `enabled: false` and permits nonnegative safe-integer `timeoutMs`. Reject layout changes even in shadowed flat or nested variables. Never execute shell settings.
+`env.shellEnv` requires `enabled: false`; optional `timeoutMs` accepts nonnegative safe integers. Reject even shadowed layout overrides. Never execute shell settings.
 
 - **Archive:** 16,384 entries; 4 MiB of names. Printable ASCII paths: 1,024 bytes, 32 components, 255 bytes/component. Reject links, ambiguity and conflicts.
 - **Offline:** 1,024 entries including directories; 16 MiB including omissions; 1 MiB/file. Root `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` stay inactive (16 KiB each).
 - **Text:** Reject invalid UTF-8 or NUL in candidates. Omit other C0 except tab/CR/LF, DEL, C1 and Unicode format characters.
 - **Names:** Regular `.md`/`.txt` under `docs/` or `memory/`: alphanumeric start, then letters, digits, spaces, underscores or hyphens. Stems: 96 characters. Omit reserved stems/directories, including `claude` and `gemini` (case-insensitive).
 - **Content:** Omit nested instructions, executables, fenced code, tags (including Boolean and punctuated attributes), declarations, comments, processing instructions and angle-bracket autolinks.
-- **Comparisons:** Allow `latency < 20 ms` and `0<x && max(base, drift) >= budget + 2`, including `||`, `>`, digit-leading names and signed decimals (`-.12_50E+3`). Require balanced groups and operands within one paragraph or heading at one quote depth. An immediate hyphen or equals underline ends a paragraph within three columns of its container. Indented code and simple link definitions cannot supply operands. Numbered markers never supply operands. Borrowed arithmetic includes unindented continuations until siblings, new blocks or outdents after blanks. Spaced calls and attached factors remain arithmetic. Notes allow paired stars and close before `<`.
+- **Comparisons:** Allow `latency < 20 ms` and `0<x && max(base, drift) >= budget + 2`, including `||`, `>`, digit-leading names and signed decimals (`-.12_50E+3`). Keep balanced groups within one paragraph or heading and quote depth. Blanks preserve list indentation. Underlines (`-` or `=`) allow three container-relative columns. Indented code, single-line link definitions and numbered markers cannot supply operands across blocks. Continue arithmetic through unindented lines until siblings, new blocks or outdents after blanks. Allow spaced calls and attached factors. Notes allow paired stars and end before `<`.
 - **Tables:** Match header/divider widths and quote depths; trailing cells are optional. Borders end cells before grouping. Outside rows, grouped leading pipes need another unpaired delimiter. Preserve indentation and continued OR. Only rows decode `\|` and `\|\|`. Keep OR after `<name`. Prefer borders, then breaks after operators or argument separators, before `<` fields, then before incomplete bounds. Break ties from the right. Otherwise split only unpaired pipes. Check markup and hash original bytes.
 
-`classifyWorkspaceFile` separates inactive instructions from [documents](../guides/cli.md#review-workspace-files-locally). Reject destination collisions. After cleanup report paths, sizes, digests and omission counts. Select nothing.
+`classifyWorkspaceFile` separates instructions from [documents](../guides/cli.md#review-workspace-files-locally). Reject collisions. After cleanup report paths, sizes, digests and omission counts. Select nothing.
 
 ### 5. Prepare credentials without restoring old settings
 
@@ -144,6 +144,8 @@ Cancellation leaves staging empty; removal continues.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 23:19: Track list indentation across blanks and isolate single-line link definitions. (authoring-run/1cfe030d-46cb-44a4-9d5d-767d4abfdd4f - 1259486cc4)
 
 - 2026-12-30 22:28: Integrate underlined headings with Apply. (authoring-run/e5e2859d-5bff-4e13-9dc7-33c53de508d2 - c96a836b08)
 

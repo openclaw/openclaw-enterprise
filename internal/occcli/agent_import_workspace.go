@@ -881,7 +881,6 @@ type reviewSpan struct{ start, end, nextBlockColumn int }
 var (
 	reviewTableBlock   = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\x60{3}|~{3}|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
 	reviewSetext       = regexp.MustCompile(`^(?:-+|=+)$`)
-	reviewDefinition   = regexp.MustCompile(`^\[(?:\\.|[^\[\]\\])+\]:[ \t]*(?:<[^<>]*>|[^ \t()<>]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?$`)
 	reviewOrderedItem  = regexp.MustCompile(`^[0-9]{1,9}[.)](?:[ \t\r\n]|$)`)
 	reviewWordBullet   = regexp.MustCompile(`^[-+*][ \t]+[\pL_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?[ \t]+[\pL_]`)
 	reviewTableBullet  = regexp.MustCompile(`^[-+*](?:[ \t]|$)`)
@@ -889,38 +888,224 @@ var (
 	reviewBeforeOr     = regexp.MustCompile("<" + reviewMarkupName + "[ \\t]*$")
 )
 
-type reviewTableRow struct {
-	line, content, depth, column, indent, boundaryColumn int
-	text                                                 []byte
-	paragraph, standalone, code                          bool
-	itemColumn                                           int
+func reviewEscapedPunctuation(text []byte) bool {
+	if len(text) < 2 || text[0] != '\\' {
+		return false
+	}
+	c := text[1]
+	return c >= '!' && c <= '/' || c >= ':' && c <= '@' ||
+		c >= '[' && c <= 0x60 || c >= '{' && c <= '~'
 }
 
-func readReviewTableRow(data []byte, line, end, enclosingDepth int) reviewTableRow {
-	row := reviewTableRow{line: line, content: line, boundaryColumn: -1}
-	column, base := 0, 0
-	for {
-		column = reviewIndentColumn(data[row.content:end], column)
-		for row.content < end && (data[row.content] == ' ' || data[row.content] == '\t') {
-			row.content++
-		}
-		row.indent = column - base
-		if row.depth == enclosingDepth {
-			row.boundaryColumn = row.indent
-		}
-		if row.content == end || row.indent >= 4 || data[row.content] != '>' {
-			break
-		}
-		row.depth++
-		row.content++
-		column++
-		base = column
-		if row.content < end && (data[row.content] == ' ' || data[row.content] == '\t') {
-			base++
+func reviewDelimitedEnd(text []byte, open, close byte) int {
+	for i := 1; i < len(text); i++ {
+		switch {
+		case reviewEscapedPunctuation(text[i:]):
+			i++
+		case text[i] == close:
+			return i + 1
+		case text[i] == open:
+			return 0
 		}
 	}
-	row.column = column
-	row.text = bytes.TrimRight(data[row.content:end], " \t")
+	return 0
+}
+
+func reviewLinkDefinition(text []byte) bool {
+	if len(text) == 0 || text[0] != '[' {
+		return false
+	}
+	i, count := 1, 0
+	nonblank := false
+	for i < len(text) && text[i] != ']' {
+		if text[i] == '[' || count >= 999 {
+			return false
+		}
+		nonblank = nonblank || text[i] != ' ' && text[i] != '\t'
+		if reviewEscapedPunctuation(text[i:]) {
+			count += 2
+			i += 2
+		} else {
+			_, size := utf8.DecodeRune(text[i:])
+			i += size
+			count++
+		}
+	}
+	if !nonblank || count > 999 || !bytes.HasPrefix(text[i:], []byte("]:")) {
+		return false
+	}
+	dest := bytes.TrimLeft(text[i+2:], " \t")
+	if len(dest) == 0 {
+		return false
+	}
+	end := 0
+	if dest[0] == '<' {
+		end = reviewDelimitedEnd(dest, '<', '>')
+	} else {
+		depth := 0
+		for end < len(dest) && dest[end] > ' ' && dest[end] != 0x7f {
+			switch {
+			case reviewEscapedPunctuation(dest[end:]):
+				end++
+			case dest[end] == '(':
+				depth++
+			case dest[end] == ')':
+				if depth == 0 {
+					return false
+				}
+				depth--
+			}
+			end++
+		}
+		if depth != 0 {
+			return false
+		}
+	}
+	if end == 0 {
+		return false
+	}
+	rest := dest[end:]
+	title := bytes.TrimLeft(rest, " \t")
+	if len(title) == 0 {
+		return true
+	}
+	if len(rest) == len(title) {
+		return false
+	}
+	close := title[0]
+	switch close {
+	case '(':
+		close = ')'
+	case '\'', '"':
+	default:
+		return false
+	}
+	return reviewDelimitedEnd(title, title[0], close) == len(title)
+}
+
+type reviewTableRow struct {
+	line, content, depth, column, indent, boundaryColumn  int
+	text                                                  []byte
+	leaf, leafIndent, orderedEnd                          int
+	newItem, emptyItem, ordered, leftItem, lazy, newQuote bool
+	paragraph, standalone, code                           bool
+}
+
+type reviewContainers struct {
+	items [][]int
+}
+
+func reviewMarkerWidth(text []byte) int {
+	if reviewTableBullet.Match(text) {
+		return 1
+	}
+	if marker := reviewOrderedItem.FindIndex(text); marker != nil {
+		n := marker[1]
+		if text[n-1] == ' ' || text[n-1] == '\t' {
+			n--
+		}
+		return n
+	}
+	return 0
+}
+
+func (state *reviewContainers) readRow(data []byte, line, end int, prev reviewTableRow) reviewTableRow {
+	row := reviewTableRow{line: line, boundaryColumn: -1}
+	at, column, base := line, 0, 0
+	textEnd := line + len(bytes.TrimRight(data[line:end], " \t"))
+	prefix, checkedRun := true, line
+	for {
+		column = reviewIndentColumn(data[at:end], column)
+		for at < end && (data[at] == ' ' || data[at] == '\t') {
+			at++
+		}
+		indent := column - base
+		body := data[at:max(at, textEnd)]
+		if prefix {
+			row.content, row.column, row.text, row.indent = at, column, body, indent
+			if row.depth == prev.depth {
+				row.boundaryColumn = indent
+			}
+			prefix = false
+		}
+		if len(state.items) == row.depth {
+			state.items = append(state.items, nil)
+		}
+		items := state.items[row.depth]
+		n := len(items)
+		if n > 0 && indent < items[n-1] {
+			n = 0
+			for n < len(items) && items[n] <= indent {
+				n++
+			}
+		}
+		row.leaf, row.leafIndent = at, indent
+		if n != 0 {
+			row.leafIndent -= items[n-1]
+		}
+		if len(body) == 0 {
+			if !row.newItem && prev.emptyItem && row.depth == prev.depth && len(items) != 0 {
+				state.items[row.depth] = items[:len(items)-1]
+			}
+			break
+		}
+		marker, quote := 0, false
+		if row.leafIndent < 4 {
+			quote = body[0] == '>'
+			marker = reviewMarkerWidth(body)
+			if marker != 0 && n == len(items) && prev.paragraph && prev.depth == row.depth && !row.newItem &&
+				(len(body) == marker || marker > 1 && !bytes.Equal(bytes.TrimLeft(body[:marker-1], "0"), []byte("1"))) {
+				if marker > 1 {
+					row.ordered, row.orderedEnd = true, at+marker
+				}
+				marker = 0
+			}
+			if marker == 1 && (body[0] == '-' || body[0] == '*') && at >= checkedRun {
+				run := len(body) - len(bytes.TrimLeft(body, string(body[0])+" \t"))
+				checkedRun = at + run
+				if run == len(body) && reviewTableBlock.Match(body) {
+					marker = 0
+				}
+			}
+		}
+		if n < len(items) && prev.paragraph && prev.depth == row.depth && !row.newItem &&
+			!quote && marker == 0 && (row.leafIndent >= 4 || !reviewTableBlock.Match(body)) {
+			row.lazy = true
+			break
+		}
+		if n != len(items) || marker != 0 {
+			row.leftItem = row.leftItem || n != len(items)
+			state.items = state.items[:row.depth+1]
+			items = items[:n]
+			state.items[row.depth] = items
+		}
+		if quote {
+			row.newQuote = row.newItem || row.leftItem
+			row.depth++
+			at++
+			column++
+			base = column
+			if at < end && (data[at] == ' ' || data[at] == '\t') {
+				base++
+			}
+			prefix = true
+			continue
+		}
+		if marker == 0 {
+			break
+		}
+		row.newItem = true
+		row.ordered = row.ordered || marker > 1
+		at += marker
+		row.emptyItem = at == textEnd
+		column += marker
+		padding := reviewIndentColumn(data[at:end], column) - column
+		if padding < 1 || padding > 4 {
+			padding = 1
+		}
+		state.items[row.depth] = append(items, indent+marker+padding)
+	}
+	state.items = state.items[:row.depth+1]
 	return row
 }
 
@@ -1137,43 +1322,18 @@ func (row reviewTableRow) boundaries(runs []reviewPipeRun, width int, continuesN
 }
 
 func (row *reviewTableRow) blockStart(prev reviewTableRow, table bool) (int, bool) {
-	paragraph := prev.paragraph && prev.depth == row.depth
-	indent := row.indent
-	if paragraph && indent >= prev.itemColumn {
-		indent -= prev.itemColumn
+	body := row.text[min(row.leaf-row.content, len(row.text)):]
+	paragraph := prev.paragraph && row.depth == prev.depth && !row.newItem && !row.leftItem
+	row.code = !table && !paragraph && row.leafIndent >= 4 && len(body) != 0
+	row.standalone = !row.lazy && row.leafIndent < 4 && (reviewTableBlock.Match(body) ||
+		paragraph && reviewSetext.Match(body) ||
+		(!table || row.newItem) && !paragraph && reviewLinkDefinition(body))
+	wordItem := row.newItem && reviewWordBullet.Match(row.text)
+	row.paragraph = !row.standalone && !row.code && len(body) != 0 && (!table || row.ordered || wordItem)
+	if row.ordered {
+		return max(row.leaf, row.orderedEnd), true
 	}
-	row.code = !table && !paragraph && indent >= 4 && len(row.text) != 0
-	row.standalone = indent < 4 && (reviewTableBlock.Match(row.text) ||
-		paragraph && row.indent >= prev.itemColumn && reviewSetext.Match(row.text) ||
-		!table && !paragraph && reviewDefinition.Match(row.text))
-	boundary := row.standalone || prev.standalone || row.code != prev.code
-	if row.standalone || row.code || len(row.text) == 0 {
-		return row.line, boundary
-	}
-
-	marker := reviewOrderedItem.FindIndex(row.text)
-	ordered := marker != nil
-	if !ordered && reviewTableBullet.Match(row.text) {
-		marker = []int{0, 1}
-	}
-	wordItem := reviewWordBullet.Match(row.text)
-	row.paragraph = !table || ordered || wordItem
-	if paragraph {
-		row.itemColumn = prev.itemColumn
-	}
-	if marker != nil {
-		n := marker[1]
-		if ordered && (row.text[n-1] == ' ' || row.text[n-1] == '\t') {
-			n--
-		}
-		padding := reviewIndentColumn(row.text[n:], row.column+n) - row.column - n
-		row.paragraph = row.paragraph && n < len(row.text) && padding <= 4
-		row.itemColumn = row.indent + n + padding
-		if ordered {
-			return row.content + marker[1], true
-		}
-	}
-	return row.line, boundary || wordItem
+	return row.line, !table && row.leftItem || row.standalone || prev.standalone || row.code != prev.code || wordItem
 }
 
 func (row reviewTableRow) startsOr() bool {
@@ -1248,6 +1408,7 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 	}
 	mayHaveTable := bytes.IndexByte(data, '|') >= 0
 	var prev reviewTableRow
+	var containers reviewContainers
 	width := 0
 	lastTag := -1
 	pendingCell := false
@@ -1264,13 +1425,13 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 				next++
 			}
 		}
-		row := readReviewTableRow(data, line, end, prev.depth)
+		row := containers.readRow(data, line, end, prev)
 		tag := bytes.LastIndexByte(row.text, '<')
-		if row.depth != prev.depth {
+		if row.depth != prev.depth || row.newQuote {
 			cut(line, line, row.boundaryColumn)
 			width, pendingCell = 0, false
 		}
-		if mayHaveTable && width == 0 && prev.paragraph && row.indent >= prev.itemColumn && row.indent-prev.itemColumn < 4 {
+		if mayHaveTable && width == 0 && prev.paragraph && !row.lazy && !row.leftItem && !row.newItem && row.leafIndent < 4 {
 			if w := row.dividerWidth(); w != 0 && prev.depth == row.depth {
 				runs, _ := reviewLinePipes(prev.text, 0, false)
 				pipes, columns := prev.boundaries(runs, w, false, false)
