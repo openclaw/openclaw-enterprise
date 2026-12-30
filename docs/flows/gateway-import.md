@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
-updated: "2026-12-29"
-last_updated_session: authoring-run/e7dd05a4-6900-47b7-92a1-d7860deff253
+updated: "2026-12-30"
+last_updated_session: authoring-run/f6c29d31-28d4-4812-b5ad-8800ae15a6ac
 ---
 
 # Gateway backup check flow
@@ -184,17 +184,15 @@ Review does not select or restore any file.
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
   stars still continues a product. A note must close before another `<`.
-  A pipe table needs a matching header and divider, and the same quote depth
-  throughout. Cell separators and new marked rows end a comparison's cell;
-  unmarked lines can continue it. A `\|` inside a cell is not a separator.
-  In a comparison it denotes a pipe, so `\|\|` can spell logical OR.
-  Tag checks, sizes and digests still use the original bytes. Review keeps the
-  opening `||` after `<name`. To match the divider width, it splits other
-  pairs independently. It prefers borders, then breaks after an operator or
-  argument separator, before a field containing `<`, or before a field that
-  is not a complete arithmetic bound, in that order. It keeps OR inside groups and across continued rows when possible.
-  Equal choices split from the right. If no choices fit, only unpaired pipes
-  delimit cells. Tag checks still use the whole document.
+  Tables require matching header and divider widths and consistent quote depth.
+  Until a blank line or new block, rows can omit trailing cells. Separators
+  and new comparison rows bound cells; unmarked operators can continue an expression.
+  In cells, `\|` means a literal pipe and `\|\|` can mean OR. Markup checks,
+  sizes and digests use the original document. Review keeps OR after `<name`.
+  For other pairs, it matches the width by preferring borders, then breaks
+  after operators or argument separators, before fields containing `<`, then
+  before incomplete arithmetic bounds. It preserves grouped and continued OR
+  where possible, breaking ties from the right. If none fit, only single pipes delimit cells.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -240,6 +238,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 00:46: Keep short table rows in scope; isolate backup-only runner inputs. (authoring-run/f6c29d31-28d4-4812-b5ad-8800ae15a6ac - 11dac70258)
 
 - 2026-12-29 22:11: Read escaped pipes as operators only in confirmed table cells. (authoring-run/e7dd05a4-6900-47b7-92a1-d7860deff253 - 5773be6de8)
 

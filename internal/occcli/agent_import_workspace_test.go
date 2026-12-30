@@ -85,6 +85,8 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
+		"Limit | Notes\n--- | ---\n" + `0<x \|\| y>10` + "\n" + `0<a \|\| b>20`,
+		"> A | B\r\n> --- | ---\r\n> plain\r\n> another\r\n" + `> 0<x \|\| y>10`,
 		"| Limit | Notes |\n| --- | --- |\n" + `| 0<x \|\| y>10 | queued |`,
 		"> Limit | Notes\r\n> :--- | ---:\r\n> 1<a\r\n" + `> \|\| (mask \| bits)>0 | queued`,
 		"| Rule | Next |\n| --- | --- |\n" + `| 1<a \|\| b>2; 3<c \|\| d>4 | done |`,
@@ -199,6 +201,8 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"A | B\n--- | ---\n0<x && y>10\n/ 2 * ; 1<a && b>3", // A later comparison does not complete the unfinished product.
+		"A | B\n--- | ---\nfirst\n- new list | not a table row\n" + `0<a \|\| b>20`,
 		"| Rule | Next |\n| --- | --- |\n" + `| 0<x \\|\\| y>10 | queued |`,    // Literal backslashes.
 		"| Rule | Next |\n| --- | --- |\n" + `| 0<x \| | \| y>10 |`,            // Different cells.
 		"| Rule | Next |\n| --- | --- |\n" + `| 0<x \|\| y>(mask \|) | done |`, // Missing operand.

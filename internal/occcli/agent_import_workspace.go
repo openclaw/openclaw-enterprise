@@ -702,6 +702,8 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 type reviewCell struct{ start, end int }
 
 var (
+	reviewTableBlock   = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\x60{3}|~{3}|=+$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
+	reviewTableList    = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)`)
 	reviewTableDivider = regexp.MustCompile("^:?-+:?$")
 	reviewBeforeOr     = regexp.MustCompile("<" + reviewMarkupName + "[ \\t]*$")
 )
@@ -956,7 +958,7 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 	}
 	var prev reviewTableRow
 	width := 0
-	unmarked := false
+	lastTag := -1
 	for line := 0; line < len(data); {
 		end := len(data)
 		if n := bytes.IndexAny(data[line:], "\r\n"); n >= 0 {
@@ -970,6 +972,7 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 			}
 		}
 		row := readReviewTableRow(data, line, end)
+		tag := bytes.LastIndexByte(row.text, '<')
 		if width != 0 && row.depth != prev.depth {
 			cut(line, line)
 			width = 0
@@ -982,34 +985,45 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 					projectRow(prev)
 					cutPipes(pipes)
 					cut(line, next)
-					width, unmarked = w, false
+					width = w
 				}
 			}
+		} else if len(row.text) == 0 || reviewTableBlock.Match(row.text) {
+			// A new block ends table projection, not an unquoted arithmetic continuation.
+			if row.depth != 0 {
+				cut(line, line)
+			}
+			width = 0
 		} else {
 			startsOr := bytes.HasPrefix(row.text, []byte("||")) || bytes.HasPrefix(row.text, []byte(`\|\|`))
-			openCell := startsOr && bytes.IndexByte(data[begin:line], '<') >= 0
+			openCell := startsOr && lastTag >= begin
 			pipes, _ := row.boundaries(width, openCell && reviewBeforeOr.Match(prev.text), openCell)
-			if len(pipes) != 0 {
+			if reviewTableList.Match(row.text) {
+				if len(pipes) != 0 {
+					cut(line, line)
+				}
+				width = 0
+			} else if len(pipes) != 0 {
 				// A leading OR continues the open cell. Leading delimiters
 				// instead start a new row, including an empty first cell.
 				if !startsOr || pipes[0] == row.content {
 					cut(line, line)
 				}
 				cutPipes(pipes)
-				unmarked = false
-			} else if len(row.text) == 0 || unmarked {
-				// Outside a quote, leaving table mode does not terminate
-				// an ordinary multiline expression.
-				if row.depth != 0 {
+			} else if tag >= 0 {
+				// A new comparison row cannot supply the previous row's operand.
+				// Keep operator-led continuations in the open cell.
+				first, _ := utf8.DecodeRune(row.text)
+				if !reviewOperator(first) && !strings.ContainsRune(`(),\`, first) {
 					cut(line, line)
 				}
-				width = 0
-			} else {
-				unmarked = true
 			}
 			if width != 0 {
 				projectRow(row)
 			}
+		}
+		if tag >= 0 {
+			lastTag = row.content + tag
 		}
 		prev = row
 		line = next

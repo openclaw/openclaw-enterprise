@@ -181,14 +181,13 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Gateway backup checks, settings preview and offline workspace review use the selected runtime’s verifier.
-On an engine cache miss, keep the selected loopback registry running. Install
-Skopeo; allow scratch space for verified layer blobs and the uncompressed Docker
-archive, and engine space for loaded layers.
+An exact Gateway backup `--test-name` uses the runtime verifier without model inputs.
+On cache misses keep the loopback registry running; provide Skopeo, scratch space for
+verified blobs and the Docker archive, and engine space for loaded layers.
 
-Each command tests its own profile’s setup, Workspace reconciliation and cleanup.
-Kubernetes tests browser access and an Agent reply with OIDC and `OPENAI_API_KEY`
-or `OPENAI_API_KEY_FILE`, never PATs. Compose needs no model call or credential.
+Both profiles check setup, Workspace reconciliation and cleanup. The Kubernetes installer
+checks browser sign-in and an Agent reply using OIDC and `OPENAI_API_KEY` or
+`OPENAI_API_KEY_FILE`, never PATs. Compose needs no model credential.
 Docker is default; select Podman with `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman`.
 
 To replace all five Compose builds without changing assertions, pin

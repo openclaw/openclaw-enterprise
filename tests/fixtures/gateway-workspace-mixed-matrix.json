@@ -87,6 +87,43 @@
     "parent": "omit"
   },
   {
+    "id": "short-blank",
+    "text": "A | B\n--- | ---\nfirst\n\n0<a \\|\\| b>20",
+    "expect": "omit"
+  },
+  {
+    "id": "short-heading",
+    "text": "A | B\n--- | ---\nfirst\n# Next\n0<a \\|\\| b>20",
+    "expect": "omit"
+  },
+  {
+    "id": "short-incomplete",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10 *\n0<a \\|\\| b>20",
+    "expect": "omit"
+  },
+  {
+    "id": "short-markup",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n0<a \\|\\| b>20\n<details open>",
+    "expect": "omit"
+  },
+  {
+    "id": "short-quote-exit",
+    "text": "> A | B\n> --- | ---\n> first\n0<a \\|\\| b>20",
+    "expect": "omit"
+  },
+  {
+    "id": "short-quoted",
+    "text": "> A | B | C\r\n> :--- | --- | ---:\r\n> first\r\n> next\r\n> 1<a \\|\\| b>2\r\n> 3<c \\|\\| d>4",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "short-rows",
+    "text": "Limit | Notes\n--- | ---\n0<x \\|\\| y>10\n0<a \\|\\| b>20",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
     "id": "single-column-or",
     "text": "| Limit |\n| --- |\n| 0<x && y>10 ||",
     "expect": "omit"
