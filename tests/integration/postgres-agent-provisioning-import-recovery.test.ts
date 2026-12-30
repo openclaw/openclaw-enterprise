@@ -541,6 +541,23 @@ test(
         async () => (await reconcile())?.state === "failed_permanent" || undefined,
       );
       assert.equal((await reconcile())?.reasonCode, "GATEWAY_RESTORE_HELD");
+      const settled = await waitFor(
+        "provisioning to settle its refused first revision",
+        async () => {
+          const pair = required(
+            await f.fixture.state.read((v) => v.provisioning.findWithWork(workId)),
+          );
+          return pair.work?.state === "failed_permanent" ? pair : undefined;
+        },
+      );
+      assert.equal(settled.work?.reasonCode, "GATEWAY_RESTORE_HELD");
+      assert.partialDeepStrictEqual(settled.record, {
+        workId,
+        status: "failed",
+        completedPhase: "handoff",
+        agentId,
+        revisionId,
+      });
       assert.equal(
         f.compute.calls.some(
           (c) => c.operation === "prepareRevision" && c.revisionId === revisionId,
