@@ -13,6 +13,7 @@ import type { InstallationRuntimeDrivers } from "../../apps/controller/src/compo
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { ComputeImportPreview } from "../../packages/contracts/src/index.ts";
+import { revisionInitialState } from "../../apps/controller/src/worker/revision-inputs.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InstalledDriver, PostgresWorkQueue } from "../../packages/occ/src/index.ts";
 import { signInToControllerApp } from "../helpers/auth-session.ts";
@@ -388,6 +389,174 @@ test(
     assert.equal(await spentAt(), consumed);
     assert.equal(choose.mock.callCount(), 1, "replay and a spent preview must not select again");
     assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 1, agents: 0 });
+  },
+);
+
+async function coldImportOwner(
+  t: TestContext,
+  f: Pick<Awaited<ReturnType<typeof prepareImport>>, "fixture" | "compute">,
+) {
+  const installation = buildSandboxInstallation();
+  required(installation.backend[0]).configuration.port += 1;
+  const other = await openShellDelivery(t, true, undefined, installation);
+  const owner = required(other.sandboxRegistration);
+  const before = required(f.fixture.sandboxRegistration).ref;
+  assert.equal(owner.ref.id, before.id);
+  assert.equal(owner.ref.implementation, before.implementation);
+  assert.notEqual(owner.ref.configurationId, before.configurationId);
+  const compute = createRuntimeComputeDriver(other);
+  assert.equal(compute.id, f.compute.id);
+  assert.equal(compute.implementation, f.compute.implementation);
+  const select = t.mock.fn(required(f.compute.selectInitialStateWorkspace));
+  compute.selectInitialStateWorkspace = select;
+  compute.verifyInitialStateReceipts = required(f.compute.verifyInitialStateReceipts);
+  return {
+    owner,
+    compute,
+    select,
+    drivers: provisioningFixtureDrivers({
+      openShell: other,
+      computeDriver: compute,
+      configurationDriver: f.fixture.configurationDriver,
+      secretDriver: f.fixture.secretDriver,
+    }),
+  };
+}
+
+test(
+  "a queued Gateway import retains its work handle but refuses forward work on a changed Sandbox registration",
+  options,
+  async (t) => {
+    const f = required(await admitted(t, { retentionSeconds: 120 }));
+    const expected = await importDestinationDigest(f.fixture, f.ns, f.sourceId);
+    assert.equal(
+      await f.fixture.state.read((v) =>
+        v.provisioning.findConsumedGatewayImportDigest(f.ns, f.workId, f.sourceId),
+      ),
+      expected,
+    );
+    const other = await coldImportOwner(t, f);
+    await f.fixture.restartApi({}, other.drivers);
+    const replay = await f.fixture.requestChecked(AgentProvisioningResponse, "POST", f.provision, {
+      body: f.body,
+    });
+    assert.equal(replay.status, 202);
+    assert.equal(replay.data.provisioning.workId, f.workId);
+    const before = await f.job();
+    const retry = await f.retry();
+    assertApiError(retry, 409, "RESOURCE_CONFLICT");
+    assert.match(provisioningError(retry).message, /reviewed Gateway import destination changed/u);
+    assert.deepEqual(await f.job(), before);
+    const writes = f.calls("POST").length;
+    try {
+      await f.fixture.startWorker({ runtimeDrivers: other.drivers });
+      await waitFor(
+        "queued import refusal",
+        async () => (await f.job()).work?.state === "failed_permanent" || undefined,
+      );
+    } finally {
+      await f.fixture.stopWorker();
+    }
+    const failed = await f.job();
+    assert.equal(failed.work?.reasonCode, "PROVISIONING_REJECTED");
+    assert.equal(failed.record.completedPhase, "admitted");
+    assert.equal(failed.record.progress.pendingEffect, undefined);
+    assert.equal(f.calls("POST").length, writes);
+    assert.deepEqual(other.compute.calls, []);
+    assert.equal(other.select.mock.callCount(), 0);
+    assert.deepEqual(await storedProvisioningCounts(f.fixture.pool, f.ns), { jobs: 1, agents: 0 });
+  },
+);
+
+test(
+  "first Gateway deployment checks the consumed preview again after provisioning hands off",
+  options,
+  async (t) => {
+    const f = await prepareImport(t, { retentionSeconds: 120 });
+    const accepted = await f.fixture.requestChecked(
+      AgentProvisioningResponse,
+      "POST",
+      f.provision,
+      { body: f.body },
+    );
+    assert.equal(accepted.status, 202);
+    const { workId } = accepted.data.provisioning;
+    f.fixture.cancelQueuedWorkAtTeardown(workId, "Gateway destination binding case complete");
+    const record = async () =>
+      required(await f.fixture.state.read((v) => v.provisioning.findByWorkId(workId)));
+    await f.fixture.startWorker({ stopAtHandoff: workId });
+    try {
+      await waitFor("first revision committed", async () => (await record()).revisionId);
+    } finally {
+      await f.fixture.stopWorker();
+    }
+    const job = await record();
+    const agentId = required(job.agentId);
+    const revisionId = required(job.revisionId);
+    f.fixture.cancelProvisioningAtTeardown(f.ns, agentId);
+    const reconcile = () =>
+      f.fixture.state.read((v) =>
+        v.operations.findWork("agent_revision:" + revisionId + ":reconcile"),
+      );
+    assert.equal((await reconcile())?.state, "queued");
+    const other = await coldImportOwner(t, f);
+    const readRestore = (owner: typeof other.owner) =>
+      f.fixture.state.read(async (v) => {
+        const revision = required(await v.revisions.findRevision(f.ns, agentId, revisionId));
+        return revisionInitialState(v, f.compute, revision, () => owner);
+      });
+    const original = await readRestore(required(f.fixture.sandboxRegistration));
+    assert.ok("initialState" in original);
+    assert.deepEqual(original.initialState, {
+      namespaceId: f.ns,
+      agentId,
+      restoreId: f.preview.restoreId,
+      archiveDigest: f.preview.archiveDigest,
+      imageDigest: f.preview.imageDigest,
+      workspaceManifestDigest: "c".repeat(64),
+    });
+    assert.deepEqual(await readRestore(other.owner), {
+      result: { outcome: "permanent", code: "GATEWAY_RESTORE_HELD" },
+    });
+    const source = required(
+      await f.fixture.state.read((v) => v.credentialSources.findCredentialSource(f.ns, f.sourceId)),
+    );
+    assert.equal(source.type, "static");
+    const update = async (config: typeof source.config) =>
+      required(
+        await f.fixture.state.transact((v) =>
+          v.credentialSources.updateCredentialSourceConfig(f.ns, f.sourceId, config),
+        ),
+      );
+    try {
+      const updated = await update({ ...source.config, owner_revision: "2" });
+      assert.equal(updated.id, source.id);
+      const activate = t.mock.fn(required(f.compute.activateRevision).bind(f.compute));
+      const verify = t.mock.fn(required(f.compute.verifyInitialStateReceipts).bind(f.compute));
+      f.compute.activateRevision = activate;
+      f.compute.verifyInitialStateReceipts = verify;
+      await f.fixture.startWorker();
+      await waitFor(
+        "first revision refused before Compute prepare",
+        async () => (await reconcile())?.state === "failed_permanent" || undefined,
+      );
+      assert.equal((await reconcile())?.reasonCode, "GATEWAY_RESTORE_HELD");
+      assert.equal(
+        f.compute.calls.some(
+          (c) => c.operation === "prepareRevision" && c.revisionId === revisionId,
+        ),
+        false,
+      );
+      assert.equal(activate.mock.callCount(), 0);
+      assert.equal(verify.mock.callCount(), 0);
+    } finally {
+      await f.fixture.stopWorker();
+      await update(source.config);
+    }
+    const replay = await f.fixture.requestChecked(AgentProvisioningResponse, "POST", f.provision, {
+      body: f.body,
+    });
+    assert.equal(replay.data.provisioning.workId, workId);
   },
 );
 
@@ -1054,6 +1223,52 @@ async function confirmedReservation(t: TestContext) {
   assert.equal((await f.retry()).status, 202);
   return { f, receipt };
 }
+
+test(
+  "Gateway import cleanup retains its original Configuration receipt across Sandbox reconfiguration",
+  options,
+  async (t) => {
+    const { f, receipt } = await reservationInBackoff(t);
+    const map = required([...f.backend.maps.values()][0]);
+    const other = await coldImportOwner(t, f);
+    await f.fixture.restartApi({}, other.drivers);
+    const replay = await f.fixture.requestChecked(AgentProvisioningResponse, "POST", f.provision, {
+      body: f.body,
+    });
+    assert.equal(replay.status, 202);
+    assert.equal(replay.data.provisioning.workId, f.workId);
+    assert.equal(JSON.stringify(replay.data).includes(receipt), false);
+    assert.equal((await f.retry()).status, 202);
+    assert.equal(
+      (await makeWorkDue(f.fixture.pool, { key: f.workId, state: "queued" })).rowCount,
+      1,
+    );
+    try {
+      await f.fixture.startWorker({ runtimeDrivers: other.drivers });
+      await waitFor(
+        "original Configuration reservation cleaned",
+        async () => (await f.job()).work?.state === "failed_permanent" || undefined,
+      );
+    } finally {
+      await f.fixture.stopWorker();
+    }
+    await f.finished();
+    assert.equal(f.backend.maps.size, 0);
+    const preconditions = {
+      uid: map.metadata?.uid,
+      resourceVersion: map.metadata?.resourceVersion,
+    };
+    assert.ok(preconditions.uid && preconditions.resourceVersion);
+    assert.deepEqual(
+      f.calls("DELETE").map((r) => (r.body as { preconditions: object }).preconditions),
+      [preconditions],
+    );
+    assert.equal(f.calls("POST").length, 1);
+    assert.equal(f.calls("PUT").length, 0);
+    assert.equal(other.select.mock.callCount(), 0);
+    assert.deepEqual(other.compute.calls, []);
+  },
+);
 
 test(
   "authorized retry removes only the unchanged confirmed import reservation",

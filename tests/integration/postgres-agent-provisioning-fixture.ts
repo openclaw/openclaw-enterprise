@@ -472,7 +472,10 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
     }
   }
 
-  async function startWorker({ stopAtHandoff }: { stopAtHandoff?: string } = {}) {
+  async function startWorker({
+    stopAtHandoff,
+    runtimeDrivers = drivers,
+  }: { stopAtHandoff?: string; runtimeDrivers?: typeof drivers } = {}) {
     assert.equal(worker, undefined, "the fixture worker is already running");
     assert.equal(workerPool, undefined, "the fixture worker pool is already open");
     workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
@@ -481,7 +484,7 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
     }
     const started = createControllerWorker({
       pool: workerPool,
-      drivers,
+      drivers: runtimeDrivers,
       pollIntervalMs: 15,
       leaseDurationMs: options.leaseDurationMs ?? 30_000,
       maxAttempts: 3,

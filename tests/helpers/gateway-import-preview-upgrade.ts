@@ -211,6 +211,12 @@ export async function seedLegacyGatewayImport(app: Client, namespaceId: string) 
       await withPool(applicationUrl, async (pool) => {
         const state = new PostgresPlatformState(pool);
         assert.equal(
+          await state.read((view) =>
+            view.provisioning.findConsumedGatewayImportDigest(namespaceId, workId, source),
+          ),
+          undefined,
+        );
+        assert.equal(
           await state.read((view) => view.provisioning.findGatewayImportPreview(key)),
           undefined,
         );
