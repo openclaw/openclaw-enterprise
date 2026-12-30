@@ -315,14 +315,27 @@ test("Console appearance follows the system until overridden and persists throug
   const root = page.locator("html");
   const scheme = async () => (await style(root, "colorScheme")).colorScheme;
   const canvas = async () => (await style(root, "backgroundColor")).backgroundColor;
+  const assertMenuPalette = async () => {
+    const field = await style(appearance, "backgroundColor", "color");
+    for (const option of await appearance.locator("option").all()) {
+      assert.deepEqual(
+        await style(option, "backgroundColor", "color"),
+        field,
+        "expanded menu items pair the field's themed background and text",
+      );
+    }
+  };
 
   assert.equal(await appearance.inputValue(), "system");
+  await assertMenuPalette();
   const darkCanvas = await canvas();
   await page.emulateMedia({ colorScheme: "light" });
   const lightCanvas = await canvas();
+  await assertMenuPalette();
   assert.notEqual(lightCanvas, darkCanvas, "the existing page follows a system change");
 
   await appearance.selectOption("dark");
+  await assertMenuPalette();
   assert.equal(await scheme(), "dark", "browser controls use the explicit appearance");
   assert.equal(await canvas(), darkCanvas);
   await page.reload();
@@ -330,6 +343,7 @@ test("Console appearance follows the system until overridden and persists throug
   assert.equal(await canvas(), darkCanvas);
 
   await appearance.selectOption("light");
+  await assertMenuPalette();
   await page.emulateMedia({ colorScheme: "dark" });
   assert.equal(await canvas(), lightCanvas, "the explicit Light choice wins over the system");
   await appearance.selectOption("system");
