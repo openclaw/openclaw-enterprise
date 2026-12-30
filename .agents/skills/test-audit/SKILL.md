@@ -78,7 +78,7 @@ contracts warrant them. Persistence and runtime claims require the existing
 [PostgreSQL](../../../docs/testing/postgresql.md),
 [Docker](../../../docs/testing/docker.md), or
 [Kubernetes](../../../docs/testing/kubernetes.md) procedures. Do not edit inputs
-while tests run. Retain integration-test comments that explain intent and invariants.
+while tests run. Follow [Source comments](../../../AGENTS.md#source-comments); encode test intent and invariants in names and assertions rather than explanatory prose.
 
 After audit edits, use [deslop](../deslop/SKILL.md) for behavior-neutral cleanup
 before requested [autoreview](../autoreview/SKILL.md). Report changed candidates,

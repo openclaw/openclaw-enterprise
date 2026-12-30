@@ -319,11 +319,11 @@ to keep main guides focused and route edge-case diagnostics to troubleshooting.
 
 ## Deferred implementation
 
-Add a concise `TODO` immediately beside code that exists temporarily because a
-feature is unimplemented or work is deferred. Explain what is missing and name
-the milestone, capability, or removal condition that will replace it. Remove
-the comment when that work is implemented. Do not label permanent security
-boundaries or intentional architecture as temporary.
+Record deferred work, the missing capability, and the removal condition in its
+issue or implementation plan rather than adding explanatory `TODO` comments in
+source. Remove existing `TODO` comments once that record exists unless a
+verified tool reads them. Do not label permanent security boundaries or
+intentional architecture as deferred work.
 
 ## Implementation specifications
 
@@ -408,12 +408,8 @@ Use `tests/fixtures/synthetic-credential-url.mjs` to construct synthetic credent
   skip the affected integration explicitly or report the verification gap.
   Never replace missing infrastructure with a self-fulfilling fake and claim
   the original integration passed.
-- When a test outcome is not obvious, add a concise comment explaining the
-  expected behavior, business invariant, or security boundary.
-- In integration tests, add concise comments before non-obvious setup,
-  verification, or state transitions to explain the scenario being simulated,
-  the outcome being proved, and its business or security significance. Explain
-  intent and invariants; do not narrate obvious syntax.
+- Express test scenarios, setup and invariants through clear names, types and
+  assertions instead of explanatory comments. Follow [Source comments](#source-comments).
 
 ## Running integration tests
 
