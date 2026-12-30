@@ -255,6 +255,60 @@
     "parent": "omit"
   },
   {
+    "id": "frame-call",
+    "text": "Rule | Note | End\r\n:--- | ---: | ---\r\n0<a && b>max(2, (base\r\n  | flag | cap))",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-closed",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask | limit) |",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "frame-escape",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n> \\| mask)",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-gap",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n>\n> | mask | limit)",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-logical",
+    "text": ">> A | B\r\n> > --- | ---\r\n>> 0<a \\|\\| b>(10\r\n> > || max(mask | extra, limit))",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-nested",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n>\n>   | (mask | extra))",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-prose",
+    "text": "Bounds: 0<x && y>(10\n| mask | limit).",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-row",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask | limit)",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-short",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask)",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
     "id": "grouped-or",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || (wait for disk) || (mask || paused) |",
     "expect": "copy",

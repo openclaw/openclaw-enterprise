@@ -1057,6 +1057,18 @@ func (row reviewTableRow) startsNewRow(tag, firstSeparator int) bool {
 	return !reviewOperator(first) && !strings.ContainsRune(`(),\`, first)
 }
 
+func (row reviewTableRow) hasLeadingBorder(inTable bool) bool {
+	rest := bytes.TrimLeft(row.text, "|")
+	if (len(row.text)-len(rest))%2 == 0 {
+		return false
+	}
+	if inTable {
+		return true
+	}
+	runs, _ := reviewLinePipes(rest, 0, true)
+	return reviewFirstSingle(runs) >= 0
+}
+
 func reviewFirstSingle(runs []reviewPipeRun) int {
 	for _, r := range runs {
 		if (r.end-r.start)%2 != 0 {
@@ -1139,6 +1151,9 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewTextView) {
 			}
 		}
 		if width != 0 || pendingCell {
+			if groupDepth > 0 && lastTag >= begin && row.hasLeadingBorder(width != 0) {
+				cut(line, line, row.boundaryColumn)
+			}
 			open := lastTag >= begin
 			detached := pendingCell || len(row.text) == 0 || reviewTableBullet.Match(row.text)
 			tail := open && (detached || tag < 0)

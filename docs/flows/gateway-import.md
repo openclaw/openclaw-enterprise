@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/b91fbf97-3f84-47a2-af4b-44c1c4279458
+last_updated_session: authoring-run/b70e531a-adaf-4c76-b2da-18fa4acb95e1
 ---
 
 # Gateway backup check flow
@@ -178,21 +178,20 @@ Review does not select or restore any file.
   Siblings, new blocks and outdents after blanks end it. Spaced calls remain arithmetic.
   Paired stars can mark text in notes or lists (`Check *95%*, then **24h**.`);
   attached factors continue multiplication. Notes close before another `<`.
-  Match header/divider widths and quote depths. Trailing cells are optional.
-  Continuations preserve quote-relative indentation until depth changes. A top-level
-  single pipe separates fields; grouped pipes and logical OR remain arithmetic
-  across lines. Borders and numbered lists cannot supply operands. Only table
-  rows decode `\|` and `\|\|`. Review markup and hash original bytes.
+  Match header/divider widths and quote depths; trailing cells are optional.
+  A row border ends the cell before grouping applies. Outside table rows, a leading
+  pipe inside an open group needs another unpaired row-level delimiter to mark a border.
+  Same-depth continuations retain indentation, grouped pipes and logical OR. Neither
+  field separators nor numbered lists supply operands. Only rows decode `\|` and
+  `\|\|`. Review markup and hash original bytes.
   After `<name`, OR stays logical. Other pairs match the width: prefer borders, then breaks
   after operators or argument separators, before fields containing `<`, then before
   incomplete bounds. Preserve grouped and continued OR when possible. Break ties
   from the right; if none fit, use single pipes.
-  File and directory names must start with a letter or digit. Use letters, digits, spaces,
-  underscores or hyphens before the `.md` or `.txt` suffix. Only the final
-  filename stem (the name without its suffix) has a 96-character limit;
-  each parent directory name can use up to 255 bytes. Review omits files if
-  their stem or any directory name below `docs/` or `memory/` is reserved,
-  including `claude` and `gemini` in any letter case.
+  Start names with a letter or digit. Allow letters, digits, spaces, underscores and
+  hyphens before the `.md` or `.txt` suffix. Limit filename stems to 96 characters
+  and directory names to 255 bytes. Omit reserved stems or directory names below
+  `docs/` or `memory/`, including case variants of `claude` and `gemini`.
   Review excludes nested instructions, executables, tags, declarations,
   comments, processing instructions, angle-bracket autolinks and fenced code.
   A tag can contain boolean attributes or attributes with quoted or unquoted
@@ -232,6 +231,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 18:04: Recognize row borders before inherited groups. (authoring-run/b70e531a-adaf-4c76-b2da-18fa4acb95e1 - 6333cfae14)
 
 - 2026-12-30 16:59: Keep grouped pipes in comparison continuations. (authoring-run/b91fbf97-3f84-47a2-af4b-44c1c4279458 - 0d93776786)
 

@@ -85,6 +85,11 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
+		"> A | B\n> --- | ---\n> 0<x && y>(10\n> \\| mask)",
+		">> A | B\r\n> > --- | ---\r\n>> 0<a \\|\\| b>(10\r\n> > || max(mask | extra, limit))",
+		"> A | B\n> --- | ---\n> 0<x && y>(10\n>\n>   | (mask | extra))",
+		"> A | B\n> --- | ---\n> 0<x && y>(10\n>\n> | mask || limit)",
+		"Bounds: 0<x && y>(10\n| mask | limit).",
 		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask)",
 		"> A | B\n> --- | ---\n> 0<x && y>10 +\n>\n> - max(2, factor | mask)",
 		"A | B\n--- | ---\n0<x && y>max(2,\n- factor | mask)",
@@ -235,6 +240,14 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask | limit)",
+		"> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask | limit) |",
+		"> A | B\n> --- | ---\n> 0<x && y>(10\n>\n> | mask | limit)",
+		"> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask)",
+		"Rule | Note | End\r\n:--- | ---: | ---\r\n0<a && b>max(2, (base\r\n  | flag | cap))",
+		"> A | B\n> --- | ---\n> 0<x && y>(10\n> ||| mask | limit)",
+		"> A | B\n> --- | ---\n> 0<x && y>(10\n>>\t| mask | limit)",
+		"> A | B\n> --- | ---\n> 0<x && y>(10\n> || mask)\n> <input disabled>",
 		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask) | queued",
 		"> A | B\n> --- | ---\n> 0<x && y>10 +\n>\n> - max(2, factor | mask) | queued",
 		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor |)",
