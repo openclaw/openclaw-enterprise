@@ -42,6 +42,54 @@
     "expect": "omit"
   },
   {
+    "id": "edge-bordered-dangling",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n\n| 3 |",
+    "expect": "omit"
+  },
+  {
+    "id": "edge-bordered-tag",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n| queued | <input disabled> |",
+    "expect": "omit"
+  },
+  {
+    "id": "edge-bordered",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n| queued |",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "edge-grouped",
+    "text": "A | B\r\n--- | ---\r\n0<x \\|\\| y>10\r\n\r\n+ (base\r\n  | mask) * 3\r\n\r\n***",
+    "expect": "copy"
+  },
+  {
+    "id": "edge-logical",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n|| mask *",
+    "expect": "omit"
+  },
+  {
+    "id": "edge-ordered-complete",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n12) Read the notes",
+    "expect": "copy"
+  },
+  {
+    "id": "edge-ordered",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n1. Read this list",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "edge-unordered-math",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n- offset * 2\n\n* 3",
+    "expect": "copy"
+  },
+  {
+    "id": "edge-unordered",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n- Read the notes",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
     "id": "escaped-or-later-tag",
     "text": "| Limit | Notes |\n| --- | --- |\n| 0<x \\|\\| y>10 | <details open> |",
     "expect": "omit"

@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/7d833701-cec4-462b-a66f-59bbaafb2ba5
+last_updated_session: authoring-run/ea384ea9-8f17-4ab7-a386-9ef18dce90a7
 ---
 
 # Gateway backup check flow
@@ -175,23 +175,21 @@ Review does not select or restore any file.
   sign and at least one exponent digit. A single underscore can separate
   digits, as in `0<x && (margin >= -.12_50E+3)`. Either side of `>` or `>=`
   can contain arithmetic, calls or nested parentheses: `0<x && (elapsed + 2 > timeout)`
-  and `0<x && max(base, drift) >= budget + 2` both qualify. Review reads
-  both sides without evaluating them. A missing term or closing parenthesis
-  does not qualify. After a complete right-hand side, a space can introduce
-  a note on the same line, or a new line can start a list with `- `, `+ ` or
-  `* `. A spaced call such as `max (base - 1, drift)` and a list line such
-  as `- 2 * factor` still count as arithmetic. In a note or list item,
+  and `0<x && max(base, drift) >= budget + 2` both qualify. Both sides must be
+  complete; neither is evaluated. A complete bound may precede a spaced note
+  or a new-line bullet (`-`, `+`, `*`). A spaced call like `max (base - 1, drift)`
+  and a line like `- 2 * factor` remain arithmetic. In a note or list item,
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
   stars still continues a product. A note must close before another `<`.
   Headers and dividers must match widths and quote depths. Trailing cells are optional.
-  Across blanks, arithmetic continues without table escapes; later rows or blocks cannot
-  supply operands. In cells, `\|` means pipe and `\|\|` means OR.
-  Markup checks, sizes and digests use original bytes. Review keeps OR after `<name`.
-  For other pairs, it matches the width by preferring borders, then breaks
-  after operators or argument separators, before fields containing `<`, then
-  before incomplete arithmetic bounds. It preserves grouped and continued OR
-  where possible, breaking ties from the right. If none fit, only single pipes delimit cells.
+  Across blanks, arithmetic continues without table escapes. Row borders and numbered lists
+  end the comparison; their contents cannot supply operands. In cells, `\|` means pipe
+  and `\|\|` means OR. Markup checks, sizes and digests use original bytes.
+  After `<name`, OR stays logical. Other pairs match the width: prefer borders, then breaks
+  after operators or argument separators, before fields containing `<`, then before
+  incomplete bounds. Preserve grouped and continued OR when possible. Break ties
+  from the right; if none fit, use single pipes.
   File and directory names must start with a letter or digit. Use letters, digits, spaces,
   underscores or hyphens before the `.md` or `.txt` suffix. Only the final
   filename stem (the name without its suffix) has a 96-character limit;
@@ -237,6 +235,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 06:25: Bound comparisons at row borders and list items. (authoring-run/ea384ea9-8f17-4ab7-a386-9ef18dce90a7 - 701c92737c)
 
 - 2026-12-30 05:30: Bound continued comparisons outside table rows. (authoring-run/7d833701-cec4-462b-a66f-59bbaafb2ba5 - 86de15b6f3)
 
