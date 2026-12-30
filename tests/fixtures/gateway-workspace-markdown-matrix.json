@@ -359,5 +359,251 @@
     "text": "0<x && y>10\n- - -",
     "expect": "copy",
     "parent": "copy"
+  },
+  {
+    "id": "wide-blank",
+    "text": "10. Limits\n\n    0<x && y>10\n    --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-code-heading",
+    "text": "10. Limits\n\n        # Limit 12\n        <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-code-list",
+    "text": "10. Limits\n\n        1. Limit 12\n        <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-code-quote",
+    "text": "10. Limits\n\n        > Limit 12\n        <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-code",
+    "text": "10. Limits\n\n        0<x && y>10\n        --",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-dangling",
+    "text": "10. Limits\n\n    0<x && y>10 +\n    --\n    2",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-heading",
+    "text": "10. Limits\n\n    # Limit 12\n    <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-item-lazy",
+    "text": "10. Limits\ncontinued here\n\n    0<x && y>10\n    --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-markup",
+    "text": "10. Limits\n\n    0<x && y>10\n    --\n\n<details open>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-nested",
+    "text": "10. Outer\n    - Inner\n\n      0<x && y>10\n      --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-outer",
+    "text": "10. Outer\n    - Inner\n\n    0<x && y>10\n    --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-quote",
+    "text": "10. Limits\n\n    > Limit 12\n    <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-quoted-blank",
+    "text": "> 10. Limits\r\n>\r\n>     0<x && y>10\r\n>     --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-replaced",
+    "text": "10. Outer\n\n- New\n\n      0<x && y>10\n      --",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-tab",
+    "text": "10.\tLimits\r\n\r\n\t0<x && y>10\r\n\t--",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "xref-angle-escape",
+    "text": "[r]: <./a\\>b> (route)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-angle-no-gap",
+    "text": "[r]: <./r>(route)\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-balanced",
+    "text": "[limit]: notes(v2).md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-bare-escape",
+    "text": "[r]: drafts\\(notes.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-bare-greater",
+    "text": "[r]: docs/a>b.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-code",
+    "text": "    [r]: notes(v2).md\n    <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-double-title",
+    "text": "[r]: docs.md \"say \\\"go\\\" now\"\n    Limit 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-first-bullet",
+    "text": "Notes\n- [limit]: notes.md\n  <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-first-ordered",
+    "text": "1. [limit]: notes.md\n   <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-in-paragraph",
+    "text": "- Notes\n  [limit]: notes(v2).md\n  <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-label-blank",
+    "text": "[ \t ]: notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "xref-label-limit",
+    "text": "[𝔸éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\\]]: notes.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "xref-label-over",
+    "text": "[éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\\]]: notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "xref-label-unescaped",
+    "text": "[a[b]]: notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-nested",
+    "text": "[r]: docs(a(b)c).md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-paren-title",
+    "text": "[a\\[b]: notes.md\t(see \\) here)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-quote",
+    "text": "> - [r]: notes(v3).md\n>   <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-raw",
+    "text": "[r]: <details open> (route)\n<x && y>10",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "xref-single-title",
+    "text": "[r]: docs.md 'it\\'s ready'\n    Limit 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-trailing",
+    "text": "[r]: docs.md (title) trailing\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-unbalanced",
+    "text": "[r]: notes(v2.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-unclosed-title",
+    "text": "[r]: docs.md (see notes\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zctx-empty-closed",
+    "text": "10.\n\n    0<x && y>10\n    --",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zctx-empty-first",
+    "text": "10.\n    0<x && y>10\n    --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zctx-interrupt-one",
+    "text": "Notes\n1.  Limits\n\n    0<x && y>10\n    --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zctx-no-interrupt",
+    "text": "Notes\n10. Limits\n\n    0<x && y>10\n    --",
+    "expect": "omit",
+    "parent": "omit"
   }
 ]

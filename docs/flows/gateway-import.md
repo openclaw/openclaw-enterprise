@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/05e03579-1b2a-4b2d-9191-03c0a984f502
+last_updated_session: authoring-run/1cfe030d-46cb-44a4-9d5d-767d4abfdd4f
 ---
 
 # Gateway backup check flow
@@ -135,9 +135,10 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 
 ### 4. Review captured workspace files
 
-`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` checks the
-archive index before verification. After verification, it reads the manifest
-and declared configuration from the same copy. The archive must end at the two-block tar terminator. The declared configuration must be a JSON object without `$include`; settings preview retains its separate include rules. The default workspace must
+`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` checks the index
+before verification, then reads the manifest and configuration from that copy.
+The archive must end at the two-block tar terminator. Configuration must be a
+JSON object without `$include`; settings preview has separate include rules. The default workspace must
 belong to the state asset for one main Agent. `checkWorkspaceConfig` accepts an
 implicit main for absent or empty `agents.entries`, never null. Explicit ownership
 requires one keyed main; both use the same default paths. Authored `env.shellEnv`
@@ -145,17 +146,15 @@ requires `enabled: false` and permits only an optional nonnegative safe integer
 `timeoutMs`. Review never loads a shell or applies source variables. Stock backup
 discovery migrates flat `env.KEY` strings but archives the original config.
 Flat and nested layout-changing names refuse, even when shadowed.
-Entry and size limits include omitted files and directories. A directory with
-a document suffix is not a file candidate.
+Limits include omitted files and directories. Document suffixes do not qualify directories.
 
 `classifyWorkspaceFile` separates inactive bootstrap files from ordinary
 [document candidates](../guides/cli.md#review-workspace-files-locally).
 The CLI checks text and destination collisions, then reports relative paths,
-sizes and digests. Other files contribute only to the omission count.
-Local check, settings preview and workspace review check cancellation after
-scratch removal. A pending cancellation prevents a successful report or draft
-validation; an earlier error is preserved, and failed removal takes precedence.
-Review does not select or restore any file.
+sizes and digests. It only counts omissions. Local check, preview and review
+check cancellation after scratch removal. Cancellation prevents success or draft
+validation; earlier errors stand unless removal fails. Review neither selects
+nor restores files.
 
 - Review accepts up to 16,384 archive entries and 4 MiB of path names. Each
   printable ASCII path can have up to 1,024 bytes, 32 components and 255 bytes
@@ -171,11 +170,13 @@ Review does not select or restore any file.
   paired bounds with `&&` or `||` and `>` or `>=`. Either side accepts arithmetic,
   spaced calls, nested groups, digit-leading names and signed decimals
   with digit separators and exponents (`-.12_50E+3`).
-  Operands cannot cross paragraphs, headings or quote depths. A paragraph ends
-  at a blank or an immediate underline of one or more matching hyphens or equals
-  signs, indented up to three spaces inside its container. Four spaces can
-  continue prose but start code at a block boundary. Indented code and simple
-  one-line link definitions cannot supply operands to the next paragraph.
+  Operands cannot cross paragraphs, headings or quote depths. Blanks can
+  separate paragraphs in a nonempty item. Measure indentation from that item;
+  four columns can continue prose but start code at a block boundary.
+  A line of hyphens or equals signs can underline the preceding paragraph
+  at up to three columns of indentation. Indented code and single-line link
+  definitions cannot supply operands to the next paragraph. Definitions can
+  start item content, but cannot interrupt prose.
   Signed numbers may wrap. Ordered markers are not operands. Borrowed list
   expressions must finish before siblings, new blocks or outdents after blanks.
   Paired stars mark prose; attached factors multiply. Notes close before another `<`.
@@ -229,6 +230,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 23:19: Track list indentation across blanks and isolate single-line link definitions. (authoring-run/1cfe030d-46cb-44a4-9d5d-767d4abfdd4f - 1259486cc4)
 
 - 2026-12-30 22:23: Recognize short underlined headings and keep operands within their block. (authoring-run/05e03579-1b2a-4b2d-9191-03c0a984f502 - abbbdf9815)
 
