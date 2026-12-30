@@ -654,8 +654,10 @@ if __name__ == "__main__":
         create_member_archive(Path(sys.argv[2]).resolve(), large=sys.argv[1] == "--create-large-member-archive",
                               long=sys.argv[1] == "--create-long-member-archive")
         sys.exit(0)
-    cases += tuple(member_cases) + tuple(large_member_cases) + tuple(long_member_cases)
-    selected = sys.argv[3:] or cases
+    portable_cases = cases + tuple(member_cases) + tuple(large_member_cases)
+    cases = portable_cases + tuple(long_member_cases)
+    # The long fixture's on-disk source path exceeds macOS PATH_MAX.
+    selected = sys.argv[3:] or (portable_cases if sys.platform == "darwin" else cases)
     assert all(case in cases for case in selected)
     with tempfile.TemporaryDirectory() as tmp:
         if any(case.startswith("include-") for case in selected):
@@ -665,7 +667,8 @@ if __name__ == "__main__":
         if not sys.argv[3:]:
             member_archive = create_member_archive(Path(tmp).resolve())
             large_archive = create_member_archive(Path(tmp).resolve(), large=True)
-            long_archive = create_member_archive(Path(tmp).resolve(), long=True)
+            if any(case in long_member_cases for case in selected):
+                long_archive = create_member_archive(Path(tmp).resolve(), long=True)
         else:
             member_archive = large_archive = long_archive = Path(sys.argv[2]).resolve()
         for case in selected:
