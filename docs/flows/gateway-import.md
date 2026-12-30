@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/de8ecc68-75f5-4cb3-99a7-49885ac2be83
+last_updated_session: authoring-run/b91fbf97-3f84-47a2-af4b-44c1c4279458
 ---
 
 # Gateway backup check flow
@@ -174,16 +174,15 @@ Review does not select or restore any file.
   between digits, and `e` or `E` with optionally signed exponent digits
   (`-.12_50E+3`). Either side can contain arithmetic, calls and nested parentheses
   without evaluation: `0<x && (elapsed + 2 > timeout)` or `0<x && max(base, drift) >= budget + 2`.
-  A borrowed operand must complete its list item, including unindented lines.
-  Siblings, new blocks and blank lines followed by an outdent end it.
-  Spaced calls remain arithmetic. Paired stars can mark words or quantities in notes
-  and list items (`Check *95%*, then **24h**.`). An attached factor or call
-  continues a product. Notes must close before another `<`.
-  Match header and divider widths and quote depths. Trailing cells are optional.
-  Continuations keep indentation within the same quote. A quoted blank retains
-  that depth; an unquoted blank leaves it. Row borders and numbered lists cannot
-  supply operands. Only table rows decode `\|` and `\|\|`. Check markup,
-  sizes and digests on original bytes.
+  Borrowed operands must complete their list item, including unindented lines.
+  Siblings, new blocks and outdents after blanks end it. Spaced calls remain arithmetic.
+  Paired stars can mark text in notes or lists (`Check *95%*, then **24h**.`);
+  attached factors continue multiplication. Notes close before another `<`.
+  Match header/divider widths and quote depths. Trailing cells are optional.
+  Continuations preserve quote-relative indentation until depth changes. A top-level
+  single pipe separates fields; grouped pipes and logical OR remain arithmetic
+  across lines. Borders and numbered lists cannot supply operands. Only table
+  rows decode `\|` and `\|\|`. Review markup and hash original bytes.
   After `<name`, OR stays logical. Other pairs match the width: prefer borders, then breaks
   after operators or argument separators, before fields containing `<`, then before
   incomplete bounds. Preserve grouped and continued OR when possible. Break ties
@@ -233,6 +232,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 16:59: Keep grouped pipes in comparison continuations. (authoring-run/b91fbf97-3f84-47a2-af4b-44c1c4279458 - 0d93776786)
 
 - 2026-12-30 16:02: Keep quoted continuations at their table depth. (authoring-run/de8ecc68-75f5-4cb3-99a7-49885ac2be83 - 019001cc89)
 

@@ -85,6 +85,14 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask)",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n>\n> - max(2, factor | mask)",
+		"A | B\n--- | ---\n0<x && y>max(2,\n- factor | mask)",
+		"A | B\n--- | ---\n0<x && y>max(2,\nfactor | mask)",
+		">> A | B | C\r\n> > --- | --- | ---\r\n>> 0<x \\|\\| y>10 +\r\n> > + max(2, (left || right))",
+		"State | Limit\n--- | ---\nready | 0<x && y>10\n+ 2 * | pending\n0<a \\|\\| b>20 | ok",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 2 || mask",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, a | b)\n> - 10%",
 		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3",
 		">> A | B\r\n> > --- | ---\r\n>> 0<x \\|\\| y>10 +\r\n> >\r\n>> -\tmax(2,\r\n> > \toffset) *\r\n>> \tfactor\r\n> >\r\n>> Notes follow.",
 		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n> # Notes",
@@ -227,6 +235,11 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask) | queued",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n>\n> - max(2, factor | mask) | queued",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor |)",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor |\nmask)",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask) *\n> - 3",
 		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3 *\n> - 2",
 		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n>   + 10%",
 		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n>   > Notes",

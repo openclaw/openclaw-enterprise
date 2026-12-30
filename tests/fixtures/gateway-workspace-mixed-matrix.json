@@ -97,6 +97,72 @@
     "parent": "copy"
   },
   {
+    "id": "call-pipe-adjacent",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask)",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-blank",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n>\n> - max(2, factor | mask)",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "call-pipe-border-blank",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n>\n> - max(2, factor | mask) | queued",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "call-pipe-border",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask) | queued",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-dangling",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor |)",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-escaped",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor \\| mask)",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-inherited",
+    "text": "A | B\n--- | ---\n0<x && y>max(2,\n- factor | mask)",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-logical",
+    "text": ">> A | B | C\r\n> > --- | --- | ---\r\n>> 0<x \\|\\| y>10 +\r\n> > + max(2, (left || right))",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-markup",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask)\n> <input disabled>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-ordinary",
+    "text": "A | B\n--- | ---\n0<x && y>max(2,\nfactor | mask)",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-row",
+    "text": "State | Limit\n--- | ---\nready | 0<x && y>10\n+ 2 * | pending\n0<a \\|\\| b>20 | ok",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
     "id": "dangling-call",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || max(2,) || (wait for disk) |",
     "expect": "omit"
