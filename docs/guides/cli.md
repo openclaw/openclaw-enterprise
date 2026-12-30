@@ -39,18 +39,13 @@ For other refusals, see [destination checks](../flows/gateway-import.md#1-check-
 
 ### Review workspace files locally
 
-No OCC connection, key or Namespace is needed. Use a Linux or macOS backup with
-one main Agent, the default `.openclaw/workspace` and JSON configuration without
-includes. If the backup identifies only the default main Agent, `agents.entries` can be absent or empty.
+No OCC connection, key or Namespace is needed. Use a Linux or macOS backup with one main Agent, the default `.openclaw/workspace` and JSON configuration without includes. For the default main Agent, `agents.entries` can be absent or empty.
 
 ```sh
 occ agent import --review-workspace --archive "$ARCHIVE" --output json
 ```
 
-Review the private filenames, SHA-256 digests and proposed `imported/`
-destinations. Inspect contents locally for secrets. Bootstrap instructions stay
-inactive; `omittedFiles` counts other exclusions. Review neither selects nor
-restores files. See [file rules and limits](../flows/gateway-import.md#4-review-captured-workspace-files).
+Review filenames, SHA-256 digests and proposed `imported/` destinations privately. Inspect contents locally for secrets. Nothing is selected, activated or restored; `omittedFiles` counts other exclusions. The [workspace review limits](../flows/gateway-import.md#4-review-captured-workspace-files) do not limit upload or local instruction activation.
 
 ### Preview Agent settings
 

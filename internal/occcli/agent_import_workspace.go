@@ -225,8 +225,6 @@ func (index *reviewArchiveIndex) checkTree(m workspaceManifest, workspace string
 	if !isDir(state) || !isDir(workspace) {
 		return errWorkspaceLayout
 	}
-	count := 0
-	var size int64
 	for _, e := range index.entries {
 		if e.name == m.Root+"/manifest.json" || e.name == state {
 			continue
@@ -239,6 +237,16 @@ func (index *reviewArchiveIndex) checkTree(m workspaceManifest, workspace string
 		if strings.HasPrefix(lower, "workspace-") || (strings.HasPrefix(lower, "agents/") && relative != "agents/main" && !strings.HasPrefix(relative, "agents/main/")) {
 			return errWorkspaceLayout
 		}
+	}
+	return nil
+}
+
+// Offline review inventories the entire workspace, including omissions. Upload
+// and local activation check the tree without reviewing every workspace file.
+func (index *reviewArchiveIndex) checkOfflineWorkspaceBudget(workspace string) error {
+	count := 0
+	var size int64
+	for _, e := range index.entries {
 		if !strings.HasPrefix(e.name, workspace+"/") {
 			continue
 		}
@@ -1189,6 +1197,9 @@ func (app *application) reviewGatewayWorkspace(ctx context.Context, archive stri
 			return err
 		}
 		root := m.payload(m.Paths.Workspaces[0])
+		if err := index.checkOfflineWorkspaceBudget(root); err != nil {
+			return err
+		}
 		config, _, err := readGatewayConfig(ctx, staged, header, data, false)
 		if err != nil {
 			return err

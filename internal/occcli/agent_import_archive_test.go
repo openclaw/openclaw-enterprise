@@ -87,6 +87,53 @@ func TestProtectedImportMemberScope(t *testing.T) {
 	}
 }
 
+// Trees over the offline budget remain structurally valid. Header sizes
+// suffice here; the CLI contract separately verifies a stock capture.
+func TestOfflineWorkspaceBudget(t *testing.T) {
+	var m workspaceManifest
+	m.Root, m.Paths.State = "capture", "/.openclaw"
+	state := m.payload(m.Paths.State)
+	workspace := state + "/workspace"
+	const mib = 1 << 20
+	for _, tc := range []struct {
+		name  string
+		count int
+		kind  byte
+		size  int64
+		allow bool
+	}{
+		{"1024 directories", 1024, tar.TypeDir, 0, true},
+		{"1025 directories", 1025, tar.TypeDir, 0, false},
+		{"1 MiB file", 1, tar.TypeReg, mib, true},
+		{"oversized file", 1, tar.TypeReg, mib + 1, false},
+		{"16 MiB total", 16, tar.TypeReg, mib, true},
+		{"17 MiB total", 17, tar.TypeReg, mib, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			index := reviewArchiveIndex{entries: map[string]reviewEntry{}}
+			add := func(name string, kind byte, size int64) {
+				t.Helper()
+				if err := index.add(&tar.Header{Name: name, Typeflag: kind, Size: size}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			add(state, tar.TypeDir, 0)
+			add(workspace, tar.TypeDir, 0)
+			add(state+"/other.bin", tar.TypeReg, mib+1) // Outside the workspace budget.
+			for i := range tc.count {
+				add(fmt.Sprintf("%s/item-%d", workspace, i), tc.kind, tc.size)
+			}
+			if err := index.checkTree(m, workspace); err != nil {
+				t.Fatalf("valid workspace structure rejected: %v", err)
+			}
+			err := index.checkOfflineWorkspaceBudget(workspace)
+			if tc.allow != (err == nil) {
+				t.Fatalf("offline budget: allow=%v, error=%v", tc.allow, err)
+			}
+		})
+	}
+}
+
 func writeGatewayInventory(t *testing.T, archive string, count int) {
 	t.Helper()
 	f, err := os.Create(archive)

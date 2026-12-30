@@ -32,9 +32,15 @@ member_cases = {"member-upload": "clean", "member-activate": "include-activate",
                 "member-wrong-archive": "include-archive-digest", "member-wrong-file": "include-file-digest",
                 "member-decline": "include-decline", "member-offline": "offline",
                 "member-cancel-upload": "decline-upload", "member-unsafe-option": "ineligible-option"}
+large_member_cases = {"member-large-upload": "clean", "member-large-activate": "include-activate",
+                      "member-large-offline": "offline"}
 member_instruction = b"Use the captured instructions for this review."
 omitted_members = {"notes/café.txt": b"Private note omitted from review.",
                    "notes/équipe/plan.txt": b"Private plan omitted from review."}
+# Genuine 1.1 MiB file in the stock archive, not a forged size in the inventory.
+large_omitted_members = {"notes/café.txt": b"Omitted large note.".ljust(1_153_434, b"~")}
+budget_refusal = (b"Error: OpenClaw could not verify the backup: local archive check failed: "
+                  b"workspace exceeds 1024 entries, 1 MiB per file or 16 MiB in total")
 index_refusal = (b"Error: OpenClaw could not verify the backup: local archive check failed: "
                  b"workspace review refuses unsupported, duplicate or conflicting archive paths and entry types")
 
@@ -134,9 +140,10 @@ def assert_work_result(rc, stdout, diagnostic, *, sink, fmt, reply, request, wor
                    (b"/dev/stdout", os.fsencode(os.devnull), b"bad file descriptor", b"broken pipe", b"http://", b"https://"))
 
 
-def create_member_archive(root):
+def create_member_archive(root, *, large=False):
     """Create once in a caller-owned private directory; never rewrite the stock tar."""
-    archive = root / "members.tar.gz"
+    archive = root / ("large-members.tar.gz" if large else "members.tar.gz")
+    files = {"AGENTS.md": member_instruction, **(large_omitted_members if large else omitted_members)}
     assert root.is_dir() and not archive.exists()
     def stock(home, *args):
         return subprocess.run(["openclaw", *args], cwd=home,
@@ -149,7 +156,7 @@ def create_member_archive(root):
         workspace = home / ".openclaw" / "workspace"
         if workspace.exists():
             shutil.rmtree(workspace)
-        for name, content in {"AGENTS.md": member_instruction, **omitted_members}.items():
+        for name, content in files.items():
             dest = workspace / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(content)
@@ -164,9 +171,11 @@ def create_member_archive(root):
         spec = json.load(capture.extractfile(manifest))
         ws, = spec["paths"]["workspaceDirs"]
         prefix = spec["archiveRoot"] + "/payload/posix" + ws + "/"
-        for name, content in {"AGENTS.md": member_instruction, **omitted_members}.items():
+        for name, content in files.items():
             member = capture.getmember(prefix + name)
             assert member.isfile() and capture.extractfile(member).read() == content
+            if large and name in large_omitted_members:
+                assert member.size > 1 << 20
     return archive
 
 
@@ -212,9 +221,11 @@ def stock_instructions(root, cases):
 
 
 def verify(occ, archive, case, instruction=None):
-    member_case = case in member_cases
+    large = case in large_member_cases
+    omissions = large_omitted_members if large else omitted_members
+    member_case = large or case in member_cases
     if member_case:
-        case = member_cases[case]
+        case = (large_member_cases if large else member_cases)[case]
         instruction = member_instruction
     assert os.geteuid() != 0, "cleanup permission proof requires an unprivileged user"
     assert 0 < archive.stat().st_size <= 16 << 20, "use the small disposable stock backup"
@@ -245,7 +256,7 @@ def verify(occ, archive, case, instruction=None):
                                   {"action": "activate", "destination": "AGENTS.md", "optionId": "enable"}]}]
     option_ids = ["enable"] if activation else []
     if member_case:
-        for i, (name, data) in enumerate(omitted_members.items()):
+        for i, (name, data) in enumerate(omissions.items()):
             omit_id = f"omit-{i}"
             inventory.append({"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                               "options": [{"action": "omit", "optionId": omit_id}]})
@@ -383,12 +394,14 @@ def verify(occ, archive, case, instruction=None):
                 assert len(terminal) <= 65536
 
         def assert_member_privacy(data):
-            for name, content in omitted_members.items():
+            for name, content in omissions.items():
                 for part in name.split("/"):
                     if not part.isascii():
                         assert all(spelling not in data for spelling in
                                    (part.encode(), part.encode("unicode_escape"), json.dumps(part)[1:-1].encode()))
                 assert content not in data
+            if large:
+                assert b"Omitted large note." not in data and b"~" * 32 not in data
 
         def prompt(pattern, message):
             deadline = time.monotonic() + 60
@@ -399,14 +412,17 @@ def verify(occ, archive, case, instruction=None):
                     # exact failure, after checking the request and disclosure boundary.
                     drain_terminal()
                     out, _ = child.communicate()
-                    assert child.returncode == 1 and not out and terminal.splitlines()[-1:] == [index_refusal], message
+                    refusal = budget_refusal if large else index_refusal
+                    assert child.returncode == 1 and not out and terminal.splitlines()[-1:] == [refusal], message
+                    assert all(raw not in terminal for raw in (os.fsencode(root), os.fsencode(archive), key_material.encode()))
                     assert b"Type UPLOAD " not in terminal and b"Type ACTIVATE " not in terminal and b"Type APPLY " not in terminal
                     assert requests == ([route + "/" + preview] if applying else [])
                     assert not posts and not receipt.exists() and not select.select([server], [], [], 0)[0]
                     assert not list(scratch.iterdir()) and member_instruction not in terminal
                     assert_member_privacy(terminal)
                     label = "ACTIVATION_GET_ONLY" if applying else "UPLOAD_NO_REQUEST"
-                    raise AssertionError("MEMBER_INDEX_" + label + ": exit=1; " + index_refusal.decode())
+                    boundary = "MEMBER_BUDGET_" if large else "MEMBER_INDEX_"
+                    raise AssertionError(boundary + label + ": exit=1; " + refusal.decode())
                 assert time.monotonic() < deadline and not exited, message
                 if select.select([master], [], [], 0.1)[0]:
                     terminal.extend(os.read(master, 8192))
@@ -428,7 +444,7 @@ def verify(occ, archive, case, instruction=None):
                 prompt(rb"Choose option number \(Enter omits\): ", "no private option selection")
                 os.write(master, b"2\r")
                 if member_case:
-                    for i in range(len(omitted_members)):
+                    for i in range(len(omissions)):
                         prompt(rb"(?s)File " + str(i + 2).encode() + rb": excluded file .*?Choose option number \(Enter omits\): ",
                                "missing omit-only file choice")
                         os.write(master, b"\r")
@@ -452,6 +468,8 @@ def verify(occ, archive, case, instruction=None):
                 stack.callback(staged.chmod, 0o700)
             if member_case:
                 assert not select.select([server], [], [], 0)[0], "request before upload consent"
+                if large:
+                    assert digest.encode() in terminal and not receipt.exists() and member_instruction not in terminal
             upload = case not in ("cancel", "decline-upload")
             consent(b"UPLOAD", upload)
             if upload:
@@ -603,24 +621,27 @@ if __name__ == "__main__":
     cases = ("clean", "json", "table", "yaml", "target", "archive", "namespace", "envelope", "cancel")
     cases += ("stdout-full", "stdout-full-cleanup", "stdout-pipe", "preview-name-conflict",
               "preview-name-near-match") + tuple(path_cases) + apply_cases + tuple(work_cases)
-    if sys.argv[1:2] == ["--create-member-archive"]:
+    if sys.argv[1:2] in (["--create-member-archive"], ["--create-large-member-archive"]):
         assert len(sys.argv) == 3
-        create_member_archive(Path(sys.argv[2]).resolve())
+        create_member_archive(Path(sys.argv[2]).resolve(), large=sys.argv[1] == "--create-large-member-archive")
         sys.exit(0)
-    cases += tuple(member_cases)
+    cases += tuple(member_cases) + tuple(large_member_cases)
     selected = sys.argv[3:] or cases
     assert all(case in cases for case in selected)
     with tempfile.TemporaryDirectory() as tmp:
         if any(case.startswith("include-") for case in selected):
             stock_archive, captures, instruction = stock_instructions(Path(tmp).resolve(), selected)
-        # Normal integration invocation creates the extra stock capture once.
+        # Normal integration invocation creates each additional stock capture once.
         # Focused invocations supply it explicitly, so qualification can reuse the same bytes.
         if not sys.argv[3:]:
             member_archive = create_member_archive(Path(tmp).resolve())
+            large_archive = create_member_archive(Path(tmp).resolve(), large=True)
         else:
-            member_archive = Path(sys.argv[2]).resolve()
+            member_archive = large_archive = Path(sys.argv[2]).resolve()
         for case in selected:
             archive = member_archive if case in member_cases else Path(sys.argv[2]).resolve()
+            if case in large_member_cases:
+                archive = large_archive
             if case.startswith("include-"):
                 archive = captures.get(case, stock_archive)
             verify(os.path.abspath(sys.argv[1]), archive, case, instruction if case.startswith("include-") else None)

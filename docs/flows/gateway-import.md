@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/fa16dcc1-391c-4e44-baa0-1481311724e3
+last_updated_session: authoring-run/5c9398d3-7853-4706-ae9a-1f31b3d0db8b
 ---
 
 # Gateway backup check flow
@@ -72,12 +72,12 @@ Report per-model `agentRuntime.id` scopes (defaults, main or both; a bare field 
 
 ### 4. Review captured workspace files
 
-The sole main Agent’s default workspace must lie within the state asset. `internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification, then reads the manifest and declared configuration. The two-block tar terminator must end the archive. Review requires a JSON object without `$include`. `checkWorkspaceConfig` checks the default path for implicit main (absent `agents.entries` or `{}`, not null) and explicit main (one keyed entry).
+`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification, then checks the manifest and JSON configuration (no `$include`). Require a final two-block tar terminator. `checkWorkspaceConfig` requires the default workspace inside the state asset for implicit main (`agents.entries` absent or `{}`, not null) or explicit main (one keyed entry).
 
 `env.shellEnv` requires `enabled: false` if present; only nonnegative safe-integer `timeoutMs` may accompany it. Review rejects layout-changing `env.vars` names without loading a shell or applying source variables.
 
 - **Archive:** 16,384 entries; 4 MiB of path names. Printable ASCII paths: 1,024 bytes, 32 components, 255 bytes per component. Links and ambiguous or conflicting paths stop review.
-- **Workspace:** 1,024 entries and 16 MiB including directories and omissions; 1 MiB per file. Directories cannot qualify. Root `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` stay inactive (16 KiB each).
+- **Offline workspace review:** 1,024 entries including directories; 1 MiB per file and 16 MiB total, including omitted files. Directories cannot qualify. Root `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` stay inactive (16 KiB each).
 - **Text:** Invalid UTF-8 or NUL in a candidate stops review. Omit candidates or bootstrap files containing C0 controls (except tab, CR and LF), DEL, C1 controls or Unicode format characters (`Cf`).
 - **Names:** Under `docs/` and `memory/`, regular `.md`/`.txt` names start with a letter or digit; letters, digits, spaces, underscores and hyphens follow. Stems: 96 characters; parent components: 255 bytes. Omit reserved stems and directories, including `claude` and `gemini` (case-insensitive).
 - **Content:** Omit nested instructions, executables, fenced code, tags, declarations, comments, processing instructions and angle-bracket autolinks. Attributes may be Boolean, quoted, unquoted or punctuated (`@change`). Names alone do not indicate sensitivity.
@@ -100,11 +100,11 @@ After hidden confirmation, restore the terminal, exclusively create the private 
 
 ### 6. Consent to preview, Apply or resume
 
-Protected import admits non-ASCII NFC members only under the captured default workspace, as omissions. It checks exact parents and case aliases before stock verification. After verification, end the preparation timeout; confirm target and digest with fresh `UPLOAD`. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
+Protected import accepts non-ASCII NFC members only as default-workspace omissions. Check ownership, exact parents and case aliases before stock verification. Upload and local activation enforce archive limits, not offline workspace budgets. End the preparation timeout; confirm target and digest with fresh `UPLOAD`. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
 
 `internal/occcli/agent_import_remote.go:remoteGatewayImport` retains the ID only for a matching 201 envelope, inventory, Namespace, target and archive digest. Inventory digests cover original NFC paths (1,024 code points maximum). Stdout or cleanup failure exits nonzero: as initiator, use stderr’s GET route without reuploading.
 
-Apply shows inventory and history omissions; Enter omits. `internal/occcli/agent_import_apply.go:verifiedImportInstructions` checks archive digest, [includes](#3-validate-an-unsaved-agent), default workspace ownership and selected instructions’ metadata, bytes and digests. Review quoted text; confirm each `ACTIVATE`, then `APPLY`, with fresh phrases. Cancellation or expiry stops submission. Restore terminal and save receipt before posting.
+Apply shows inventory and history omissions; Enter omits. `internal/occcli/agent_import_apply.go:verifiedImportInstructions` checks archive digest, [includes](#3-validate-an-unsaved-agent), ownership and selected instruction metadata, bytes and digests. Review quoted text; confirm each `ACTIVATE`, then `APPLY`. Cancellation or expiry stops submission. Restore terminal and save receipt before posting.
 
 Apply/resume conflicts (`internal/occcli/agent_import_receipt.go:sendGatewayReceipt`):
 
@@ -142,6 +142,7 @@ Cancellation follows inspection; expect empty staging. Removal is not interrupte
 
 ## Changelog
 
+- 2026-12-30 02:35: Apply workspace budgets only to offline review. (authoring-run/5c9398d3-7853-4706-ae9a-1f31b3d0db8b - 9b703649c924c2809a7dbf2e66efcc6b56fb2711)
 - 2026-12-30 01:20: Scope non-ASCII members to workspace omissions. (authoring-run/fa16dcc1-391c-4e44-baa0-1481311724e3 - 4290c7d51e71b33f63ad7b8a0dffc24d40b0f58a)
 - 2026-12-30 00:27: Recover confirmed Source output; count preview path code points. (authoring-run/165aaa23-d594-4845-bdc8-7c820e0e8283 - 0e315e8e73173c80eb3d57a4301c855643e45536)
 
