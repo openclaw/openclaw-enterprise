@@ -464,19 +464,12 @@ async function verifyManagedDevelopmentInstallation(
   return installation;
 }
 
-// The installer is registered first. If selected, its prerequisites gate startup
-// for the whole file. A backup selected by name never requests the owner browser.
+// The installer is registered first. If selected, its prerequisites gate Kubernetes
+// startup. A backup selected by name never requests the owner browser.
 let profile;
-let installerPreparation;
 let stopProfile;
 function kubernetesProfile(installer = false) {
-  if (!profile) {
-    const prepared = prepareKubernetesProfile(installer);
-    if (installer) {
-      installerPreparation = prepared;
-    }
-    profile = prepared.then(startKubernetesProfile);
-  }
+  profile ??= prepareKubernetesProfile(installer).then(startKubernetesProfile);
   return profile;
 }
 
@@ -1634,9 +1627,6 @@ test(
   },
   async (t) => {
     await releaseKubernetesProfile();
-    // Compose owns its stack, but a selected installer's failed preflight must
-    // not start a second cluster. An exact Compose selection has no such gate.
-    await installerPreparation;
     assertStockOpenShellImages();
     await access(occ);
     const root = await mkdtemp(
