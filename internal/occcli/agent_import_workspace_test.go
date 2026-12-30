@@ -85,6 +85,8 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
+		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n***",
+		"A | B\n--- | ---\n0<x && y>10\n+ offset\n\n* 3\n\n---",
 		"A | B\n--- | ---\n0<x && y>10\n\n===",
 		"A | B\r\n--- | ---\r\n0<x && y>10\r\n \t\r\n> * * *",
 		"A | B\n--- | ---\n" + `0<x \|\| y>10` + "\n---",
@@ -205,6 +207,9 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n3<a && b>20",
+		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n> 3",
+		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n1. Read this list",
 		"A | B\n--- | ---\n0<x && y>10 *\n\n# Next\n2",
 		"A | B\n--- | ---\n0<x && y>10 +\n---",
 		"A | B\n--- | ---\n0<x && y>10\n---\n<input disabled>",

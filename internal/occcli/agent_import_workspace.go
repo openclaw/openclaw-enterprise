@@ -938,6 +938,34 @@ func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([
 	return pipes, columns
 }
 
+func (row reviewTableRow) startsRowValue() bool {
+	first, _ := utf8.DecodeRune(row.text)
+	return !reviewOperator(first) && !strings.ContainsRune(`(),\`, first)
+}
+
+func scanUnprojectedLine(text []byte, depth int) (int, bool) {
+	separator := false
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			i++
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case '|':
+			if i+1 < len(text) && text[i+1] == '|' {
+				i++
+			} else if depth == 0 {
+				separator = true
+			}
+		}
+	}
+	return depth, separator
+}
+
 // Project only confirmed table rows. Keep offsets for the original markup scan.
 func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 	var cells []reviewCell
@@ -969,6 +997,15 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 	var prev reviewTableRow
 	width := 0
 	lastTag := -1
+	pendingCell := false
+	groupDepth := 0
+	leaveRows := func(end int) {
+		width = 0
+		pendingCell = lastTag >= begin
+		if pendingCell {
+			groupDepth, _ = scanUnprojectedLine(data[lastTag:end], 0)
+		}
+	}
 	for line := 0; line < len(data); {
 		end := len(data)
 		if n := bytes.IndexAny(data[line:], "\r\n"); n >= 0 {
@@ -995,18 +1032,23 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 					projectRow(prev)
 					cutPipes(pipes)
 					cut(line, next)
-					width = w
+					width, pendingCell = w, false
+				}
+			}
+			if pendingCell {
+				var separator bool
+				groupDepth, separator = scanUnprojectedLine(row.text, groupDepth)
+				if row.depth != 0 || reviewTableBlock.Match(row.text) ||
+					row.startsRowValue() && (tag >= 0 || separator || reviewTableList.Match(row.text)) {
+					cut(line, line)
+					pendingCell = false
 				}
 			}
 		} else if reviewTableBlock.Match(row.text) || row.depth != 0 && len(row.text) == 0 {
 			cut(line, line)
 			width = 0
-		} else if len(row.text) == 0 || len(prev.text) == 0 {
-			// Do not project rows across unquoted blanks. Keep the final cell
-			// pending until a block closes it or ordinary arithmetic resumes.
-			if len(row.text) != 0 {
-				width = 0
-			}
+		} else if len(row.text) == 0 {
+			leaveRows(line)
 		} else {
 			startsOr := bytes.HasPrefix(row.text, []byte("||")) || bytes.HasPrefix(row.text, []byte(`\|\|`))
 			openCell := startsOr && lastTag >= begin
@@ -1015,7 +1057,11 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 				if len(pipes) != 0 {
 					cut(line, line)
 				}
-				width = 0
+				if row.depth == 0 {
+					leaveRows(end)
+				} else {
+					width = 0
+				}
 			} else if len(pipes) != 0 {
 				// A leading OR continues the open cell. Leading delimiters
 				// instead start a new row, including an empty first cell.
@@ -1023,13 +1069,8 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 					cut(line, line)
 				}
 				cutPipes(pipes)
-			} else if tag >= 0 {
-				// A new comparison row cannot supply the previous row's operand.
-				// Keep operator-led continuations in the open cell.
-				first, _ := utf8.DecodeRune(row.text)
-				if !reviewOperator(first) && !strings.ContainsRune(`(),\`, first) {
-					cut(line, line)
-				}
+			} else if tag >= 0 && row.startsRowValue() {
+				cut(line, line)
 			}
 			if width != 0 {
 				projectRow(row)

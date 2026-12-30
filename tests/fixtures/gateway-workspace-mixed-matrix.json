@@ -161,6 +161,50 @@
     "expect": "omit"
   },
   {
+    "id": "tail-block",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n***",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "tail-crlf",
+    "text": "A | B\r\n:--- | ---:\r\n0<x \\|\\| y>=10\r\n \t\r\n+ max(2,\r\n mask | flags)\r\n\r\n* 2\r\n \t\r\n- - -",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "tail-dangling",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n\n***",
+    "expect": "omit"
+  },
+  {
+    "id": "tail-escaped",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n0<a \\|\\| b>20",
+    "expect": "omit"
+  },
+  {
+    "id": "tail-later-tag",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n***\n<input disabled>",
+    "expect": "omit"
+  },
+  {
+    "id": "tail-malformed",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ max(2,\n 3\n\n***",
+    "expect": "omit"
+  },
+  {
+    "id": "tail-next-comparison",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n3<a && b>20",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "tail-next-row",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n3 | queued",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
     "id": "thematic-dangling",
     "text": "A | B\n--- | ---\n0<x \\|\\| y>10 *\n---",
     "expect": "omit"

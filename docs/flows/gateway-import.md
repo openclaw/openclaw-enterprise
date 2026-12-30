@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/be8585f3-348e-42b1-91f6-57ca03cf0c67
+last_updated_session: authoring-run/7d833701-cec4-462b-a66f-59bbaafb2ba5
 ---
 
 # Gateway backup check flow
@@ -184,11 +184,10 @@ Review does not select or restore any file.
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
   stars still continues a product. A note must close before another `<`.
-  Header and divider widths and quote depths must match. Rows may omit trailing cells.
-  Separators, new comparison rows and block markers bound cells, even after blank lines.
-  Unmarked arithmetic can continue across lines.
-  In cells, `\|` means a literal pipe and `\|\|` can mean OR. Markup checks,
-  sizes and digests use the original document. Review keeps OR after `<name`.
+  Headers and dividers must match widths and quote depths. Trailing cells are optional.
+  Across blanks, arithmetic continues without table escapes; later rows or blocks cannot
+  supply operands. In cells, `\|` means pipe and `\|\|` means OR.
+  Markup checks, sizes and digests use original bytes. Review keeps OR after `<name`.
   For other pairs, it matches the width by preferring borders, then breaks
   after operators or argument separators, before fields containing `<`, then
   before incomplete arithmetic bounds. It preserves grouped and continued OR
@@ -238,6 +237,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 05:30: Bound continued comparisons outside table rows. (authoring-run/7d833701-cec4-462b-a66f-59bbaafb2ba5 - 86de15b6f3)
 
 - 2026-12-30 04:25: Bound the final cell at a block after blank lines. (authoring-run/be8585f3-348e-42b1-91f6-57ca03cf0c67 - 2e38b59367)
 
