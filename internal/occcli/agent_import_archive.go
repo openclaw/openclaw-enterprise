@@ -144,8 +144,8 @@ func inspectImportSnapshot(ctx context.Context, archive string, index *reviewArc
 	manifestName, manifestData, err := readIndexedGatewayEntry(ctx, staged, index, func(name string) bool {
 		return strings.Count(name, "/") == 1 && path.Base(name) == "manifest.json"
 	})
-	if err == nil && index != nil && index.hasUnicode {
-		err = index.checkUnicodeMembers(manifestName, manifestData)
+	if err == nil && index != nil && index.needsMemberScope {
+		err = index.checkMemberScope(manifestName, manifestData)
 	}
 	if err != nil {
 		return "", fmt.Errorf("OpenClaw could not verify the backup: local archive check failed: %w", err)

@@ -50,12 +50,31 @@ func TestProtectedImportMemberScope(t *testing.T) {
 	"assets":[{"kind":"state","sourcePath":"/.openclaw","archivePath":"capture/payload/posix/.openclaw"}],
 	"skipped":[{"kind":"workspace","sourcePath":"/.openclaw/workspace","reason":"covered","coveredBy":"/.openclaw"}]}`
 	const state = "capture/payload/posix/.openclaw/"
+	// docs/ plus four ASCII directories uses 1,009 relative code points.
+	// The last directory already exceeds the old full archive-name limit.
+	deep := func(root string, leaves ...string) []string {
+		dirs := []string{root}
+		for range 4 {
+			root += strings.Repeat("a", 250) + "/"
+			dirs = append(dirs, root)
+		}
+		for _, leaf := range leaves {
+			dirs = append(dirs, root+leaf)
+		}
+		return dirs
+	}
 	for _, tc := range []struct {
 		name    string
 		members []string
 		allow   bool
 	}{
 		{"omitted descendants", []string{"workspace/領収書/", "workspace/領収書/mai.txt"}, true},
+		{"relative 1024 code points", deep("workspace/docs/", strings.Repeat("🦊", 15)), true},
+		{"relative 1025 code points", deep("workspace/docs/", strings.Repeat("🦊", 16)), false},
+		{"long ASCII copy candidate", deep("workspace/docs/", "été", "report.txt"), false},
+		{"unneeded long ASCII directory", deep("workspace/docs/", "été", "other/"), false},
+		{"long folded aliases", deep("workspace/docs/", "Straßeé", "STRASSEé"), false},
+		{"long outside workspace", deep("credentials/", "été"), false},
 		{"outside workspace", []string{"credentials/", "credentials/été.txt"}, false},
 		{"workspace lookalike", []string{"logs/", "logs/workspace/", "logs/workspace/été.txt"}, false},
 		{"file as directory", []string{"workspace/Café", "workspace/café/mai.txt"}, false},
@@ -78,12 +97,32 @@ func TestProtectedImportMemberScope(t *testing.T) {
 				}
 			}
 			if err == nil {
-				err = index.checkUnicodeMembers("capture/manifest.json", []byte(manifest))
+				err = index.checkMemberScope("capture/manifest.json", []byte(manifest))
 			}
 			if tc.allow != (err == nil) {
 				t.Errorf("allow=%v: %v", tc.allow, err)
 			}
 		})
+	}
+}
+
+// The protected exception does not widen ASCII file admission. Offline review
+// keeps its full-name limit even for directories that could be ancestors.
+func TestImportArchiveFullNameLimit(t *testing.T) {
+	name := strings.Repeat(strings.Repeat("a", 255)+"/", 3) + strings.Repeat("b", 254) + "/c"
+	for _, tc := range []struct {
+		protected bool
+		kind      byte
+	}{
+		{false, tar.TypeReg}, {true, tar.TypeReg}, {false, tar.TypeDir},
+	} {
+		index := reviewArchiveIndex{protected: tc.protected, entries: make(map[string]reviewEntry)}
+		if err := index.add(&tar.Header{Name: name, Typeflag: tc.kind}); err != nil {
+			t.Errorf("1,024-byte name: %v", err)
+		}
+		if index.add(&tar.Header{Name: name + "d", Typeflag: tc.kind}) == nil {
+			t.Error("accepted a 1,025-byte name")
+		}
 	}
 }
 

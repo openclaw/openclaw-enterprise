@@ -44,6 +44,7 @@ var errWorkspacePath = errors.New("workspace review refuses unsupported, duplica
 // The shared scanner bounds the whole archive. Workspace review also limits
 // its path index and selected content.
 const (
+	maxArchivePathBytes   = 1024
 	maxReviewNameBytes    = 4 << 20
 	maxWorkspaceEntries   = 1_024
 	maxWorkspaceBytes     = 16 << 20
@@ -59,10 +60,10 @@ type reviewEntry struct {
 }
 
 type reviewArchiveIndex struct {
-	entries    map[string]reviewEntry
-	nameBytes  int
-	protected  bool
-	hasUnicode bool
+	entries          map[string]reviewEntry
+	nameBytes        int
+	protected        bool
+	needsMemberScope bool
 }
 
 func nonASCIIPath(name string) bool {
@@ -85,7 +86,10 @@ func (index *reviewArchiveIndex) add(h *tar.Header) error {
 	if dir {
 		name = strings.TrimSuffix(name, "/")
 	}
-	if len(index.entries) >= maxGatewayArchiveEntries || len(name) > 1024 || len(name) > maxReviewNameBytes-index.nameBytes {
+	long := len(name) > maxArchivePathBytes
+	nonASCII := nonASCIIPath(name)
+	if len(index.entries) >= maxGatewayArchiveEntries || len(name) > maxReviewNameBytes-index.nameBytes ||
+		(long && (!index.protected || (!dir && !nonASCII))) {
 		return errors.New("backup exceeds workspace review entry or path limits")
 	}
 	if name == "." || name == "" || path.IsAbs(name) || path.Clean(name) != name || strings.Count(name, "/") > 31 {
@@ -102,12 +106,12 @@ func (index *reviewArchiveIndex) add(h *tar.Header) error {
 			}
 		}
 	}
-	if nonASCIIPath(name) {
-		if !index.protected || !validImportReviewPath(name) {
-			return errWorkspacePath
-		}
-		// These names are provisional until the manifest establishes ownership.
-		index.hasUnicode = true
+	if nonASCII && !index.protected {
+		return errWorkspacePath
+	}
+	if nonASCII || long {
+		// The manifest supplies the workspace prefix for the relative path limit.
+		index.needsMemberScope = true
 	}
 	key := strings.ToLower(name)
 	if _, exists := index.entries[key]; exists {
@@ -121,7 +125,7 @@ func (index *reviewArchiveIndex) add(h *tar.Header) error {
 // The default workspace must own every non-ASCII member. Manifest declarations
 // only narrow the index here; opening or transferring bytes still needs stock
 // verification of the same staged archive.
-func (index *reviewArchiveIndex) checkUnicodeMembers(manifestName string, data []byte) error {
+func (index *reviewArchiveIndex) checkMemberScope(manifestName string, data []byte) error {
 	var m workspaceManifest
 	if json.Unmarshal(data, &m) != nil || m.Root+"/manifest.json" != manifestName {
 		return errWorkspaceLayout
@@ -137,12 +141,36 @@ func (index *reviewArchiveIndex) checkUnicodeMembers(manifestName string, data [
 	// Also reject full Unicode case aliases across regular files and directories.
 	fold := cases.Fold()
 	seen := make(map[string]bool, len(index.entries))
+	longParents := make(map[string]bool)
+	var longASCIIDirs []string
 	for _, e := range index.entries {
 		key := fold.String(e.name)
-		if seen[key] || (nonASCIIPath(e.name) && !strings.HasPrefix(e.name, root)) {
+		if seen[key] {
 			return errWorkspacePath
 		}
 		seen[key] = true
+		nonASCII := nonASCIIPath(e.name)
+		if !nonASCII && len(e.name) <= maxArchivePathBytes {
+			continue
+		}
+		rel, owned := strings.CutPrefix(e.name, root)
+		if !owned || !validImportReviewPath(rel) {
+			return errWorkspacePath
+		}
+		if !nonASCII {
+			longASCIIDirs = append(longASCIIDirs, e.name) // add refused long ASCII files.
+			continue
+		}
+		// An ASCII directory above the byte limit is needed only if it leads
+		// to a Unicode omission. Record shared ancestors once, in any tar order.
+		for parent := path.Dir(e.name); len(parent) > maxArchivePathBytes && !longParents[parent]; parent = path.Dir(parent) {
+			longParents[parent] = true
+		}
+	}
+	for _, dir := range longASCIIDirs {
+		if !longParents[dir] {
+			return errWorkspacePath
+		}
 	}
 	// Configuration fragments are not omitted workspace data.
 	for _, row := range m.Skipped {
