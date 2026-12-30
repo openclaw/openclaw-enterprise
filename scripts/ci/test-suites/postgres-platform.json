@@ -740,7 +740,8 @@
         "terminal import reads and retry refusal do not require Compute Harness authentication validation",
         "terminal import reads and retry refusal require IAM grants but not policy writes",
         "terminal import reads and retry refusal do not require Sandbox Harness provisioning",
-        "terminal import reads and retry refusal do not require Configuration recovery after cleanup"
+        "terminal import reads and retry refusal do not require Configuration recovery after cleanup",
+        "exact replay returns the live Gateway import handle without Compute transport provisioning"
       ],
       "ownership": {
         "scenario": "agent/first-start"

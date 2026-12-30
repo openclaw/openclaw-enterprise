@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-30"
-last_updated_session: authoring-run/7f26019b-5e37-406b-8697-aa50a4e7361a
+last_updated_session: authoring-run/21658a21-8c77-4b7b-bedd-e12eac5642a3
 ---
 
 # Agent provisioning flow
@@ -86,9 +86,9 @@ Configuration checks precede Channel validation. Each Slack app or bot token nee
 
 OCC checks Namespace repository selections. Admission and retry refuse undeliverable bindings, including Sandbox repositories, with `409` ([Compute admission](../reference/drivers/compute-admission.md)). Before staging workspace files, Compute calls the selected Sandbox’s `validateWorkspaceSetup` or refuses unsupported placement. Deployment checks Harness topology.
 
-OCC saves the request and fingerprint in `agent_provisioning_work` and queues `controller_work` of kind `provisioning`. Within an actor and Namespace, identical requests replay; changed inputs conflict.
+OCC stores the request fingerprint and queues provisioning. Reusing an actor’s request ID in its Namespace with changed inputs conflicts.
 
-Apply checks for committed work under the Namespace lock before selection and on Compute refusal. Exact replay needs no staging. New choices require a live preview matching the authorized Source, Sandbox and Compute.
+Under the Namespace lock, Apply checks committed work before selection and after refusal. Authorized replay returns its handle without staging or write capabilities. New choices require the reviewed destination.
 
 At [consumption](../../packages/occ/src/state/postgres-provisioning.ts), OCC rechecks the locked Source and Drivers. PostgreSQL checks both deadlines and commits the job with its preview reference. Lost or changed destinations need a new preview and request ID. Bundled Compute cannot perform protected selection.
 
@@ -194,6 +194,8 @@ Requests have no delete API; Agent deletion removes its requests. Agent-less req
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 20:44: Separate committed Gateway replay from write admission. (authoring-run/21658a21-8c77-4b7b-bedd-e12eac5642a3 - 70814612)
 
 - 2026-12-30 18:05: Trace the consumed destination through worker dispatch. (authoring-run/7f26019b-5e37-406b-8697-aa50a4e7361a - 75ef6c07)
 

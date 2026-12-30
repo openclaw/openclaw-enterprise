@@ -1042,6 +1042,8 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       readonly admission?: boolean;
     } = {},
   ): Promise<void> {
+    const savedImportRead =
+      terminalExpiryRead || (replayOnly && record.plan.gatewayRestore !== undefined);
     const namespaceId = record.namespaceId;
     await authorizeProvisioningRequest(principalId, namespaceId);
     if (record.agentId !== undefined) {
@@ -1069,7 +1071,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       principalId,
       !plan.gatewayManagedMode,
     );
-    if (!terminalExpiryRead && !supportsProvisioningIAM(dependencies.selectedIAM())) {
+    if (!savedImportRead && !supportsProvisioningIAM(dependencies.selectedIAM())) {
       throw new DependencyUnavailableError(
         "Agent provisioning requires transactional Namespace policy management.",
       );
@@ -1095,7 +1097,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         acceptedDrivers?.iam !== dependencies.selectedIAM().id ||
         acceptedDrivers.configuration !== selected.id ||
         acceptedDrivers.configurationImplementation !== selected.implementation ||
-        (!terminalExpiryRead && !selected.gatewayImportRecovery)
+        (!savedImportRead && !selected.gatewayImportRecovery)
       ) {
         throw new DependencyUnavailableError(
           "The accepted import Configuration Driver is unavailable.",
@@ -1104,10 +1106,10 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       // Compensation reads neither staging nor Sources; it cannot admit any forward operation.
       return;
     }
-    const compute = terminalExpiryRead
+    const compute = savedImportRead
       ? runtimeCredentials.selectedComputeDriver()
       : runtimeCredentials.runtimeCredentialComputeDriver("provision");
-    if (!terminalExpiryRead) {
+    if (!savedImportRead) {
       await admitNetworkProxy(
         compute,
         plan.networkProxy,
@@ -1130,7 +1132,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       acceptedDrivers?.compute !== compute.id ||
       acceptedDrivers.configuration !== configurationDriver.id ||
       acceptedDrivers.iam !== dependencies.selectedIAM().id ||
-      (!terminalExpiryRead &&
+      (!savedImportRead &&
         (compute.validateAgentProvisioning === undefined ||
           compute.getAgentRuntimeCredentialStatus === undefined)) ||
       (!restore &&
@@ -1154,10 +1156,10 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       }
       return;
     }
-    // Compute plan validation is admission for writes (replay, retry, the worker), like the
+    // Compute plan validation is admission for writes and ordinary provisioning replay, like the
     // plugin policy below: a status read still reports the stored work after an Installation
     // gateway or routing change makes the Compute Driver refuse the plan.
-    if (!statusRead) {
+    if (!statusRead && !savedImportRead) {
       validateComputeAgentProvisioning(compute, plan.executionMode, plan.configuration.values);
       // Opting in cannot make an unsupported Repository profile usable.
       const repositoryAccess = validRepositoryAccess(record.plan.repositoryAccess)
@@ -1188,7 +1190,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       plan.configuration.secretBindings,
       plan.harnessAuth,
       plan.networkProxy,
-      statusRead ? undefined : compute,
+      statusRead || savedImportRead ? undefined : compute,
     );
     dependencies.backendId(record.plan.backendId as BackendRef | undefined);
     const agent =
@@ -1198,7 +1200,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     if (record.agentId !== undefined && agent === undefined) {
       throw new ScopeViolationError("The provisioning Agent is unavailable.");
     }
-    const configured = terminalExpiryRead
+    const configured = savedImportRead
       ? undefined
       : resolveConfiguredHarness(
           plan.configuration.values,
@@ -1212,7 +1214,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       });
     }
     if (configured === undefined) {
-      // The retained resources still need their selected Sandbox, not a new Harness or login.
+      // A saved import read needs the selected Sandbox, not a new Harness or login.
       if (sandboxPolicy.sandboxDriver() === undefined) {
         throw new DependencyUnavailableError("The selected Sandbox Driver is unavailable.");
       }
@@ -1229,7 +1231,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         ? undefined
         : harnessOperations.credentialSourceHarnessAuthSnapshot(source, harness);
     const sandbox = sandboxPolicy.sandboxDriver();
-    // Runtime image native worker support is admission for writes (replay, retry, the worker), like
+    // Runtime image native worker support is admission for writes and ordinary provisioning replay, like
     // the plugin policy below: a status read still reports the stored work after the image loses it.
     requireDedicatedNativeSupport(harness, sandbox, dependencies.nativeWorkers, {
       runtimeImage: !statusRead,

@@ -2548,3 +2548,100 @@ test(
     await readWithoutAdmission(t, "gatewayImportRecovery");
   },
 );
+
+test(
+  "exact replay returns the live Gateway import handle without Compute transport provisioning",
+  options,
+  async (t) => {
+    const f = await prepareImport(t, { retentionSeconds: 120 });
+    const choose = t.mock.fn(required(f.compute.selectInitialStateWorkspace).bind(f.compute));
+    f.compute.selectInitialStateWorkspace = choose;
+    const fresh = {
+      ...f.preview,
+      previewId: "preview:" + randomUUID(),
+      restoreId: randomUUID(),
+      name: "Second preview",
+    };
+    await f.fixture.state.transact((s) => s.provisioning.insertGatewayImportPreview(fresh));
+    const replay = () => f.fixture.request("POST", f.provision, { body: f.body });
+    const first = await replay();
+    assert.equal(first.status, 202);
+    const handle = f.fixture.readResponse(AgentProvisioningResponse, first).data.provisioning;
+    assert.equal(handle.status, "queued");
+    assert.equal(handle.requestId, f.body.requestId);
+    assert.equal(choose.mock.callCount(), 1);
+    f.fixture.cancelQueuedWorkAtTeardown(handle.workId, "Live saved import replay complete");
+    const snapshot = async () => ({
+      pair: await f.fixture.state.read((s) => s.provisioning.findWithWork(handle.workId)),
+      spent: (
+        await f.fixture.pool.query<{ at: string | null }>(
+          `SELECT consumed_at::text AS at FROM occ.gateway_import_previews
+         WHERE installation_id=$1 AND namespace_id=$2 AND actor_id=$3 AND preview_id=$4`,
+          [f.preview.installationId, f.ns, f.preview.actorId, f.body.previewId],
+        )
+      ).rows,
+      fresh: await f.fixture.state.read((s) => s.provisioning.findGatewayImportPreview(fresh)),
+      counts: await storedProvisioningCounts(f.fixture.pool, f.ns),
+      selections: choose.mock.callCount(),
+      transport: structuredClone(f.compute.calls),
+      configWrites: f.backend.requests.filter((r) => ["POST", "PUT", "DELETE"].includes(r.method))
+        .length,
+    });
+    const before = await snapshot();
+    assert.equal(before.pair?.work?.state, "queued");
+    assert.equal(before.pair?.gatewayRestoreExpired, undefined);
+    assert.equal(before.spent.length, 1);
+    assert.ok(before.spent[0]?.at);
+    assert.deepEqual(before.fresh, fresh);
+    assert.deepEqual(before.counts, { jobs: 1, agents: 0 });
+    const unchanged = await replay();
+    assert.equal(unchanged.status, 202);
+    assert.deepEqual(
+      f.fixture.readResponse(AgentProvisioningResponse, unchanged).data.provisioning,
+      handle,
+    );
+
+    const reader = withoutMember(f.compute, "provisionAgentRuntimeCredentials");
+    assert.equal(reader.provisionAgentRuntimeCredentials, undefined);
+    assert.equal(reader.id, f.compute.id);
+    assert.equal(reader.implementation, f.compute.implementation);
+    await f.fixture.restartApi({}, { computeDriver: reader });
+    assert.equal(await f.fixture.administratorPrincipalId(), f.preview.actorId);
+    const response = await replay();
+    const unavailable = (r: typeof response) => {
+      assertApiError(r, 503, "DEPENDENCY_UNAVAILABLE");
+      assert.equal(provisioningError(r).message, "A required platform dependency is unavailable.");
+    };
+    if (response.status === 503) {
+      unavailable(response);
+    }
+    unavailable(await f.fixture.request("POST", handle.url + "/retry"));
+    unavailable(
+      await f.fixture.request("POST", f.provision, {
+        body: { ...f.body, requestId: "req_" + randomUUID(), previewId: fresh.previewId },
+      }),
+    );
+    assert.deepEqual(await snapshot(), before);
+    assert.equal(
+      response.status,
+      202,
+      "saved live import replay must not require the transport writer",
+    );
+    assert.deepEqual(
+      f.fixture.readResponse(AgentProvisioningResponse, response).data.provisioning,
+      handle,
+    );
+    const conflict = await f.fixture.request("POST", f.provision, {
+      body: { ...f.body, optionIds: ["omit:2"] },
+    });
+    assertApiError(conflict, 409, "RESOURCE_CONFLICT");
+    assert.equal(
+      provisioningError(conflict).message,
+      "The Agent provisioning request ID has a different plan.",
+    );
+    await f.fixture.revokeCurrentPrincipal();
+    const denied = await replay();
+    assertApiError(denied, 403, "FORBIDDEN");
+    assert.deepEqual(await snapshot(), before);
+  },
+);
