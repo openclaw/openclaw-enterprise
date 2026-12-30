@@ -998,13 +998,15 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 					width = w
 				}
 			}
-		} else if len(row.text) == 0 || reviewTableBlock.Match(row.text) {
-			// A block marker ends this cell before its punctuation. A blank line
-			// alone still permits an unquoted arithmetic continuation.
-			if len(row.text) != 0 || row.depth != 0 {
-				cut(line, line)
-			}
+		} else if reviewTableBlock.Match(row.text) || row.depth != 0 && len(row.text) == 0 {
+			cut(line, line)
 			width = 0
+		} else if len(row.text) == 0 || len(prev.text) == 0 {
+			// Do not project rows across unquoted blanks. Keep the final cell
+			// pending until a block closes it or ordinary arithmetic resumes.
+			if len(row.text) != 0 {
+				width = 0
+			}
 		} else {
 			startsOr := bytes.HasPrefix(row.text, []byte("||")) || bytes.HasPrefix(row.text, []byte(`\|\|`))
 			openCell := startsOr && lastTag >= begin

@@ -1,5 +1,37 @@
 [
   {
+    "id": "blank-block-crlf",
+    "text": "Limit | Notes\r\n:--- | ---:\r\n1<load && span>=12\r\n \t\r\n\r\n- - -",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "blank-block-dangling",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10 *\n\n***",
+    "expect": "omit"
+  },
+  {
+    "id": "blank-block-later-tag",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n\n***\n<input disabled>",
+    "expect": "omit"
+  },
+  {
+    "id": "blank-block",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n\n***",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "blank-continuation-dangling",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n\n+ 2 *",
+    "expect": "omit"
+  },
+  {
+    "id": "blank-continuation",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n\n+ 2 * 3",
+    "expect": "copy"
+  },
+  {
     "id": "borrow-factor",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 *||2 || (wait for disk) |",
     "expect": "omit"

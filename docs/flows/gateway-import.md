@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/c0180a60-ca30-4315-bf34-a7e2f0d4a502
+last_updated_session: authoring-run/be8585f3-348e-42b1-91f6-57ca03cf0c67
 ---
 
 # Gateway backup check flow
@@ -184,9 +184,9 @@ Review does not select or restore any file.
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
   stars still continues a product. A note must close before another `<`.
-  Tables require matching header and divider widths and consistent quote depth.
-  Rows can omit trailing cells. A thematic break ends the cell before the marker. Separators
-  and new comparison rows bound cells; unmarked operators can continue an expression.
+  Header and divider widths and quote depths must match. Rows may omit trailing cells.
+  Separators, new comparison rows and block markers bound cells, even after blank lines.
+  Unmarked arithmetic can continue across lines.
   In cells, `\|` means a literal pipe and `\|\|` can mean OR. Markup checks,
   sizes and digests use the original document. Review keeps OR after `<name`.
   For other pairs, it matches the width by preferring borders, then breaks
@@ -238,6 +238,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 04:25: Bound the final cell at a block after blank lines. (authoring-run/be8585f3-348e-42b1-91f6-57ca03cf0c67 - 2e38b59367)
 
 - 2026-12-30 02:15: Bound cells at block markers and inspect archived flat environment keys. (authoring-run/c0180a60-ca30-4315-bf34-a7e2f0d4a502 - bf5c359698)
 

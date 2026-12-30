@@ -85,6 +85,8 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
+		"A | B\n--- | ---\n0<x && y>10\n\n===",
+		"A | B\r\n--- | ---\r\n0<x && y>10\r\n \t\r\n> * * *",
 		"A | B\n--- | ---\n" + `0<x \|\| y>10` + "\n---",
 		"> A | B\r\n> --- | ---\r\n> 0<x && y>=2\r\n> * * *",
 		"Limit | Notes\n--- | ---\n" + `0<x \|\| y>10` + "\n" + `0<a \|\| b>20`,
@@ -203,6 +205,7 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"A | B\n--- | ---\n0<x && y>10 *\n\n# Next\n2",
 		"A | B\n--- | ---\n0<x && y>10 +\n---",
 		"A | B\n--- | ---\n0<x && y>10\n---\n<input disabled>",
 		"A | B\n--- | ---\n0<x && y>10\n/ 2 * ; 1<a && b>3", // A later comparison does not complete the unfinished product.
