@@ -97,6 +97,72 @@
     "parent": "copy"
   },
   {
+    "id": "call-pipe-adjacent",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask)",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-blank",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n>\n> - max(2, factor | mask)",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "call-pipe-border-blank",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n>\n> - max(2, factor | mask) | queued",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "call-pipe-border",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask) | queued",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-dangling",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor |)",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-escaped",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor \\| mask)",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-inherited",
+    "text": "A | B\n--- | ---\n0<x && y>max(2,\n- factor | mask)",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-logical",
+    "text": ">> A | B | C\r\n> > --- | --- | ---\r\n>> 0<x \\|\\| y>10 +\r\n> > + max(2, (left || right))",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-markup",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2, factor | mask)\n> <input disabled>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-ordinary",
+    "text": "A | B\n--- | ---\n0<x && y>max(2,\nfactor | mask)",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "call-pipe-row",
+    "text": "State | Limit\n--- | ---\nready | 0<x && y>10\n+ 2 * | pending\n0<a \\|\\| b>20 | ok",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
     "id": "dangling-call",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || max(2,) || (wait for disk) |",
     "expect": "omit"
@@ -189,10 +255,115 @@
     "parent": "omit"
   },
   {
+    "id": "frame-call",
+    "text": "Rule | Note | End\r\n:--- | ---: | ---\r\n0<a && b>max(2, (base\r\n  | flag | cap))",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-closed",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask | limit) |",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "frame-escape",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n> \\| mask)",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-gap",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n>\n> | mask | limit)",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-logical",
+    "text": ">> A | B\r\n> > --- | ---\r\n>> 0<a \\|\\| b>(10\r\n> > || max(mask | extra, limit))",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-nested",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n>\n>   | (mask | extra))",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-prose",
+    "text": "Bounds: 0<x && y>(10\n| mask | limit).",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-row",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask | limit)",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "frame-short",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask)",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
     "id": "grouped-or",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || (wait for disk) || (mask || paused) |",
     "expect": "copy",
     "parent": "omit"
+  },
+  {
+    "id": "item-arithmetic",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- max(.5,\n    (2 + offset))\n  * (scale | mask)\n\nNotes follow.",
+    "expect": "copy"
+  },
+  {
+    "id": "item-blank-tab",
+    "text": "A | B\r\n--- | ---\r\n0<x \\|\\| y>10 +\r\n\r\n \t-\t3\r\n \t\r\n\t\treminders, then retry.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-dedent",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n  -   3\n\n     Notes follow.",
+    "expect": "copy"
+  },
+  {
+    "id": "item-fold",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\n  factor\n  reminders for tomorrow",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-indent",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n  reminders for the operator",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-lazy",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\nreminders for the operator",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-nested",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n\n  1. Read the notes",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-sibling-dangling",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\n- 2",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "item-sibling",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 * 2\n- 4 reminders",
+    "expect": "copy"
   },
   {
     "id": "later-markup",
@@ -213,6 +384,142 @@
     "id": "missing-left",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || fallback || <x && ready>10 |",
     "expect": "omit"
+  },
+  {
+    "id": "paragraph-call",
+    "text": "A | B\r\n--- | ---\r\n0<x && y>10 +\r\n\r\n-\tmax(3,\r\nfactor) *\r\nscale\r\noperator notes",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "paragraph-dangling",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor +\n\nanother",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "paragraph-factor-blank",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\n\nreminders for the operator",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "paragraph-factor",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\nreminders for the operator",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "paragraph-group-blank",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n+ .25E-2 *\n(2 + offset)\n\nNotes follow.",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "paragraph-group",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n+ .25E-2 *\n(2 + offset)\nNotes follow.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "paragraph-nested",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\n\n\treminders for the operator",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "paragraph-quote",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\n> Notes follow.",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "plain-list-complete",
+    "text": "0<x && y>10\r\n1) Check the queue.",
+    "expect": "copy"
+  },
+  {
+    "id": "plain-list-decimal",
+    "text": "0<x && y>10 +\r\n  1.25 *\n-.5",
+    "expect": "copy"
+  },
+  {
+    "id": "plain-list-dot",
+    "text": "Label | status\n0<x && y>10 *\r\n \t21.\tCheck again.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "plain-list-empty",
+    "text": "0<x && y>10 +\r7)\rContinue here.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "plain-list-paren",
+    "text": "0<x && y>10 +\n1) Check the queue.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "quote-tail-basic",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-block",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3 *\n> factor\n>> New block",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-escaped",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(base \\| mask, 2)",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-exit",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2,\nfactor)",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-gap",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n\n> - 3",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-group",
+    "text": ">> A | B\r\n> > --- | ---\r\n>> 0<x \\|\\| y>10 +\r\n> >\r\n>> -\tmax(2,\r\n> > \toffset) *\r\n>> \tfactor\r\n> >\r\n>> Notes follow.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-markup",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n> <input disabled>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-nested",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n>\t# Notes",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-prose",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3 *\n> factor\n> reminders for the operator",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-sibling",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n> * 10%",
+    "expect": "copy",
+    "parent": "omit"
   },
   {
     "id": "quoted-row",
@@ -262,6 +569,33 @@
     "text": "Limit | Notes\n--- | ---\n0<x \\|\\| y>10\n0<a \\|\\| b>20",
     "expect": "copy",
     "parent": "omit"
+  },
+  {
+    "id": "sibling-group",
+    "text": "A | B\r\n--- | ---\r\n0<x \\|\\| y>10 +\r\n\r\n\t-\tmax(.5,\r\n\t\t2 * scale)\r\n\t+ 10%",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "sibling-markup",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n- 10% <input disabled>",
+    "expect": "omit"
+  },
+  {
+    "id": "sibling-nested",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n  - 10%",
+    "expect": "omit"
+  },
+  {
+    "id": "sibling-percent",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n- 10%",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "sibling-term",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\n* 10%",
+    "expect": "omit"
   },
   {
     "id": "single-column-or",
@@ -333,5 +667,59 @@
     "text": "A | B\r\n:--- | ---:\r\n0<x && y>=10\r\n* * *\r\nNotes",
     "expect": "copy",
     "parent": "omit"
+  },
+  {
+    "id": "unframed-break",
+    "text": "0<x && y>10\n\n* * *",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "unframed-count",
+    "text": "0<x && y>10 +\n\n2 requests remain.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-heading",
+    "text": "# Limit 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-list",
+    "text": "1) <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-paragraph",
+    "text": "Limit 12\n\n  <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-pipe",
+    "text": "Label | State\r\n0<x && y>10 +\r\n \t\r\n  (2 * 3)",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-quote-exit",
+    "text": "> 0<x && y>10 +\n2",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "unframed-quoted",
+    "text": "> 0<x && y>10 +\n>  -.5",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "unframed-signed",
+    "text": "0<x && y>max(2,\r\n \t-1.25E+2) *\n+.5",
+    "expect": "copy",
+    "parent": "copy"
   }
 ]
