@@ -14,10 +14,7 @@ import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/comp
 import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { ComputeImportPreview } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
-import {
-  InstalledDriver,
-  PostgresWorkQueue,
-} from "../../packages/occ/src/index.ts";
+import { InstalledDriver, PostgresWorkQueue } from "../../packages/occ/src/index.ts";
 import { signInToControllerApp } from "../helpers/auth-session.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { controllerIAMConfiguration } from "../helpers/default-users-iam.ts";
@@ -39,6 +36,7 @@ import {
 } from "./postgres-agent-provisioning-setup.ts";
 import { openShellDelivery } from "./postgres-agent-provisioning-dependency-cases.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
+import { provisioningFixtureDrivers } from "./postgres-agent-provisioning-fixture.ts";
 import { importStorage } from "./postgres-agent-provisioning-import-storage.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
@@ -302,6 +300,94 @@ test(
       preview,
     );
     assert.deepEqual(await storedProvisioningCounts(next.pool, ns), { jobs: 0, agents: 0 });
+  },
+);
+
+test(
+  "the reviewed Sandbox spends its preview once after a cold destination refusal",
+  options,
+  async (t) => {
+    const { fixture, compute, preview, body, provision, ns } = await prepareImport(t, {
+      retentionSeconds: 120,
+    });
+    const choose = t.mock.fn(required(compute.selectInitialStateWorkspace).bind(compute));
+    compute.selectInitialStateWorkspace = choose;
+    const alternate = await replacementSandbox(t);
+    const otherCompute = createRuntimeComputeDriver(alternate);
+    assert.equal(otherCompute.id, compute.id);
+    assert.equal(otherCompute.implementation, compute.implementation);
+    assert.notEqual(required(alternate.sandboxDriver).id, required(fixture.sandboxDriver).id);
+    const privateCall = t.mock.fn(async (): Promise<never> => {
+      assert.fail("Changed destination entered private selection");
+    });
+    otherCompute.selectInitialStateWorkspace = privateCall;
+    otherCompute.verifyInitialStateReceipts = privateCall;
+
+    // Restart closes the API before opening its successor. Only the selected
+    // Sandbox and its corresponding owner wiring change, never the stored preview.
+    await fixture.restartApi(
+      {},
+      provisioningFixtureDrivers({
+        computeDriver: otherCompute,
+        configurationDriver: fixture.configurationDriver,
+        secretDriver: fixture.secretDriver,
+        openShell: alternate,
+      }),
+    );
+    const apply = () => fixture.request("POST", provision, { body });
+    const refused = await apply();
+    assertApiError(refused, 409, "RESOURCE_CONFLICT");
+    assert.match(provisioningError(refused).message, /destination changed/i);
+    assert.equal(privateCall.mock.callCount(), 0);
+    assert.deepEqual(
+      await fixture.state.read((s) => s.provisioning.findGatewayImportPreview(preview)),
+      preview,
+    );
+    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 0, agents: 0 });
+
+    // Reopen with the original Installation. The same signed-in actor and exact
+    // request can use the previously refused preview without recapturing it.
+    await fixture.restartApi();
+    assert.equal(await fixture.administratorPrincipalId(), preview.actorId);
+    const admitted = await apply();
+    assert.equal(admitted.status, 202);
+    const handle = fixture.readResponse(AgentProvisioningResponse, admitted).data.provisioning;
+    fixture.cancelQueuedWorkAtTeardown(handle.workId, "Cold destination case complete");
+    const record = () =>
+      fixture.state.read((s) => s.provisioning.findByRequest(ns, preview.actorId, body.requestId));
+    const saved = required(await record());
+    assert.equal(saved.workId, handle.workId);
+    assert.partialDeepStrictEqual(saved.plan.gatewayRestore, {
+      previewId: preview.previewId,
+      restoreId: preview.restoreId,
+    });
+    assert.equal(choose.mock.callCount(), 1);
+    const spentAt = async () => {
+      const result = await fixture.pool.query<{ consumed_at: string | null }>(
+        `SELECT consumed_at::text FROM occ.gateway_import_previews
+          WHERE installation_id=$1 AND namespace_id=$2 AND actor_id=$3 AND preview_id=$4`,
+        [preview.installationId, ns, preview.actorId, preview.previewId],
+      );
+      assert.equal(result.rowCount, 1);
+      return required(result.rows[0]?.consumed_at);
+    };
+    const consumed = await spentAt();
+
+    const replay = await apply();
+    assert.equal(replay.status, 202);
+    assert.deepEqual(
+      fixture.readResponse(AgentProvisioningResponse, replay).data.provisioning,
+      handle,
+    );
+    const second = await fixture.request("POST", provision, {
+      body: { ...body, requestId: "req_" + randomUUID() },
+    });
+    assertApiError(second, 409, "RESOURCE_CONFLICT");
+    assert.match(provisioningError(second).message, /preview is unavailable/i);
+    assert.deepEqual(await record(), saved);
+    assert.equal(await spentAt(), consumed);
+    assert.equal(choose.mock.callCount(), 1, "replay and a spent preview must not select again");
+    assert.deepEqual(await storedProvisioningCounts(fixture.pool, ns), { jobs: 1, agents: 0 });
   },
 );
 

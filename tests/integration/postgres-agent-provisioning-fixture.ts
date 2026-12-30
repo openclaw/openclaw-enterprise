@@ -151,7 +151,7 @@ const sessionResponse = Type.Object({
   meta: Meta,
 });
 
-function installationDrivers({
+export function provisioningFixtureDrivers({
   iam,
   computeDriver,
   configurationDriver,
@@ -310,7 +310,7 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
   const revokedBindings: RevokedBindingRow[] = [];
   const teardownCancellations: { namespaceId: string; agentId: string }[] = [];
   const teardownWorkCancellations: { workId: string; message: string }[] = [];
-  const drivers = installationDrivers({
+  const drivers = provisioningFixtureDrivers({
     iam: options.iam,
     computeDriver,
     configurationDriver,
