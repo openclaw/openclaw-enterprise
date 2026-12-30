@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/aff70d2f-656b-46c6-8517-17cbf1edf841
+last_updated_session: authoring-run/e5e2859d-5bff-4e13-9dc7-33c53de508d2
 ---
 
 # Gateway backup check flow
@@ -45,9 +45,9 @@ graph TD
 
 Windows cannot sync receipt directories: refuse enrollment before client setup, not existing Source checks. `internal/occcli/agent_import_source.go:preflightImportEnrollment` rejects existing receipts; listing usable Connection Templates checks Source create access without selecting one.
 
-`internal/occclient/client.go:GetNamespace` must return the requested ready Namespace. Backup checks and Source preparation read Installation capabilities; settings preview uses `GetNamespaceAgentCapabilities` with Agent create access. Both `openclaw` and `agentProvisioning` need `dedicated` in `executionModes`. Restore an unavailable Sandbox; otherwise inspect the single-line Dedicated refusal or both Drivers.
+`internal/occclient/client.go:GetNamespace` requires the requested ready Namespace. Check Installation capabilities for preparation or `GetNamespaceAgentCapabilities` for settings preview (Agent create access). Require `dedicated` in `openclaw` and `agentProvisioning` execution modes.
 
-Denial stops archive access. `internal/occcli/refusals.go:withRefusalHint` identifies the failed read. Installation denial spans Namespaces. Reads do not grant create access.
+`internal/occcli/refusals.go:withRefusalHint` identifies denied reads before archive access. Installation denial spans Namespaces.
 
 ### 2. Verify without uploading
 
@@ -55,7 +55,7 @@ Denial stops archive access. `internal/occcli/refusals.go:withRefusalHint` ident
 
 `internal/occcli/agent_import.go:verifyGatewayBackupIn` withholds the OCC key, discards diagnostics and caps verifier JSON at 1 MiB. Reject missing inventories, checkpoints, symlinks and unknown versions; allow verified empty SQLite inventories. Require `options.onlyConfig: false` and `postgresSnapshots: []`; older manifests can omit captures. After cleanup, check cancellation before reporting or draft validation. Verification, inspection and cleanup errors take precedence.
 
-`internal/occcli/output.go:printItems` reports Namespace, version, verification and placement—not compatibility or provisioning.
+`internal/occcli/output.go:printItems` reports verification and placement, not compatibility or provisioning.
 
 ### 3. Validate an unsaved Agent
 
@@ -73,7 +73,7 @@ Report per-model `agentRuntime.id` scopes (defaults, main, both; bare field: nei
 
 ### 4. Review captured workspace files
 
-`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification. Require two tar terminator blocks, a manifest and JSON without `$include`. `checkWorkspaceConfig` requires the default workspace and implicit main (`agents.entries` absent or `{}`, not null) or one explicit main.
+`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification. Require two tar terminator blocks, manifest, JSON without `$include`, default workspace and one implicit or explicit main.
 
 If present, `env.shellEnv` requires `enabled: false` and permits nonnegative safe-integer `timeoutMs`. Reject layout changes even in shadowed flat or nested variables. Never execute shell settings.
 
@@ -82,7 +82,7 @@ If present, `env.shellEnv` requires `enabled: false` and permits nonnegative saf
 - **Text:** Reject invalid UTF-8 or NUL in candidates. Omit other C0 except tab/CR/LF, DEL, C1 and Unicode format characters.
 - **Names:** Regular `.md`/`.txt` under `docs/` or `memory/`: alphanumeric start, then letters, digits, spaces, underscores or hyphens. Stems: 96 characters. Omit reserved stems/directories, including `claude` and `gemini` (case-insensitive).
 - **Content:** Omit nested instructions, executables, fenced code, tags (including Boolean and punctuated attributes), declarations, comments, processing instructions and angle-bracket autolinks.
-- **Comparisons:** Allow `latency < 20 ms` and `0<x && max(base, drift) >= budget + 2`, including `||`, `>`, digit-leading names and signed decimals (`-.12_50E+3`). Require balanced groups and complete operands within one paragraph or heading at one quote depth. Numbered markers never supply operands. Borrowed arithmetic includes unindented continuations until siblings, new blocks or outdents after blanks. Spaced calls and attached factors remain arithmetic. Notes allow paired stars and close before `<`.
+- **Comparisons:** Allow `latency < 20 ms` and `0<x && max(base, drift) >= budget + 2`, including `||`, `>`, digit-leading names and signed decimals (`-.12_50E+3`). Require balanced groups and operands within one paragraph or heading at one quote depth. An immediate hyphen or equals underline ends a paragraph within three columns of its container. Indented code and simple link definitions cannot supply operands. Numbered markers never supply operands. Borrowed arithmetic includes unindented continuations until siblings, new blocks or outdents after blanks. Spaced calls and attached factors remain arithmetic. Notes allow paired stars and close before `<`.
 - **Tables:** Match header/divider widths and quote depths; trailing cells are optional. Borders end cells before grouping. Outside rows, grouped leading pipes need another unpaired delimiter. Preserve indentation and continued OR. Only rows decode `\|` and `\|\|`. Keep OR after `<name`. Prefer borders, then breaks after operators or argument separators, before `<` fields, then before incomplete bounds. Break ties from the right. Otherwise split only unpaired pipes. Check markup and hash original bytes.
 
 `classifyWorkspaceFile` separates inactive instructions from [documents](../guides/cli.md#review-workspace-files-locally). Reject destination collisions. After cleanup report paths, sizes, digests and omission counts. Select nothing.
@@ -144,6 +144,10 @@ Cancellation leaves staging empty; removal continues.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 22:28: Integrate underlined headings with Apply. (authoring-run/e5e2859d-5bff-4e13-9dc7-33c53de508d2 - c96a836b08)
+
+- 2026-12-30 22:23: Recognize short underlined headings and keep operands within their block. (authoring-run/05e03579-1b2a-4b2d-9191-03c0a984f502 - abbbdf9815)
 
 - 2026-12-30 22:19: Integrate workspace block boundaries with Apply and resume. (authoring-run/aff70d2f-656b-46c6-8517-17cbf1edf841 - 9b07e86d1f)
 
