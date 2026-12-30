@@ -21,9 +21,10 @@ from pathlib import Path
 
 
 name_conflict = "An Agent with this name already exists in this Namespace. Choose a different name."
+upload_limit = {"code": "PAYLOAD_TOO_LARGE", "message": "The request body exceeds the permitted size."}
 apply_cases = ("include-activate", "include-decline", "include-decline-apply", "include-file-digest",
                "include-archive-digest", "include-file-size", "include-json5", "include-layout",
-               "apply-name-conflict")
+               "apply-name-conflict", "apply-upload-limit")
 
 
 # A single captured archive can be reused with two CLI binaries. Keep fixture
@@ -320,6 +321,10 @@ def verify(occ, archive, case, instruction=None):
             self.reply_preview(200)
 
         def do_POST(self):
+            if case == "preview-upload-limit":
+                assert self.path == route and self.headers["Content-Type"] == "application/gzip"
+                self.reply(413, {"error": upload_limit})
+                return
             if case in ("preview-name-conflict", "preview-name-near-match"):
                 assert self.path == route
                 message = name_conflict if case == "preview-name-conflict" else name_conflict + " private-diagnostic-marker"
@@ -333,7 +338,9 @@ def verify(occ, archive, case, instruction=None):
                 assert body == {"kind": "gatewayImport", "requestId": body["requestId"], "previewId": preview,
                                 "inventoryDigest": inventory_digest, "optionIds": option_ids, "development": False}
                 assert json.loads(receipt.read_bytes())["request"] == body
-                if case == "apply-name-conflict":
+                if case == "apply-upload-limit":
+                    self.reply(413, {"error": upload_limit})
+                elif case == "apply-name-conflict":
                     self.reply(409, {"error": {"code": "RESOURCE_CONFLICT", "message": name_conflict}})
                 else:
                     posts.append((posted, private_receipt()))
@@ -479,7 +486,7 @@ def verify(occ, archive, case, instruction=None):
                     assert b'  | "' + instruction + b'"' in terminal, "archived instruction not displayed"
                     assert file_digest.encode() in terminal and not receipt.exists()
                     consent(b"ACTIVATE", case != "include-decline")
-            if action or case in ("include-activate", "include-decline-apply", "apply-name-conflict"):
+            if action or case in ("include-activate", "include-decline-apply", "apply-name-conflict", "apply-upload-limit"):
                 consent(b"APPLY", case != "include-decline-apply")
                 end_review = len(terminal)
                 if case != "include-decline-apply":
@@ -558,6 +565,11 @@ def verify(occ, archive, case, instruction=None):
             return
         if applying:
             assert not list(scratch.iterdir()) and (not activation or instruction not in stdout)
+            if case == "apply-upload-limit":
+                assert child.returncode == 1 and not stdout and receipt.exists()
+                assert b"provisioning outcome not confirmed (HTTP 413)" in terminal and b"use --resume with the original receipt" in terminal
+                assert b"configured upload limit" not in terminal
+                return
             if case in ("include-activate", "apply-name-conflict"):
                 assert receipt.exists() and (not activation or instruction not in receipt.read_bytes())
                 if case == "include-activate":
@@ -590,6 +602,13 @@ def verify(occ, archive, case, instruction=None):
             else:
                 assert child.returncode == 1 and not stdout and preview.encode() not in terminal
                 assert b"expired, mismatched or unsafe Gateway import preview" in terminal
+            return
+        if case == "preview-upload-limit":
+            assert child.returncode == 1 and not stdout and not receipt.exists() and not list(scratch.iterdir())
+            assert terminal.splitlines()[-1:] == [
+                b"Error: OCC refused Gateway import preview (HTTP 413); check the destination's configured upload limit "
+                b"with the Installation operator; keep the full verified backup intact"
+            ]
             return
         if case.startswith("preview-name-"):
             assert not list(scratch.iterdir()) and preview.encode() not in terminal
@@ -648,7 +667,7 @@ if __name__ == "__main__":
         sys.exit("run the cleanup contract with Python assertions enabled")
     cases = ("clean", "json", "table", "yaml", "target", "archive", "namespace", "envelope", "cancel")
     cases += ("stdout-full", "stdout-full-cleanup", "stdout-pipe", "preview-name-conflict",
-              "preview-name-near-match") + tuple(path_cases) + apply_cases + tuple(work_cases)
+              "preview-name-near-match", "preview-upload-limit") + tuple(path_cases) + apply_cases + tuple(work_cases)
     if sys.argv[1:2] in (["--create-member-archive"], ["--create-large-member-archive"], ["--create-long-member-archive"]):
         assert len(sys.argv) == 3
         create_member_archive(Path(sys.argv[2]).resolve(), large=sys.argv[1] == "--create-large-member-archive",

@@ -56,6 +56,8 @@ func TestGatewayImportReceiptRefusalRemedies(t *testing.T) {
 		{name: "wrong code", status: 409, code: "INVALID_REQUEST", message: unavailable},
 		{name: "unexpected detail", status: 409, code: conflict, message: unavailable, details: true},
 		{name: "wrong operation", status: 409, code: conflict, message: unavailable, previewRead: true, want: []string{"owned Gateway preview not confirmed", "no provisioning request sent"}, forbid: []string{"new receipt", "new request ID"}},
+		{name: "upload limit on receipt replay", status: 413, code: "PAYLOAD_TOO_LARGE", message: "The request body exceeds the permitted size.", want: []string{"provisioning outcome not confirmed (HTTP 413)", "use --resume with the original receipt"}, forbid: []string{"upload limit", "backup intact"}},
+		{name: "upload limit on preview read", status: 413, code: "PAYLOAD_TOO_LARGE", message: "The request body exceeds the permitted size.", previewRead: true, want: []string{"owned Gateway preview not confirmed (HTTP 413)", "no provisioning request sent"}, forbid: []string{"upload limit", "backup intact"}},
 		{name: "lost response"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

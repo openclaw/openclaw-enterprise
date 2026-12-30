@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptrace"
 	"net/textproto"
@@ -73,6 +74,27 @@ func (r *reservedArchive) Read(p []byte) (int, error) {
 }
 func (r *reservedArchive) Close() error { r.stop.Do(func() { close(r.stopped) }); return nil }
 
+func previewSizeRefusal(header http.Header, body []byte) errorMessage {
+	var reply struct {
+		Error struct {
+			errorMessage
+			Details jsontext.Value `json:"details"`
+		} `json:"error"`
+		Meta struct {
+			RequestID string `json:"requestId"`
+		} `json:"meta"`
+	}
+	media, _, err := mime.ParseMediaType(header.Get("Content-Type"))
+	if len(header.Values("Content-Type")) != 1 || err != nil || media != "application/json" ||
+		json.Unmarshal(body, &reply, json.RejectUnknownMembers(true)) != nil || !IsTypedID(reply.Meta.RequestID, "req_") {
+		return errorMessage{}
+	}
+	if details := reply.Error.Details; len(details) != 0 && (details.Compact() != nil || string(details) != "[]") {
+		return errorMessage{}
+	}
+	return reply.Error.errorMessage
+}
+
 func (c *Client) gatewayImportHTTP(method string, path []string, body io.Reader, size int64, media, metadata string, want int) (jsontext.Value, error) {
 	u, err := resourceURL(c.baseURL, path)
 	if err != nil {
@@ -124,6 +146,9 @@ func (c *Client) gatewayImportHTTP(method string, path []string, body io.Reader,
 	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil || len(b) > limit {
 		return nil, errors.New("incomplete or oversized Gateway import response")
+	}
+	if metadata != "" && res.StatusCode == http.StatusRequestEntityTooLarge {
+		return nil, c.responseError(res.StatusCode, res.Header, previewSizeRefusal(res.Header, b), nil)
 	}
 	if res.StatusCode != want {
 		if res.StatusCode < 200 || res.StatusCode >= 300 {

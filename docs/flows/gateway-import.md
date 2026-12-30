@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/1ecc7980-e372-4e42-a89d-0471ae6f89bd
+last_updated_session: authoring-run/42b8757a-95f0-4dc3-9734-8ced1078581e
 ---
 
 # Gateway backup check flow
@@ -33,6 +33,7 @@ graph TD
   Start -->|Resume| Replay["Use original receipt"]
   Apply --> Submit["Submit bound request"]
   Replay --> Submit
+  Consent -->|Upload limit| Limit["Check destination limit"]
   Consent --> Recovery["Report confirmed ID or recovery route"]
   Submit --> Recovery
 
@@ -100,36 +101,38 @@ After hidden confirmation, restore the terminal, exclusively create the private 
 
 ### 6. Consent to preview, Apply or resume
 
-Protected import admits non-ASCII only for default-workspace NFC omissions. They and their ancestors may exceed 1,024 archive-name bytes: ≤1,024 workspace-relative code points, 4 MiB of full names. Check ownership, exact parents and case aliases before stock verification. Upload and activation skip offline budgets. End preparation; confirm target and digest with fresh `UPLOAD`. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
+Only default-workspace NFC omissions admit non-ASCII. Their archive names and ancestors can exceed 1,024 bytes: ≤1,024 workspace-relative code points, 4 MiB of full names. Check ownership, exact parents and case aliases before stock verification. Upload and activation skip offline budgets. Confirm target and digest with fresh `UPLOAD` after preparation. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
 
-`internal/occcli/agent_import_remote.go:remoteGatewayImport` requires a matching 201 envelope, inventory, Namespace, target and archive digest to retain the ID. Inventory digests cover original NFC paths (≤1,024 code points). On stdout or cleanup failure (nonzero), follow stderr’s GET route as initiator; do not reupload.
+`internal/occcli/agent_import_remote.go:remoteGatewayImport` retains the ID after matching the 201 envelope, inventory, Namespace, target and archive digest. Inventory digests cover original NFC paths. On stdout or cleanup failure (nonzero), follow stderr’s GET route as initiator; do not reupload.
+
+Only a fixed, detail-free 413 `PAYLOAD_TOO_LARGE` identifies an upload limit (`internal/occclient/gateway_import.go:previewSizeRefusal`).
 
 Apply shows inventory and history omissions; Enter omits. `internal/occcli/agent_import_apply.go:verifiedImportInstructions` checks archive digest, [includes](#3-validate-an-unsaved-agent), ownership and selected instruction metadata, bytes and digests. Review quoted text; confirm each `ACTIVATE`, then `APPLY`. Cancellation or expiry stops submission. Restore terminal and save receipt before posting.
 
 Apply/resume conflicts (`internal/occcli/agent_import_receipt.go:sendGatewayReceipt`):
 
-- **Duplicate name (preview, Apply or resume):** choose an unused Agent name and fresh preview.
+- **Duplicate name (including preview):** choose an unused Agent name and fresh preview.
 - **Preview unavailable:** use a fresh preview and request ID.
-- **Choices refused:** confirm corrected choices against the current preview with a new receipt.
-- **Inventory digest mismatch:** recheck owned inventory; never edit receipts or reuse mismatched evidence.
-- **Request ID already bound:** reconcile original work without another Apply.
+- **Choices refused:** confirm corrected choices on the current preview with a new receipt.
+- **Inventory mismatch:** recheck owned inventory; never edit receipts or reuse mismatched evidence.
+- **Request ID bound:** reconcile original work without another Apply.
 
 Resume unconfirmed requests with the original receipt. After a matching 202, failed work or stdout exits nonzero. The initiator’s GET route uses validated Namespace and work IDs, never response URLs.
 
 ## Debugging and Verification
 
-Set `archive` to an absolute full stock SQLite backup path; put the verifier on `PATH`:
+Use an absolute full stock SQLite backup path and verifier on `PATH`:
 
 ```sh
 go test -tags=stockbackup ./internal/occcli -run '^TestImportSnapshotStockCancellation$' -count=1 -args -stock-backup "$archive"
 ```
 
-Cancellation follows inspection; expect empty staging. Removal is not interrupted.
+After inspection, cancellation leaves staging empty; removal continues.
 
 - Missing Dedicated support: inspect `occ installation get -o json`.
 - `404 NOT_FOUND` with `--source-id`: check Namespace, ID and operate access. Missing and inaccessible Sources look alike.
-- Run `openclaw backup verify` privately. Do not publish raw diagnostics. Success proves neither workspace completeness nor session usability.
-- The [OpenShell Source case](../testing/openshell.md) checks enrollment independently. With the preview route installed, fixed refusals distinguish missing durable storage, unsupported managed mode and unavailable protected staging or restore. Ignore arbitrary backend text.
+- Run `openclaw backup verify` privately; protect raw diagnostics. Success proves neither workspace completeness nor session usability.
+- The [OpenShell Source case](../testing/openshell.md) checks enrollment, not preview. Fixed preview refusals distinguish missing durable storage, unsupported managed mode and unavailable protected staging or restore.
 
 ## Related docs
 
@@ -141,6 +144,8 @@ Cancellation follows inspection; expect empty staging. Removal is not interrupte
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 05:57: Identify preview upload limit refusals. (authoring-run/42b8757a-95f0-4dc3-9734-8ced1078581e - a58fb93dba1d1cdc780175423a592e40624f30bf)
 
 - 2026-12-30 03:59: Bound workspace-relative omission paths. (authoring-run/1ecc7980-e372-4e42-a89d-0471ae6f89bd - 03df1068f60b6d863bfbcb50f1476cdf0c0fed1c)
 

@@ -160,6 +160,10 @@ func gatewayOperationError(op importOperation, ns string, err error) error {
 		if advice := importAccessRemedy(op, ns, api); advice != "" {
 			return fmt.Errorf("OCC denied %s (HTTP %d); %s", op, api.Status, advice)
 		}
+		if op == importPreviewRequest && api.Status == http.StatusRequestEntityTooLarge && api.Code == "PAYLOAD_TOO_LARGE" &&
+			api.Message == "The request body exceeds the permitted size." && len(api.Details) == 0 {
+			return errors.New("OCC refused Gateway import preview (HTTP 413); check the destination's configured upload limit with the Installation operator; keep the full verified backup intact")
+		}
 		if op == importPreviewRequest && api.Status == http.StatusBadRequest && api.Code == "INVALID_REQUEST" && len(api.Details) == 0 &&
 			api.Message == "This transport cannot deliver HTTP 103 Early Hints. Send the backup to the controller HTTP listener and wait for the reserved hint before uploading." {
 			return errors.New("OCC refused Gateway import preview (HTTP 400); use the controller HTTP listener so the CLI can wait for the reserved HTTP 103 Early Hints response before uploading")

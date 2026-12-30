@@ -190,6 +190,62 @@ func TestGatewayImportTransportDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
+func TestGatewayImportPreviewUploadLimit(t *testing.T) {
+	const (
+		refusal = `"code":"PAYLOAD_TOO_LARGE","message":"The request body exceeds the permitted size."`
+		meta    = `,"meta":{"requestId":"` + importTestReq + `"}`
+		valid   = `{"error":{` + refusal + `}` + meta + `}`
+		remedy  = "OCC refused Gateway import preview (HTTP 413); check the destination's configured upload limit with the Installation operator; keep the full verified backup intact"
+	)
+	key := writeKeyFile(t, `{"data":{"key":"fixture-key"}}`)
+	for _, tc := range []struct {
+		name, body, media string
+		status            int
+		recognized        bool
+	}{
+		{"public refusal", valid, "application/json; charset=utf-8", 413, true},
+		{"empty details", `{"error":{` + refusal + `,"details":[ ]}` + meta + `}`, "application/json", 413, true},
+		{"wrong status", valid, "application/json", 400, false},
+		{"wrong code", strings.Replace(valid, "PAYLOAD_TOO_LARGE", "private-marker", 1), "application/json", 413, false},
+		{"message suffix", strings.Replace(valid, "size.", "size. private-marker", 1), "application/json", 413, false},
+		{"private detail", `{"error":{` + refusal + `,"details":[{"message":"private-marker"}]}` + meta + `}`, "application/json", 413, false},
+		{"null details", `{"error":{` + refusal + `,"details":null}` + meta + `}`, "application/json", 413, false},
+		{"extra error member", `{"error":{` + refusal + `,"reason":"private-marker"}` + meta + `}`, "application/json", 413, false},
+		{"extra envelope member", strings.Replace(valid, meta, `,"data":"private-marker"`+meta, 1), "application/json", 413, false},
+		{"duplicate code", `{"error":{"code":"private-marker",` + refusal + `}` + meta + `}`, "application/json", 413, false},
+		{"missing metadata", `{"error":{` + refusal + `}}`, "application/json", 413, false},
+		{"invalid request ID", strings.Replace(valid, importTestReq, "private-marker", 1), "application/json", 413, false},
+		{"non-JSON media", valid, "text/plain", 413, false},
+		{"proxy error", "<html>private-marker</html>", "text/html", 413, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.media)
+				w.Header().Set("Location", "/private-marker")
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			client, err := occclient.New(occclient.Config{URL: server.URL, ServiceKeyFile: key, Timeout: 5 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			archive := strings.NewReader("archive")
+			_, err = client.CreateGatewayImportPreview(testNamespaceID, occclient.GatewayImportTarget{Name: "fixture", Model: "openai/test", SourceID: "cs_11111111-1111-4111-8111-111111111111"}, archive, archive.Size())
+			if err == nil {
+				t.Fatal("expected preview refusal")
+			}
+			want := fmt.Sprintf("Gateway import preview not confirmed (HTTP %d); check the OCC origin, connection and protected staging with the operator", tc.status)
+			if tc.recognized {
+				want = remedy
+			}
+			if got := gatewayOperationError(importPreviewRequest, testNamespaceID, err).Error(); got != want {
+				t.Errorf("unexpected diagnostic: %q", got)
+			}
+		})
+	}
+}
+
 func TestGatewayImportPreviewRefusesChangedInventory(t *testing.T) {
 	inv := jsontext.Value(`[{"path":"USER.md","options":[{"optionId":"one","action":"omit"},{"optionId":"two","action":"activate","destination":"USER.md"}],"size":3,"sha256":"` + strings.Repeat("a", 64) + `"}]`)
 	if err := inv.Canonicalize(); err != nil {
