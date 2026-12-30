@@ -10,7 +10,7 @@ import { runsFullIntegration } from "./full-integration-coverage.ts";
 import { startAgentNamespaceCapture } from "./k3d-diagnostics.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
 import { collectInstallationPhases } from "./openshell-installation-phase.ts";
-import { openShellRequiredEnv } from "./openshell-model-inputs.ts";
+import { openShellRequiredEnv, stripUnusedOpenShellModelInputs } from "./openshell-model-inputs.ts";
 import type { PostgresPreparationFailureReason } from "./prepare-postgres.ts";
 import { aggregateGroup } from "./runner-aggregate.ts";
 import {
@@ -199,6 +199,7 @@ async function runFile(
           lane: { name: lane.name, env: lane.env, requiredEnv: lane.requiredEnv },
           file,
           statePath,
+          testName: typeof testName === "string" ? testName : undefined,
           modelSelectors: {
             OCC_TEST_OPENSHELL_HARNESS: modelInputs.OCC_TEST_OPENSHELL_HARNESS,
             OCC_TEST_OPENSHELL_MODEL_BASE_URL: modelInputs.OCC_TEST_OPENSHELL_MODEL_BASE_URL,
@@ -261,7 +262,8 @@ async function runFile(
 
   const requiredEnv = [...lane.requiredEnv, ...file.requiredEnv];
   const env = mergeEnv(inputs, prepared.defaults, file.env, prepared.env);
-  for (const name of openShellRequiredEnv(lane.name, relativePath, requiredEnv, env)) {
+  stripUnusedOpenShellModelInputs(env, lane.name, relativePath, testName);
+  for (const name of openShellRequiredEnv(lane.name, relativePath, requiredEnv, env, testName)) {
     if (env[name] === undefined || env[name] === "") {
       issues.push(
         issue("missing-env", `lane ${lane.name} requires env ${name}`, {
@@ -881,7 +883,7 @@ async function completePhaseChild() {
         throw new Error("Invalid lifecycle preparation owner.");
       }
       const prepared: unknown = Reflect.apply(owner.prepareLane, owner, [
-        { lane, statePath, file },
+        { lane, statePath, file, testName },
       ]);
       await prepared;
       exitCode = 0;

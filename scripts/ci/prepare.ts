@@ -1451,6 +1451,7 @@ async function prepareLane({
   lane,
   statePath,
   file,
+  testName,
   cleanupOwner,
 }: PrepareLaneOptions): Promise<PreparedLane> {
   if (
@@ -1496,7 +1497,7 @@ async function prepareLane({
       );
     }
   }
-  validateLaneInputsBeforeSideEffects(name, { file: relativeFile });
+  validateLaneInputsBeforeSideEffects(name, { file: relativeFile, testName });
   // The lane receives source inputs. File preparation later receives its
   // chart paths and imported image references through the prepared environment.
   if (isOpenShellLane(name) && !lanePrepare(name).selfProvisionedFiles.includes(relativeFile!)) {
@@ -2237,6 +2238,7 @@ async function prepareFile({
   file,
   statePath,
   template,
+  testName,
   modelSelectors,
   requireJournal,
 }: PrepareFileOptions & { requireJournal?: RequireJournal | undefined }): Promise<PreparedFile> {
@@ -2245,7 +2247,7 @@ async function prepareFile({
     throw new Error("prepareFile requires a file.");
   }
   const relativeFile = normalizeFile(file);
-  validateLaneInputsBeforeSideEffects(name, { file: relativeFile, modelSelectors });
+  validateLaneInputsBeforeSideEffects(name, { file: relativeFile, testName, modelSelectors });
   const resolvedStatePath = normalizeStatePath(statePath);
   // A test may prepare databases from its own process while the runner prepares and
   // cleans other files. The lock keeps either side from writing back a stale state.

@@ -165,7 +165,7 @@ cannot prove a Linear tool call.
 
 Stop reusable environments. Disposable clusters need Docker or Podman,
 k3d, kubectl, Helm and the [prerequisites](README.md#requirements-and-credentials).
-The host-side backup verification control requires Python 3 (`python3`). Run `pnpm cli:build`.
+Host backup verification requires `python3`. Run `pnpm cli:build`.
 
 ```sh
 # Kubernetes: certutil, sandboxed Chromium, authorized model and key.
@@ -178,20 +178,21 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Use the selected runtime’s verifier. Cache misses require the running loopback registry,
-Skopeo, scratch for verified blobs and the uncompressed Docker archive, and engine space
-for loaded layers.
+The Kubernetes installer checks model selection and sandboxed Chromium before k3d,
+including whole-file runs. Exact backup cases require image checks and k3d, not model or browser.
 
-The Source enrollment case compares synthetic input from a Python 3 POSIX terminal
-with the loopback registration request, never stored credentials. It checks access,
-consent, registration and replay using the Source API; it needs no import-preview route.
-An ephemeral k3d Pod verifies the mixed backup (PostgreSQL shared state, SQLite Agent
-data) before refusal, without host mounts, Services or service account tokens.
+Verifier cache misses require the running loopback registry, Skopeo, scratch for
+verified blobs and the uncompressed Docker archive, and engine space for layers.
 
-Both profiles test setup, Workspace reconciliation and cleanup. Kubernetes tests
-OIDC browser access and a reply with `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`,
-never PATs. Compose needs neither credentials nor inference.
-Set `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman` to replace Docker.
+Source enrollment compares synthetic Python 3 POSIX terminal input with the loopback
+registration request, not stored credentials. Access, consent, registration and replay
+need no import-preview route. An ephemeral k3d Pod verifies mixed PostgreSQL shared state and SQLite Agent data
+before refusal without host mounts, Services or service account tokens.
+
+Both profiles check setup, Workspace reconciliation and cleanup. Kubernetes checks OIDC
+sign-in and an Agent reply with `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`, never PATs.
+Compose needs neither credentials nor inference. For Podman instead of Docker, set
+`OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman`.
 
 To skip all five Compose builds, pin `OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE`
 under `127.0.0.1:<port>/openclaw-ci-first-images-<id>/controller` and

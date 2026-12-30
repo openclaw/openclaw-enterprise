@@ -318,7 +318,7 @@ func checkWorkspaceConfig(config map[string]any, m workspaceManifest) error {
 		}
 	}
 	environment, ok := workspaceObject(config, "env")
-	if !ok || !onlyWorkspaceKeys(environment, "shellEnv", "vars") {
+	if !ok {
 		return errWorkspaceLayout
 	}
 	shell, ok := workspaceObject(environment, "shellEnv")
@@ -341,15 +341,25 @@ func checkWorkspaceConfig(config map[string]any, m workspaceManifest) error {
 	if !ok {
 		return errWorkspaceLayout
 	}
-	for name, value := range vars {
+	allowedVariable := func(name string, value any) bool {
 		if _, ok := value.(string); !ok {
-			return errWorkspaceLayout
+			return false
 		}
 		// Stock trims variable names with JavaScript String.trim before applying them.
 		name = strings.ToUpper(strings.TrimFunc(name, func(r rune) bool {
 			return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r))
 		}))
-		if strings.HasPrefix(name, "OPENCLAW_") || strings.HasPrefix(name, "CLAWDBOT_") || slices.Contains([]string{"HOME", "USERPROFILE", "PREFIX", "ANDROID_DATA"}, name) {
+		return !strings.HasPrefix(name, "OPENCLAW_") && !strings.HasPrefix(name, "CLAWDBOT_") && !slices.Contains([]string{"HOME", "USERPROFILE", "PREFIX", "ANDROID_DATA"}, name)
+	}
+	for name, value := range vars {
+		if !allowedVariable(name, value) {
+			return errWorkspaceLayout
+		}
+	}
+	// Stock can migrate flat strings for discovery while archiving the authored
+	// config. Inspect both spellings, even when one would shadow the other.
+	for name, value := range environment {
+		if name != "shellEnv" && name != "vars" && !allowedVariable(name, value) {
 			return errWorkspaceLayout
 		}
 	}
@@ -793,6 +803,9 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 type reviewCell struct{ start, end int }
 
 var (
+	reviewTableBlock   = regexp.MustCompile(`^(?:(?:#{1,6}|[0-9]{1,9}[.)])(?:[ \t]|$)|\x60{3}|~{3}|=+$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
+	reviewWordBullet   = regexp.MustCompile(`^[-+*][ \t]+[\pL_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?[ \t]+[\pL_]`)
+	reviewTableBullet  = regexp.MustCompile(`^[-+*](?:[ \t]|$)`)
 	reviewTableDivider = regexp.MustCompile("^:?-+:?$")
 	reviewBeforeOr     = regexp.MustCompile("<" + reviewMarkupName + "[ \\t]*$")
 )
@@ -1017,6 +1030,48 @@ func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([
 	return pipes, columns
 }
 
+func (row reviewTableRow) startsBlock() bool {
+	return reviewTableBlock.Match(row.text) || reviewWordBullet.Match(row.text)
+}
+
+func (row reviewTableRow) startsOr() bool {
+	return bytes.HasPrefix(row.text, []byte("||")) || bytes.HasPrefix(row.text, []byte(`\|\|`))
+}
+
+func (row reviewTableRow) startsNewRow(tag, firstSeparator int, projected bool) bool {
+	if firstSeparator == 0 || projected && firstSeparator > 0 && !row.startsOr() {
+		return true
+	}
+	if tag < 0 && firstSeparator < 0 {
+		return false
+	}
+	first, _ := utf8.DecodeRune(row.text)
+	return !reviewOperator(first) && !strings.ContainsRune(`(),\`, first)
+}
+
+func scanUnprojectedLine(text []byte, depth int) (int, int) {
+	firstSeparator := -1
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			i++
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case '|':
+			if i+1 < len(text) && text[i+1] == '|' {
+				i++
+			} else if depth == 0 && firstSeparator < 0 {
+				firstSeparator = i
+			}
+		}
+	}
+	return depth, firstSeparator
+}
+
 // Project only confirmed table rows. Keep offsets for the original markup scan.
 func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 	var cells []reviewCell
@@ -1047,7 +1102,16 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 	}
 	var prev reviewTableRow
 	width := 0
-	unmarked := false
+	lastTag := -1
+	pendingCell := false
+	groupDepth := 0
+	leaveRows := func(end int) {
+		width = 0
+		pendingCell = lastTag >= begin
+		if pendingCell {
+			groupDepth, _ = scanUnprojectedLine(data[lastTag:end], 0)
+		}
+	}
 	for line := 0; line < len(data); {
 		end := len(data)
 		if n := bytes.IndexAny(data[line:], "\r\n"); n >= 0 {
@@ -1061,6 +1125,7 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 			}
 		}
 		row := readReviewTableRow(data, line, end)
+		tag := bytes.LastIndexByte(row.text, '<')
 		if width != 0 && row.depth != prev.depth {
 			cut(line, line)
 			width = 0
@@ -1073,34 +1138,45 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 					projectRow(prev)
 					cutPipes(pipes)
 					cut(line, next)
-					width, unmarked = w, false
+					width, pendingCell = w, false
 				}
 			}
+			if pendingCell {
+				var firstSeparator int
+				groupDepth, firstSeparator = scanUnprojectedLine(row.text, groupDepth)
+				if row.depth != 0 || row.startsBlock() || row.startsNewRow(tag, firstSeparator, false) {
+					cut(line, line)
+					pendingCell = false
+				}
+			}
+		} else if row.startsBlock() || row.depth != 0 && len(row.text) == 0 {
+			cut(line, line)
+			width = 0
+		} else if len(row.text) == 0 {
+			leaveRows(line)
 		} else {
-			startsOr := bytes.HasPrefix(row.text, []byte("||")) || bytes.HasPrefix(row.text, []byte(`\|\|`))
-			openCell := startsOr && bytes.IndexByte(data[begin:line], '<') >= 0
+			openCell := row.startsOr() && lastTag >= begin
 			pipes, _ := row.boundaries(width, openCell && reviewBeforeOr.Match(prev.text), openCell)
+			firstSeparator := -1
 			if len(pipes) != 0 {
-				// A leading OR continues the open cell. Leading delimiters
-				// instead start a new row, including an empty first cell.
-				if !startsOr || pipes[0] == row.content {
-					cut(line, line)
-				}
-				cutPipes(pipes)
-				unmarked = false
-			} else if len(row.text) == 0 || unmarked {
-				// Outside a quote, leaving table mode does not terminate
-				// an ordinary multiline expression.
-				if row.depth != 0 {
-					cut(line, line)
-				}
-				width = 0
-			} else {
-				unmarked = true
+				firstSeparator = pipes[0] - row.content
 			}
-			if width != 0 {
+			if row.startsNewRow(tag, firstSeparator, true) {
+				cut(line, line)
+			}
+			if reviewTableBullet.Match(row.text) {
+				if row.depth == 0 {
+					leaveRows(end)
+				} else {
+					width = 0
+				}
+			} else {
+				cutPipes(pipes)
 				projectRow(row)
 			}
+		}
+		if tag >= 0 {
+			lastTag = row.content + tag
 		}
 		prev = row
 		line = next

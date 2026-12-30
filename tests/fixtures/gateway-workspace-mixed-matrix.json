@@ -1,5 +1,37 @@
 [
   {
+    "id": "blank-block-crlf",
+    "text": "Limit | Notes\r\n:--- | ---:\r\n1<load && span>=12\r\n \t\r\n\r\n- - -",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "blank-block-dangling",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10 *\n\n***",
+    "expect": "omit"
+  },
+  {
+    "id": "blank-block-later-tag",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n\n***\n<input disabled>",
+    "expect": "omit"
+  },
+  {
+    "id": "blank-block",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n\n***",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "blank-continuation-dangling",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n\n+ 2 *",
+    "expect": "omit"
+  },
+  {
+    "id": "blank-continuation",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n\n+ 2 * 3",
+    "expect": "copy"
+  },
+  {
     "id": "borrow-factor",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 *||2 || (wait for disk) |",
     "expect": "omit"
@@ -8,6 +40,54 @@
     "id": "dangling-call",
     "text": "| Limit | Spare | Notes |\n| --- | --- | --- |\n| 0<x && y>10 || max(2,) || (wait for disk) |",
     "expect": "omit"
+  },
+  {
+    "id": "edge-bordered-dangling",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n\n| 3 |",
+    "expect": "omit"
+  },
+  {
+    "id": "edge-bordered-tag",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n| queued | <input disabled> |",
+    "expect": "omit"
+  },
+  {
+    "id": "edge-bordered",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n| queued |",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "edge-grouped",
+    "text": "A | B\r\n--- | ---\r\n0<x \\|\\| y>10\r\n\r\n+ (base\r\n  | mask) * 3\r\n\r\n***",
+    "expect": "copy"
+  },
+  {
+    "id": "edge-logical",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n|| mask *",
+    "expect": "omit"
+  },
+  {
+    "id": "edge-ordered-complete",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n12) Read the notes",
+    "expect": "copy"
+  },
+  {
+    "id": "edge-ordered",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n1. Read this list",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "edge-unordered-math",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n- offset * 2\n\n* 3",
+    "expect": "copy"
+  },
+  {
+    "id": "edge-unordered",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n- Read the notes",
+    "expect": "omit",
+    "parent": "copy"
   },
   {
     "id": "escaped-or-later-tag",
@@ -87,8 +167,111 @@
     "parent": "omit"
   },
   {
+    "id": "short-blank",
+    "text": "A | B\n--- | ---\nfirst\n\n0<a \\|\\| b>20",
+    "expect": "omit"
+  },
+  {
+    "id": "short-heading",
+    "text": "A | B\n--- | ---\nfirst\n# Next\n0<a \\|\\| b>20",
+    "expect": "omit"
+  },
+  {
+    "id": "short-incomplete",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10 *\n0<a \\|\\| b>20",
+    "expect": "omit"
+  },
+  {
+    "id": "short-markup",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n0<a \\|\\| b>20\n<details open>",
+    "expect": "omit"
+  },
+  {
+    "id": "short-quote-exit",
+    "text": "> A | B\n> --- | ---\n> first\n0<a \\|\\| b>20",
+    "expect": "omit"
+  },
+  {
+    "id": "short-quoted",
+    "text": "> A | B | C\r\n> :--- | --- | ---:\r\n> first\r\n> next\r\n> 1<a \\|\\| b>2\r\n> 3<c \\|\\| d>4",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "short-rows",
+    "text": "Limit | Notes\n--- | ---\n0<x \\|\\| y>10\n0<a \\|\\| b>20",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
     "id": "single-column-or",
     "text": "| Limit |\n| --- |\n| 0<x && y>10 ||",
     "expect": "omit"
+  },
+  {
+    "id": "tail-block",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n***",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "tail-crlf",
+    "text": "A | B\r\n:--- | ---:\r\n0<x \\|\\| y>=10\r\n \t\r\n+ max(2,\r\n mask | flags)\r\n\r\n* 2\r\n \t\r\n- - -",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "tail-dangling",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n\n***",
+    "expect": "omit"
+  },
+  {
+    "id": "tail-escaped",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n0<a \\|\\| b>20",
+    "expect": "omit"
+  },
+  {
+    "id": "tail-later-tag",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n***\n<input disabled>",
+    "expect": "omit"
+  },
+  {
+    "id": "tail-malformed",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ max(2,\n 3\n\n***",
+    "expect": "omit"
+  },
+  {
+    "id": "tail-next-comparison",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n3<a && b>20",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "tail-next-row",
+    "text": "A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n3 | queued",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "thematic-dangling",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10 *\n---",
+    "expect": "omit"
+  },
+  {
+    "id": "thematic-eof",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n---",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "thematic-later-markup",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n---\n<input disabled>",
+    "expect": "omit"
+  },
+  {
+    "id": "thematic-spaced",
+    "text": "A | B\r\n:--- | ---:\r\n0<x && y>=10\r\n* * *\r\nNotes",
+    "expect": "copy",
+    "parent": "omit"
   }
 ]

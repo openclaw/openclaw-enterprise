@@ -85,6 +85,18 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
+		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n| queued |",
+		"A | B\n--- | ---\n0<x && y>10\n\n* 2\n ready | queued |",
+		"A | B\n--- | ---\n0<x && y>10 +\n1.25\n",
+		"A | B\n--- | ---\n0<x && y>10\n- Read this list",
+		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n***",
+		"A | B\n--- | ---\n0<x && y>10\n+ offset\n\n* 3\n\n---",
+		"A | B\n--- | ---\n0<x && y>10\n\n===",
+		"A | B\r\n--- | ---\r\n0<x && y>10\r\n \t\r\n> * * *",
+		"A | B\n--- | ---\n" + `0<x \|\| y>10` + "\n---",
+		"> A | B\r\n> --- | ---\r\n> 0<x && y>=2\r\n> * * *",
+		"Limit | Notes\n--- | ---\n" + `0<x \|\| y>10` + "\n" + `0<a \|\| b>20`,
+		"> A | B\r\n> --- | ---\r\n> plain\r\n> another\r\n" + `> 0<x \|\| y>10`,
 		"| Limit | Notes |\n| --- | --- |\n" + `| 0<x \|\| y>10 | queued |`,
 		"> Limit | Notes\r\n> :--- | ---:\r\n> 1<a\r\n" + `> \|\| (mask \| bits)>0 | queued`,
 		"| Rule | Next |\n| --- | --- |\n" + `| 1<a \|\| b>2; 3<c \|\| d>4 | done |`,
@@ -199,6 +211,18 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"A | B\n--- | ---\n0<x && y>10 +\n1. Read this list",
+		"> A | B\r\n> --- | ---\r\n> 0<x && y>10 +\r\n> 21)\tRead the notes",
+		"A | B\n--- | ---\n0<x && y>10 +\n\n12) Read the notes",
+		"A | B\n--- | ---\n0<x && y>10 *\n+ Read the notes",
+		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n3<a && b>20",
+		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n> 3",
+		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 *\n1. Read this list",
+		"A | B\n--- | ---\n0<x && y>10 *\n\n# Next\n2",
+		"A | B\n--- | ---\n0<x && y>10 +\n---",
+		"A | B\n--- | ---\n0<x && y>10\n---\n<input disabled>",
+		"A | B\n--- | ---\n0<x && y>10\n/ 2 * ; 1<a && b>3", // A later comparison does not complete the unfinished product.
+		"A | B\n--- | ---\nfirst\n- new list | not a table row\n" + `0<a \|\| b>20`,
 		"| Rule | Next |\n| --- | --- |\n" + `| 0<x \\|\\| y>10 | queued |`,    // Literal backslashes.
 		"| Rule | Next |\n| --- | --- |\n" + `| 0<x \| | \| y>10 |`,            // Different cells.
 		"| Rule | Next |\n| --- | --- |\n" + `| 0<x \|\| y>(mask \|) | done |`, // Missing operand.
@@ -378,7 +402,14 @@ func TestWorkspaceReviewShellEnvironment(t *testing.T) {
 		{"unsafe timeout", `{"shellEnv":{"enabled":false,"timeoutMs":9007199254740992}}`, false},
 		{"null timeout", `{"shellEnv":{"enabled":false,"timeoutMs":null}}`, false},
 		{"string timeout", `{"shellEnv":{"enabled":false,"timeoutMs":"251"}}`, false},
-		{"direct environment setting", `{"shellEnv":{"enabled":false},"LANG":"C"}`, false},
+		{"legacy direct string with disabled shell", `{"shellEnv":{"enabled":false},"LANG":"C"}`, true},
+		{"legacy and current strings", `{"LANG":"C","vars":{"LANG":"C.UTF-8","LC_TIME":"C"}}`, true},
+		{"nonstring direct value", `{"LANG":false}`, false},
+		{"object outside reserved keys", `{"LANG":{"enabled":false}}`, false},
+		{"flat variable with active shell", `{"LANG":"C","shellEnv":{"enabled":true}}`, false},
+		{"flat shell control", `{"OPENCLAW_LOAD_SHELL_ENV":"1"}`, false},
+		{"normalized flat layout key", `{"\ufeff home ":"/other","vars":{"LANG":"C"}}`, false},
+		{"legacy layout selector", `{"clawdbot_state_dir":"/other"}`, false},
 		{"nonobject vars", `{"shellEnv":{"enabled":false},"vars":[]}`, false},
 		{"nonstring variable", `{"shellEnv":{"enabled":false},"vars":{"LANG":false}}`, false},
 		{"explicit shell env variable", `{"shellEnv":{"enabled":false},"vars":{"OPENCLAW_LOAD_SHELL_ENV":"1"}}`, false},
