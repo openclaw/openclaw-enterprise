@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/b70e531a-adaf-4c76-b2da-18fa4acb95e1
+last_updated_session: authoring-run/c0566b90-a3d5-4f4f-be8d-7b9b407bc893
 ---
 
 # Gateway backup check flow
@@ -167,13 +167,12 @@ Review does not select or restore any file.
   (TAB), carriage return (CR) and line feed (LF). It omits a document or
   bootstrap file containing any other C0 control, DEL, a C1 control or a
   Unicode format character (`Cf`).
-- Under `docs/` and `memory/`, regular Markdown and text files can contain
-  numeric data and comparisons such as `latency < 20 ms` or `0<x && y>=10`.
+- `docs/` and `memory/` allow numeric comparisons such as `latency < 20 ms` or `0<x && y>=10`.
   Paired bounds accept `&&` or `||` with `>` or `>=`. Names can start with digits
   (`12_items`, `1east`). Signed decimals allow a leading point, single underscores
   between digits, and `e` or `E` with optionally signed exponent digits
-  (`-.12_50E+3`). Either side can contain arithmetic, calls and nested parentheses
-  without evaluation: `0<x && (elapsed + 2 > timeout)` or `0<x && max(base, drift) >= budget + 2`.
+  (`-.12_50E+3`). Both sides allow unevaluated arithmetic, calls and nested parentheses: `0<x && (elapsed + 2 > timeout)` or `0<x && max(base, drift) >= budget + 2`.
+  Numbered list markers never supply operands.
   Borrowed operands must complete their list item, including unindented lines.
   Siblings, new blocks and outdents after blanks end it. Spaced calls remain arithmetic.
   Paired stars can mark text in notes or lists (`Check *95%*, then **24h**.`);
@@ -181,8 +180,7 @@ Review does not select or restore any file.
   Match header/divider widths and quote depths; trailing cells are optional.
   A row border ends the cell before grouping applies. Outside table rows, a leading
   pipe inside an open group needs another unpaired row-level delimiter to mark a border.
-  Same-depth continuations retain indentation, grouped pipes and logical OR. Neither
-  field separators nor numbered lists supply operands. Only rows decode `\|` and
+  Same-depth continuations retain indentation, grouped pipes and logical OR. Field separators cannot supply operands. Only rows decode `\|` and
   `\|\|`. Review markup and hash original bytes.
   After `<name`, OR stays logical. Other pairs match the width: prefer borders, then breaks
   after operators or argument separators, before fields containing `<`, then before
@@ -231,6 +229,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 20:37: Keep ordered list markers out of comparison operands. (authoring-run/c0566b90-a3d5-4f4f-be8d-7b9b407bc893 - 611a36166f)
 
 - 2026-12-30 18:04: Recognize row borders before inherited groups. (authoring-run/b70e531a-adaf-4c76-b2da-18fa4acb95e1 - 6333cfae14)
 

@@ -434,6 +434,34 @@
     "parent": "copy"
   },
   {
+    "id": "plain-list-complete",
+    "text": "0<x && y>10\r\n1) Check the queue.",
+    "expect": "copy"
+  },
+  {
+    "id": "plain-list-decimal",
+    "text": "0<x && y>10 +\r\n  1.25 *\n-.5",
+    "expect": "copy"
+  },
+  {
+    "id": "plain-list-dot",
+    "text": "Label | status\n0<x && y>10 *\r\n \t21.\tCheck again.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "plain-list-empty",
+    "text": "0<x && y>10 +\r7)\rContinue here.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "plain-list-paren",
+    "text": "0<x && y>10 +\n1) Check the queue.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
     "id": "quote-tail-basic",
     "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3",
     "expect": "copy",

@@ -632,6 +632,9 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 		return true
 	}
 	term := func(name *regexp.Regexp) bool {
+		if lineColumn >= 0 && reviewOrderedItem.Match(data) {
+			return false
+		}
 		size := reviewOperandSize(data, name)
 		if size == 0 {
 			return false
@@ -786,7 +789,7 @@ type reviewCell struct{ start, end, nextBlockColumn int }
 
 var (
 	reviewTableBlock   = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\x60{3}|~{3}|=+$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
-	reviewOrderedItem  = regexp.MustCompile(`^[0-9]{1,9}[.)](?:[ \t]|$)`)
+	reviewOrderedItem  = regexp.MustCompile(`^[0-9]{1,9}[.)](?:[ \t\r\n]|$)`)
 	reviewWordBullet   = regexp.MustCompile(`^[-+*][ \t]+[\pL_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?[ \t]+[\pL_]`)
 	reviewTableBullet  = regexp.MustCompile(`^[-+*](?:[ \t]|$)`)
 	reviewTableDivider = regexp.MustCompile("^:?-+:?$")

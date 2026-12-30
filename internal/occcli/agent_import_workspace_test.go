@@ -84,6 +84,12 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const four = "A | B | C | D\n--- | --- | --- | ---\n"
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
+		"0<x && y>10\r\n1) Check the queue.",
+		"0<x && y>10 +\r\n  1.25 *\n-.5",
+		"0<x && y>max(2,\r\n\t+1.5)",
+		"0<x && y>10 + 1. Check the queue.",
+		"0<x && y>10 +\n-3 * scale",
+		"0<x && y>10 +\n1234567890. Continue.",
 		"Apply both limits: 0<x && y>10.",
 		"> A | B\n> --- | ---\n> 0<x && y>(10\n> \\| mask)",
 		">> A | B\r\n> > --- | ---\r\n>> 0<a \\|\\| b>(10\r\n> > || max(mask | extra, limit))",
@@ -239,6 +245,13 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		}
 	}
 	for _, input := range []string{
+		"0<x && y>10 +\n1) Check the queue.",
+		"Label | status\n0<x && y>10 *\r\n \t21.\tCheck again.",
+		"0<x && y>10 +\r7)\rContinue here.",
+		"0<x && y>max(2,\n1) Check the queue.",
+		"0<x && y>10 +\n\t9.\nCheck again.",
+		"0<x && y>10\n1) <details open>",
+		"0<x && y>10 +\n# Next\n2",
 		"0<x && y>10. Form: <input [name]=summary>",
 		"> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask | limit)",
 		"> A | B\n> --- | ---\n> 0<x && y>(10\n> | mask | limit) |",
