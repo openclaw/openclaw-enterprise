@@ -36,23 +36,22 @@ Agent or run both copies.
 
 ### Pre-upload target inspection: deferred
 
-Defer separate target inspection: it cannot establish which image restores the
-archive. Milestone 1 has no inspection Job, commissioning or version-check queue.
-Compare versions inside the restore image; local checks cannot prove compatibility.
+Defer inspection: it cannot identify the restoring image. Compare versions
+inside that image. Omit inspection Jobs, commissioning and version-check queues.
 
 ### Migrate: preview before creating an Agent
 
 1. Stop writes before `openclaw backup create --verify`. Databases are consistent
    individually. Keep the source stopped through cutover and retain it for recovery.
-2. `occ agent import --archive FILE --name NAME` shows the destination and asks
-   for upload consent. After authorization, stream into encrypted Compute staging.
-   Reject URLs and server paths. Enforce Installation limits on uploaded bytes,
-   expansion, entries and retention. Check each destination volume separately.
-3. In isolated staging, read the installed OpenClaw package version from the
-   digest-pinned Gateway image. Compare it with the archived `runtimeVersion`,
-   not the OCE release. Do this before restoring or opening a database. Reject
-   missing or unequal versions. For a mismatch, show both versions and advise
-   selecting a matching image or upgrading and backing up a separate source copy.
+2. `occ agent import --archive FILE --name NAME` shows the destination and requests
+   consent. Send headers only. After Namespace authorization and encrypted storage
+   reservation, OCC sends HTTP 103 with one `x-occ-import-ready: reserved`. Only
+   then may the CLI transmit archive bytes. Reject URLs and server paths. Limit
+   upload, expansion, entries and retention per Installation. Check each destination volume.
+3. Before restore or database access, compare archived `runtimeVersion` with
+   OpenClaw installed in the isolated, digest-pinned Gateway image, not OCE.
+   Reject missing or unequal versions. On mismatch, show both versions. Recommend
+   a matching image or upgrading and backing up a separate source copy.
 4. Run `openclaw backup verify` offline in that image. Bind the comparison to
    the verified manifest, archive digest and image digest. Recheck these before
    restore and refuse drift. Require a complete SQLite inventory. Reject unsafe

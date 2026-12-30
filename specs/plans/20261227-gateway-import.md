@@ -12,27 +12,26 @@ rfc: ../rfcs/20261227-gateway-import.md
 
 ## Outcome and scope
 
-An operator previews a full backup, resolves credentials and creates a new
-Agent. Its first start must preserve the reviewed sessions and workspace
-without importing the old Gateway's authority. See [AC-1 through AC-3 and AC-5 through AC-6](../rfcs/20261227-gateway-import.md#acceptance-criteria).
-Attach is not part of this plan.
+Preview a full backup, resolve credentials and create a new Agent. Preserve
+reviewed sessions and workspace before first start without transferring old grants.
+See [AC-1 to AC-3 and AC-5 to AC-6](../rfcs/20261227-gateway-import.md#acceptance-criteria). Exclude Attach.
 
 ## Implementation
 
 ### 1. Check the source locally
 
-Keep the backup check, settings report, workspace review and Source enrollment
-independent of target inspection. [Defer the pre-upload check](../rfcs/20261227-gateway-import.md#pre-upload-target-inspection-deferred).
-Do not add its routes, controller work, database migrations or commissioning
-requirements. A local check leaves the runtime comparison open.
+Keep backup checks, settings reports, workspace review and Source enrollment
+independent of [deferred inspection](../rfcs/20261227-gateway-import.md#pre-upload-target-inspection-deferred). Omit its routes, controller work, migrations
+and commissioning. Compare versions during restore.
 
 ### 2. Preview a backup without creating an Agent
 
-- After destination confirmation and consent, stream from [occ](../../internal/occcli/cli.go)
-  via the [client](../../internal/occclient/client.go). Read only the archive, not live state.
-  Register the [route](../../packages/contracts/src/api/routes.ts).
-  [Agent handlers](../../apps/controller/src/http/agents.ts) check Namespace grants before
-  reading, enforce limits without `Content-Length` and audit refusals without payloads.
+- After destination confirmation and consent, [occ](../../internal/occcli/cli.go) sends headers only.
+  Register the [route](../../packages/contracts/src/api/routes.ts). [Agent handlers](../../apps/controller/src/http/agents.ts) authorize
+  Namespace access and reserve protected storage before signaling readiness.
+  Only HTTP 103 with one `x-occ-import-ready: reserved` lets the [client](../../internal/occclient/client.go) stream
+  the archive, never live state. Neither HTTP 100 nor timeout suffices. Enforce
+  limits without `Content-Length`. Audit refusals without payloads.
 - Extend [Compute](../../packages/contracts/src/drivers/compute/index.ts) for preview and initial state.
   Refuse unsupported Drivers, images and placements before upload. Run the offline
   [Kubernetes helper](../../apps/controller/src/drivers/compute/kubernetes/index.ts) without network,
@@ -218,9 +217,9 @@ stock `occ dev up` proves import. The First Agent fixture owner must:
   support, Kubernetes Compute and in-cluster PostgreSQL. Use the selected image
   for verification and restore. Require the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml),
   not administrator credentials, for provisioning.
-- For AC-6, verify the default [Installation](../../internal/occdev/kubernetes.go)
-  refuses missing storage before reading bytes. Exercise the installed allocator
-  through selected Compute. Deny pool privileges to Compute workloads, reject
+- For AC-6, the default [Installation](../../internal/occdev/kubernetes.go) must refuse missing storage before reading the body.
+  [Measure client traffic](https://github.com/openclaw/openclaw-enterprise/pull/9102): after HTTP 100 then 409, require zero archive bytes through EOF.
+  Exercise the allocator through Compute. Deny Compute pool privileges, reject
   unencrypted scratch and a second writer, and exhaust the combined quota.
   Retire before allocation, then deliver a delayed CREATE: require `NeverAllocated`.
   Lose a create reply. Separately, crash after backing creation but before
@@ -265,6 +264,8 @@ and RFC implementation status with each affected change.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30: Require zero archive bytes before reservation. Revises `96aaffdd0215`.
 
 - 2026-12-30: Specify opt-in storage ownership and proof of retirement before and after allocation. Revises `89782e7a3c61`.
 
