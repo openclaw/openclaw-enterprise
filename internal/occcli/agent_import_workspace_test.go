@@ -85,6 +85,10 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
+		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3 * factor",
+		"A | B\n--- | ---\n0<x && y>10 +\n\n- 75 % capacity",
+		"A | B\n--- | ---\n0<x && y>10 +\n+ .25E-2 *\n(2 + offset)\nNotes follow.",
+		"A | B\n--- | ---\n0<x && y>10\n\n- 2.5 GiB",
 		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n| queued |",
 		"A | B\n--- | ---\n0<x && y>10\n\n* 2\n ready | queued |",
 		"A | B\n--- | ---\n0<x && y>10 +\n1.25\n",
@@ -211,6 +215,11 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3 reminders",
+		"A | B\n--- | ---\n0<x && y>10 +\n- 3. reminders",
+		"A | B\n--- | ---\n0<x && y>10 +\n+ 95% of capacity",
+		"A | B\n--- | ---\n0<x && y>10 +\n- 24h! Check again.",
+		"A | B\n--- | ---\n0<x && y>10 +\n- 3 * factor\n<input disabled>",
 		"A | B\n--- | ---\n0<x && y>10 +\n1. Read this list",
 		"> A | B\r\n> --- | ---\r\n> 0<x && y>10 +\r\n> 21)\tRead the notes",
 		"A | B\n--- | ---\n0<x && y>10 +\n\n12) Read the notes",

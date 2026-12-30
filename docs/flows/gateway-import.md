@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/ea384ea9-8f17-4ab7-a386-9ef18dce90a7
+last_updated_session: authoring-run/851aa357-d678-4d17-aecd-506f3e7e96d1
 ---
 
 # Gateway backup check flow
@@ -175,10 +175,10 @@ Review does not select or restore any file.
   sign and at least one exponent digit. A single underscore can separate
   digits, as in `0<x && (margin >= -.12_50E+3)`. Either side of `>` or `>=`
   can contain arithmetic, calls or nested parentheses: `0<x && (elapsed + 2 > timeout)`
-  and `0<x && max(base, drift) >= budget + 2` both qualify. Both sides must be
-  complete; neither is evaluated. A complete bound may precede a spaced note
-  or a new-line bullet (`-`, `+`, `*`). A spaced call like `max (base - 1, drift)`
-  and a line like `- 2 * factor` remain arithmetic. In a note or list item,
+  and `0<x && max(base, drift) >= budget + 2` qualify without evaluation.
+  A complete bound may precede a note or bullet. A bullet supplying a missing operand
+  must finish as arithmetic: `- 3 * factor` qualifies; `- 3 reminders` does not.
+  Spaced calls remain arithmetic. In a note or list item,
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
   stars still continues a product. A note must close before another `<`.
@@ -235,6 +235,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 07:12: Require arithmetic throughout a borrowed bullet. (authoring-run/851aa357-d678-4d17-aecd-506f3e7e96d1 - d457b9b114)
 
 - 2026-12-30 06:25: Bound comparisons at row borders and list items. (authoring-run/ea384ea9-8f17-4ab7-a386-9ef18dce90a7 - 701c92737c)
 

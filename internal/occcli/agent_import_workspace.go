@@ -592,11 +592,21 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 		advance(size)
 		return true
 	}
-	skipSign := func() bool { return take("+") || take("-") }
+	wholeBound := mode == reviewWholeBound
 	// Only leading groups on the left can wrap the entire comparison.
 	// Groups opened in a call or after an infix operator must close on that side.
 	wrappers := 0
 	readSide := func(name *regexp.Regexp, left bool) bool {
+		skipSign := func() bool {
+			lineStart := bytes.ContainsAny(gap, "\r\n")
+			if !take("+") && !take("-") {
+				return false
+			}
+			if !left && lineStart && len(gap) != 0 {
+				wholeBound = true
+			}
+			return true
+		}
 		depth := 0
 		first := true
 		// A spaced note or new list item is ambiguous only after a complete
@@ -636,6 +646,9 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 				grouped := depth > 0 || wrappers > 0
 				spaced := len(gap) != 0
 				horizontal := spaced && !bytes.ContainsAny(gap, "\r\n\f")
+				if mode == reviewPairedTail && !left && !grouped && spaced && !horizontal {
+					wholeBound = false
+				}
 				if possibleProse {
 					// A separator can follow the word, as in "Review, *95%*".
 					mark := data
@@ -665,7 +678,7 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 				case left && len(data) > 0 && data[0] == '>':
 					return depth == 0
 				case take("("): // Argument list after a complete term.
-					possibleProse = mode == reviewPairedTail && !left && horizontal && (!grouped || possibleProse)
+					possibleProse = !wholeBound && !left && horizontal && (!grouped || possibleProse)
 					if !take(")") {
 						depth++
 						continue operand
@@ -696,17 +709,17 @@ func reviewExpression(data []byte, mode reviewExpressionMode) bool {
 					bullet := !left && !grouped && size == 1 && strings.ContainsRune("-+*", rune(data[0])) &&
 						bytes.ContainsAny(gap, "\r\n")
 					advance(size)
-					possibleProse = mode == reviewPairedTail && bullet && len(gap) != 0 && !bytes.ContainsAny(gap, "\r\n\f")
+					possibleProse = !wholeBound && bullet && len(gap) != 0 && !bytes.ContainsAny(gap, "\r\n\f")
 					continue operand
 				}
 			}
 		}
 	}
-	if mode == reviewWholeBound {
-		return readSide(reviewBoundName, false) && len(data) == 0
+	if mode == reviewPairedTail && !((take("&&") || take("||")) &&
+		readSide(reviewMiddleName, true) && (take(">=") || take(">"))) {
+		return false
 	}
-	return (take("&&") || take("||")) && readSide(reviewMiddleName, true) &&
-		(take(">=") || take(">")) && readSide(reviewBoundName, false)
+	return readSide(reviewBoundName, false) && (!wholeBound || len(data) == 0)
 }
 
 type reviewCell struct{ start, end int }
