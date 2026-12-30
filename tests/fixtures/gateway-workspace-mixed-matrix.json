@@ -314,6 +314,66 @@
     "parent": "copy"
   },
   {
+    "id": "quote-tail-basic",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-block",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3 *\n> factor\n>> New block",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-escaped",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(base \\| mask, 2)",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-exit",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2,\nfactor)",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-gap",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n\n> - 3",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-group",
+    "text": ">> A | B\r\n> > --- | ---\r\n>> 0<x \\|\\| y>10 +\r\n> >\r\n>> -\tmax(2,\r\n> > \toffset) *\r\n>> \tfactor\r\n> >\r\n>> Notes follow.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-markup",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n> <input disabled>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-nested",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n>\t# Notes",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-prose",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3 *\n> factor\n> reminders for the operator",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "quote-tail-sibling",
+    "text": "> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n> * 10%",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
     "id": "quoted-row",
     "text": "> | Limit | Spare | Notes |\r\n> | --- | --- | --- |\r\n> | 0<x && y>10 || fallback || (wait for disk) |",
     "expect": "copy",

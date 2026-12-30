@@ -794,22 +794,34 @@ var (
 )
 
 type reviewTableRow struct {
-	line, content, depth int
-	text                 []byte
+	line, content, depth, column, indent, boundaryColumn int
+	text                                                 []byte
 }
 
-func readReviewTableRow(data []byte, line, end int) reviewTableRow {
-	row := reviewTableRow{line: line, content: line}
+func readReviewTableRow(data []byte, line, end, enclosingDepth int) reviewTableRow {
+	row := reviewTableRow{line: line, content: line, boundaryColumn: -1}
+	column, base := 0, 0
 	for {
+		column = reviewIndentColumn(data[row.content:end], column)
 		for row.content < end && (data[row.content] == ' ' || data[row.content] == '\t') {
 			row.content++
+		}
+		row.indent = column - base
+		if row.depth == enclosingDepth {
+			row.boundaryColumn = row.indent
 		}
 		if row.content == end || data[row.content] != '>' {
 			break
 		}
 		row.depth++
 		row.content++
+		column++
+		base = column
+		if row.content < end && (data[row.content] == ' ' || data[row.content] == '\t') {
+			base++
+		}
 	}
+	row.column = column
 	row.text = bytes.TrimRight(data[row.content:end], " \t")
 	return row
 }
@@ -828,44 +840,50 @@ func (row reviewTableRow) dividerWidth() int {
 
 // Record only the backslashes that quote a pipe. Stepping over each escaped
 // byte keeps literal pairs of backslashes intact, just as in boundary scanning.
-func reviewPipeEscapes(text []byte, base int, removed []int) []int {
+func reviewPipeEscapes(text []byte, base int, edits []reviewTextEdit) []reviewTextEdit {
 	for i := 0; i+1 < len(text); i++ {
 		if text[i] == '\\' {
 			if text[i+1] == '|' {
-				removed = append(removed, base+i)
+				edits = append(edits, reviewTextEdit{base + i, base + i + 1, 0})
 			}
 			i++
 		}
 	}
-	return removed
+	return edits
 }
 
-type reviewPipeView struct {
-	text    []byte
-	removed []int
+type reviewTextEdit struct{ start, end, spaces int }
+
+type reviewTextView struct {
+	text  []byte
+	edits []reviewTextEdit
 }
 
-func reviewDecodePipes(text []byte, removed []int) reviewPipeView {
-	if len(removed) == 0 {
-		return reviewPipeView{text: text}
+func reviewProjectText(text []byte, edits []reviewTextEdit) reviewTextView {
+	if len(edits) == 0 {
+		return reviewTextView{text: text}
 	}
-	out := make([]byte, 0, len(text)-len(removed))
+	out := make([]byte, 0, len(text))
 	start := 0
-	for _, at := range removed {
-		out = append(out, text[start:at]...)
-		start = at + 1
+	for _, edit := range edits {
+		out = append(out, text[start:edit.start]...)
+		for range edit.spaces {
+			out = append(out, ' ')
+		}
+		start = edit.end
 	}
-	return reviewPipeView{append(out, text[start:]...), removed}
+	return reviewTextView{append(out, text[start:]...), edits}
 }
 
-// Each caller walks raw boundaries in order, so translation visits each escape once.
-func (v reviewPipeView) offsets() func(int) int {
-	n := 0
+func (v reviewTextView) offsets() func(int) int {
+	n, delta := 0, 0
 	return func(raw int) int {
-		for n < len(v.removed) && v.removed[n] < raw {
+		for n < len(v.edits) && v.edits[n].end <= raw {
+			edit := v.edits[n]
+			delta += edit.spaces - (edit.end - edit.start)
 			n++
 		}
-		return raw - n
+		return raw + delta
 	}
 }
 
@@ -958,7 +976,7 @@ func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([
 					kind = missingTerm
 				case bytes.ContainsRune(after, '<'):
 					kind = newField
-				case !reviewExpression(reviewDecodePipes(after, reviewPipeEscapes(after, 0, nil)).text, reviewWholeBound, -1):
+				case !reviewExpression(reviewProjectText(after, reviewPipeEscapes(after, 0, nil)).text, reviewWholeBound, -1):
 					kind = notBound
 				}
 			}
@@ -1055,36 +1073,38 @@ func scanUnprojectedLine(text []byte, depth int) (int, int) {
 	return depth, firstSeparator
 }
 
-// Project only confirmed table rows. Keep offsets for the original markup scan.
-func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
+func reviewTableCells(data []byte) ([]reviewCell, reviewTextView) {
 	var cells []reviewCell
-	var quoted []byte
-	var removed []int
-	projectRow := func(row reviewTableRow) {
-		removed = reviewPipeEscapes(row.text, row.content, removed)
-		if row.depth != 0 {
-			if quoted == nil {
-				quoted = bytes.Clone(data)
-			}
-			for i := row.line; i < row.content; i++ {
-				quoted[i] = ' '
+	var edits []reviewTextEdit
+	projectQuote := func(row reviewTableRow) {
+		if row.depth == 0 || len(edits) != 0 && edits[len(edits)-1].end > row.line {
+			return
+		}
+		edits = append(edits, reviewTextEdit{row.line, row.content, row.indent})
+		if reviewTableBullet.Match(row.text) {
+			rest := row.text[1:]
+			padding := rest[:len(rest)-len(bytes.TrimLeft(rest, " \t"))]
+			if bytes.IndexByte(padding, '\t') >= 0 {
+				start := row.content + 1
+				width := reviewIndentColumn(padding, row.column+1) - (row.column + 1)
+				edits = append(edits, reviewTextEdit{start, start + len(padding), width})
 			}
 		}
 	}
+	projectRow := func(row reviewTableRow) {
+		projectQuote(row)
+		edits = reviewPipeEscapes(row.text, row.content, edits)
+	}
 	begin := 0
-	cut := func(end, next int) {
+	cut := func(end, next, nextColumn int) {
 		if bytes.IndexByte(data[begin:end], '<') >= 0 {
-			nextColumn := -1
-			if end < len(data) && end > 0 && (data[end-1] == '\n' || data[end-1] == '\r') {
-				nextColumn = reviewIndentColumn(data[end:], 0)
-			}
 			cells = append(cells, reviewCell{begin, end, nextColumn})
 		}
 		begin = next
 	}
 	cutPipes := func(pipes []int) {
 		for _, at := range pipes {
-			cut(at, at+1)
+			cut(at, at+1, -1)
 		}
 	}
 	var prev reviewTableRow
@@ -1111,36 +1131,41 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 				next++
 			}
 		}
-		row := readReviewTableRow(data, line, end)
+		row := readReviewTableRow(data, line, end, prev.depth)
 		tag := bytes.LastIndexByte(row.text, '<')
-		if width != 0 && row.depth != prev.depth {
-			cut(line, line)
-			width = 0
+		if (width != 0 || pendingCell) && row.depth != prev.depth {
+			cut(line, line, row.boundaryColumn)
+			width, pendingCell = 0, false
 		}
 		if width == 0 {
 			if w := row.dividerWidth(); w != 0 && prev.depth == row.depth {
 				pipes, columns := prev.boundaries(w, false, false)
 				if columns == w && (len(pipes) != 0 || bytes.ContainsRune(row.text, '|')) {
-					cut(prev.line, prev.line)
+					cut(prev.line, prev.line, prev.boundaryColumn)
 					projectRow(prev)
 					cutPipes(pipes)
-					cut(line, next)
+					cut(line, next, row.boundaryColumn)
 					width, pendingCell = w, false
 				}
 			}
 			if pendingCell {
 				var firstSeparator int
 				groupDepth, firstSeparator = scanUnprojectedLine(row.text, groupDepth)
-				if row.depth != 0 || row.startsBlock() || row.startsNewRow(tag, firstSeparator, false) {
-					cut(line, line)
+				if row.startsBlock() || row.startsNewRow(tag, firstSeparator, false) {
+					cut(line, line, row.boundaryColumn)
 					pendingCell = false
+				} else {
+					projectQuote(row)
 				}
 			}
-		} else if row.startsBlock() || row.depth != 0 && len(row.text) == 0 {
-			cut(line, line)
+		} else if row.startsBlock() {
+			cut(line, line, row.boundaryColumn)
 			width = 0
 		} else if len(row.text) == 0 {
 			leaveRows(line)
+			if pendingCell {
+				projectQuote(row)
+			}
 		} else {
 			openCell := row.startsOr() && lastTag >= begin
 			pipes, _ := row.boundaries(width, openCell && reviewBeforeOr.Match(prev.text), openCell)
@@ -1149,13 +1174,12 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 				firstSeparator = pipes[0] - row.content
 			}
 			if row.startsNewRow(tag, firstSeparator, true) {
-				cut(line, line)
+				cut(line, line, row.boundaryColumn)
 			}
 			if reviewTableBullet.Match(row.text) {
-				if row.depth == 0 {
-					leaveRows(end)
-				} else {
-					width = 0
+				leaveRows(end)
+				if pendingCell {
+					projectQuote(row)
 				}
 			} else {
 				cutPipes(pipes)
@@ -1168,11 +1192,8 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 		prev = row
 		line = next
 	}
-	cut(len(data), len(data))
-	if quoted != nil {
-		data = quoted
-	}
-	view := reviewDecodePipes(data, removed)
+	cut(len(data), len(data), -1)
+	view := reviewProjectText(data, edits)
 	offset := view.offsets()
 	for i, cell := range cells {
 		cells[i].start, cells[i].end = offset(cell.start), offset(cell.end)
@@ -1187,7 +1208,7 @@ func hasReviewMarkup(data []byte) bool {
 	var seen []bool
 	var cells []reviewCell
 	start := bytes.IndexByte(data, '<')
-	expression := reviewPipeView{text: data}
+	expression := reviewTextView{text: data}
 	if start >= 0 && bytes.IndexByte(data, '|') >= 0 {
 		cells, expression = reviewTableCells(data)
 	}

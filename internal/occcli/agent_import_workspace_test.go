@@ -85,6 +85,11 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
 	for _, input := range []string{
 		"Apply both limits: 0<x && y>10.",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3",
+		">> A | B\r\n> > --- | ---\r\n>> 0<x \\|\\| y>10 +\r\n> >\r\n>> -\tmax(2,\r\n> > \toffset) *\r\n>> \tfactor\r\n> >\r\n>> Notes follow.",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n> # Notes",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n>   -\t3\n>\n>      Notes.",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n> + 10%",
 		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n# Next\nNotes follow.",
 		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n  * max(2,\n    factor)\n\nNotes follow.",
 		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n- Read the notes",
@@ -222,6 +227,13 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3 *\n> - 2",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n>   + 10%",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n>   > Notes",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3\n>\t# Notes",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> -\t3\n>   # Notes",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - max(2,\n>> factor)",
+		"> A | B\n> --- | ---\n> 0<x && y>10 +\n> - 3 \\| mask",
 		"A | B\n--- | ---\n0<x && y>10 +\n+ .25E-2 *\n(2 + offset)\nNotes follow.",
 		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\nreminders for the operator",
 		"> A | B\r\n> --- | ---\r\n> 0<x && y>10 +\r\n>\r\n> - 3\r\n>   reminders",
