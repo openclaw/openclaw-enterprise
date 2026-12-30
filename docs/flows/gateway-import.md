@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/dc6b71cf-3f35-4ff2-96b1-6106c3d733c5
+last_updated_session: authoring-run/05e03579-1b2a-4b2d-9191-03c0a984f502
 ---
 
 # Gateway backup check flow
@@ -167,17 +167,18 @@ Review does not select or restore any file.
   (TAB), carriage return (CR) and line feed (LF). It omits a document or
   bootstrap file containing any other C0 control, DEL, a C1 control or a
   Unicode format character (`Cf`).
-- Under `docs/` and `memory/`, allow comparisons (`latency < 20 ms`) and paired bounds
-  with `&&` or `||` and `>` or `>=` (`0<x && y>=10`). Names may start with digits
-  (`12_items`, `1east`). Signed decimals allow leading points, single underscores
-  between digits and signed or unsigned `e`/`E` exponents (`-.12_50E+3`).
-  Either side accepts arithmetic, calls and nested groups (`0<x && max(base, drift) >= budget + 2`).
-  Plain operands stay within one paragraph or heading at one quote depth.
-  Signed numbers can continue across lines, not blank paragraphs. Numbered markers are not operands.
-  Borrowed list items must complete before siblings, new blocks or outdents after blanks,
-  including unindented continuations. Spaced calls remain arithmetic.
-  Paired stars mark prose (`Check *95%*, then **24h**.`); attached factors multiply.
-  Notes close before another `<`.
+- Under `docs/` and `memory/`, review accepts comparisons (`latency < 20 ms`) and
+  paired bounds with `&&` or `||` and `>` or `>=`. Either side accepts arithmetic,
+  spaced calls, nested groups, digit-leading names and signed decimals
+  with digit separators and exponents (`-.12_50E+3`).
+  Operands cannot cross paragraphs, headings or quote depths. A paragraph ends
+  at a blank or an immediate underline of one or more matching hyphens or equals
+  signs, indented up to three spaces inside its container. Four spaces can
+  continue prose but start code at a block boundary. Indented code and simple
+  one-line link definitions cannot supply operands to the next paragraph.
+  Signed numbers may wrap. Ordered markers are not operands. Borrowed list
+  expressions must finish before siblings, new blocks or outdents after blanks.
+  Paired stars mark prose; attached factors multiply. Notes close before another `<`.
   Match header/divider widths and quote depths; trailing cells are optional.
   Row borders end cells before grouping. Outside rows, a leading pipe in an open group
   needs another unpaired row-level delimiter. Same-depth continuations retain indentation,
@@ -187,17 +188,15 @@ Review does not select or restore any file.
   after operators or argument separators, before fields containing `<`, then before
   incomplete bounds. Preserve grouped and continued OR when possible. Break ties
   from the right; if none fit, use single pipes.
-  Start names with a letter or digit. Allow letters, digits, spaces, underscores and
-  hyphens before the `.md` or `.txt` suffix. Limit filename stems to 96 characters
-  and directory names to 255 bytes. Omit reserved stems or directory names below
-  `docs/` or `memory/`, including case variants of `claude` and `gemini`.
-  Review excludes nested instructions, executables, tags, declarations,
+  Names start with a letter or digit and allow spaces, underscores and hyphens.
+  Limit `.md` and `.txt` stems to 96 characters and directory names to 255 bytes.
+  Omit reserved stems and directories case-insensitively, including `claude` and
+  `gemini`. Review excludes nested instructions, executables, tags, declarations,
   comments, processing instructions, angle-bracket autolinks and fenced code.
-  A tag can contain boolean attributes or attributes with quoted or unquoted
-  values. Punctuation in an attribute name, as in `<input @change="refresh">`,
-  does not make the tag plain text. Review does not infer sensitivity from names.
-  For `docs/notes/week 1.md` it proposes `imported/notes/week 1.md`. A second
-  file at `memory/notes/week 1.md` would cause a conflict.
+  Tags may contain boolean attributes, quoted or unquoted values and punctuation
+  in attribute names. Review does not infer sensitivity from names.
+  Both `docs/notes/week 1.md` and `memory/notes/week 1.md` would target
+  `imported/notes/week 1.md`; review rejects that conflict.
 
 ## Debugging and Verification
 
@@ -230,6 +229,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 22:23: Recognize short underlined headings and keep operands within their block. (authoring-run/05e03579-1b2a-4b2d-9191-03c0a984f502 - abbbdf9815)
 
 - 2026-12-30 21:27: Bound comparisons in plain paragraphs and quotes. (authoring-run/dc6b71cf-3f35-4ff2-96b1-6106c3d733c5 - 3d1ad8389f)
 

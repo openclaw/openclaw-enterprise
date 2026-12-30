@@ -227,5 +227,137 @@
     "id": "quote-first",
     "text": "0<x && elapsed > timeout\n- “Check disk,” then retry.\n",
     "expect": "copy"
+  },
+  {
+    "id": "setext-arithmetic",
+    "text": "0<x && y>10\n- -2",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-atx",
+    "text": "# 0<x && y>10\n--",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-blank",
+    "text": "0<x && y>10 +\n\n-\n  2",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-code-end",
+    "text": "    Measure 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-code-wrap",
+    "text": "0<x && y>10 +\n\t2",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-dangling",
+    "text": "0<x && y>10 +\n-\n  2",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-definition-prose",
+    "text": "Notes\n[limit]: notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-definition",
+    "text": "[limit]: notes.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-double-eof",
+    "text": "0<x && y>10\n--",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-equals-indent",
+    "text": "0<x && y>10\n    ==",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-equals",
+    "text": "0<x && y>10\n   =\t",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-fence",
+    "text": "0<x && y>10\n--\n~~~\nnotes\n~~~",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-hyphen-indent",
+    "text": "0<x && y>10\n\t---",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-list-body",
+    "text": "1. 0<x && y>10\n   --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-list-lazy",
+    "text": "1. 0<x && y>10\n--",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-markup",
+    "text": "0<x && y>10\n--\n\n<details open>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-quote-exit",
+    "text": "> 0<x && y>10 +\n--\n  2",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-quote",
+    "text": ">> 0<x && y>10\r\n> >    -- \t\r\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-single",
+    "text": "0<x && y>10\n-\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-table-body",
+    "text": "A | B\n--- | ---\n0<x && y>10\n--",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-table-divider",
+    "text": "0<x \\|\\| y>10 |\n--",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-thematic",
+    "text": "0<x && y>10\n- - -",
+    "expect": "copy",
+    "parent": "copy"
   }
 ]

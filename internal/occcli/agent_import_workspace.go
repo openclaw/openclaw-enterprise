@@ -788,7 +788,9 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 type reviewSpan struct{ start, end, nextBlockColumn int }
 
 var (
-	reviewTableBlock   = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\x60{3}|~{3}|=+$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
+	reviewTableBlock   = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\x60{3}|~{3}|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
+	reviewSetext       = regexp.MustCompile(`^(?:-+|=+)$`)
+	reviewDefinition   = regexp.MustCompile(`^\[(?:\\.|[^\[\]\\])+\]:[ \t]*(?:<[^<>]*>|[^ \t()<>]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?$`)
 	reviewOrderedItem  = regexp.MustCompile(`^[0-9]{1,9}[.)](?:[ \t\r\n]|$)`)
 	reviewWordBullet   = regexp.MustCompile(`^[-+*][ \t]+[\pL_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?[ \t]+[\pL_]`)
 	reviewTableBullet  = regexp.MustCompile(`^[-+*](?:[ \t]|$)`)
@@ -799,6 +801,8 @@ var (
 type reviewTableRow struct {
 	line, content, depth, column, indent, boundaryColumn int
 	text                                                 []byte
+	paragraph, standalone, code                          bool
+	itemColumn                                           int
 }
 
 func readReviewTableRow(data []byte, line, end, enclosingDepth int) reviewTableRow {
@@ -813,7 +817,7 @@ func readReviewTableRow(data []byte, line, end, enclosingDepth int) reviewTableR
 		if row.depth == enclosingDepth {
 			row.boundaryColumn = row.indent
 		}
-		if row.content == end || data[row.content] != '>' {
+		if row.content == end || row.indent >= 4 || data[row.content] != '>' {
 			break
 		}
 		row.depth++
@@ -1041,11 +1045,44 @@ func (row reviewTableRow) boundaries(runs []reviewPipeRun, width int, continuesN
 	return pipes, columns
 }
 
-func (row reviewTableRow) blockStart() (int, bool) {
-	if marker := reviewOrderedItem.FindIndex(row.text); marker != nil {
-		return row.content + marker[1], true
+func (row *reviewTableRow) blockStart(prev reviewTableRow, table bool) (int, bool) {
+	paragraph := prev.paragraph && prev.depth == row.depth
+	indent := row.indent
+	if paragraph && indent >= prev.itemColumn {
+		indent -= prev.itemColumn
 	}
-	return row.line, reviewTableBlock.Match(row.text) || reviewWordBullet.Match(row.text)
+	row.code = !table && !paragraph && indent >= 4 && len(row.text) != 0
+	row.standalone = indent < 4 && (reviewTableBlock.Match(row.text) ||
+		paragraph && row.indent >= prev.itemColumn && reviewSetext.Match(row.text) ||
+		!table && !paragraph && reviewDefinition.Match(row.text))
+	boundary := row.standalone || prev.standalone || row.code != prev.code
+	if row.standalone || row.code || len(row.text) == 0 {
+		return row.line, boundary
+	}
+
+	marker := reviewOrderedItem.FindIndex(row.text)
+	ordered := marker != nil
+	if !ordered && reviewTableBullet.Match(row.text) {
+		marker = []int{0, 1}
+	}
+	wordItem := reviewWordBullet.Match(row.text)
+	row.paragraph = !table || ordered || wordItem
+	if paragraph {
+		row.itemColumn = prev.itemColumn
+	}
+	if marker != nil {
+		n := marker[1]
+		if ordered && (row.text[n-1] == ' ' || row.text[n-1] == '\t') {
+			n--
+		}
+		padding := reviewIndentColumn(row.text[n:], row.column+n) - row.column - n
+		row.paragraph = row.paragraph && n < len(row.text) && padding <= 4
+		row.itemColumn = row.indent + n + padding
+		if ordered {
+			return row.content + marker[1], true
+		}
+	}
+	return row.line, boundary || wordItem
 }
 
 func (row reviewTableRow) startsOr() bool {
@@ -1142,7 +1179,7 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 			cut(line, line, row.boundaryColumn)
 			width, pendingCell = 0, false
 		}
-		if mayHaveTable && width == 0 {
+		if mayHaveTable && width == 0 && prev.paragraph && row.indent >= prev.itemColumn && row.indent-prev.itemColumn < 4 {
 			if w := row.dividerWidth(); w != 0 && prev.depth == row.depth {
 				runs, _ := reviewLinePipes(prev.text, 0, false)
 				pipes, columns := prev.boundaries(runs, w, false, false)
@@ -1162,9 +1199,9 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 		afterBlank := len(prev.text) == 0 && len(row.text) != 0
 		tableContinuation := pendingCell && (reviewTableBullet.Match(row.text) ||
 			groupDepth > 0 && (bytes.HasPrefix(row.text, []byte("|")) || bytes.HasPrefix(row.text, []byte(`\|`))))
-		content, block := row.blockStart()
-		if block || afterBlank && !tableContinuation ||
-			width == 0 && !pendingCell && reviewTableBlock.Match(prev.text) {
+		table := (width != 0 || pendingCell) && (!afterBlank || tableContinuation)
+		content, block := row.blockStart(prev, table)
+		if block || afterBlank && !tableContinuation {
 			cut(line, content, row.boundaryColumn)
 			width, pendingCell = 0, false
 		} else if width != 0 || pendingCell {
