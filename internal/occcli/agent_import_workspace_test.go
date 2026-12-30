@@ -90,7 +90,8 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n- Read the notes",
 		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3 * factor",
 		"A | B\n--- | ---\n0<x && y>10 +\n\n- 75 % capacity",
-		"A | B\n--- | ---\n0<x && y>10 +\n+ .25E-2 *\n(2 + offset)\nNotes follow.",
+		"A | B\n--- | ---\n0<x && y>10 +\n+ .25E-2 *\n(2 + offset)\n\nNotes follow.",
+		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\n\nreminders for the operator",
 		"A | B\n--- | ---\n0<x && y>10\n\n- 2.5 GiB",
 		"A | B\n--- | ---\n0<x && y>10\n\n+ 2 * 3\n\n| queued |",
 		"A | B\n--- | ---\n0<x && y>10\n\n* 2\n ready | queued |",
@@ -221,6 +222,8 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	}
 	for _, input := range []string{
 		"0<x && y>10. Form: <input [name]=summary>",
+		"A | B\n--- | ---\n0<x && y>10 +\n+ .25E-2 *\n(2 + offset)\nNotes follow.",
+		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\nreminders for the operator",
 		"> A | B\r\n> --- | ---\r\n> 0<x && y>10 +\r\n>\r\n> - 3\r\n>   reminders",
 		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n  reminders for the operator",
 		"A | B\n--- | ---\n0<x && y>10 +\n\n- 3\n\n  > Read the notes",

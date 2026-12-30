@@ -577,16 +577,32 @@ func reviewIndentColumn(data []byte, column int) int {
 	return column
 }
 
-func reviewGapLine(gap []byte) (int, bool) {
-	last := bytes.LastIndexAny(gap, "\r\n")
-	if last < 0 {
-		return -1, false
+func reviewBorrowedItemSize(data []byte, column int) int {
+	if tag := bytes.IndexByte(data, '<'); tag >= 0 {
+		data = data[:tag+1]
 	}
-	indent := reviewIndentColumn(gap[last+1:], 0)
-	if last > 0 && gap[last] == '\n' && gap[last-1] == '\r' {
-		last--
+	afterBlank := false
+	for start := 0; start < len(data); {
+		end := len(data)
+		if n := bytes.IndexAny(data[start:], "\r\n"); n >= 0 {
+			end = start + n
+		}
+		if start != 0 {
+			line := data[start:end]
+			body := bytes.TrimLeft(line, " \t")
+			if len(body) != 0 && reviewIndentColumn(line, 0) < column &&
+				(afterBlank || body[0] == '>' || reviewTableBlock.Match(body) ||
+					reviewTableBullet.Match(body) || reviewOrderedItem.Match(body)) {
+				return start
+			}
+			afterBlank = len(body) == 0
+		}
+		start = end + 1
+		if start < len(data) && data[end] == '\r' && data[start] == '\n' {
+			start++
+		}
 	}
-	return indent, bytes.ContainsAny(gap[:last], "\r\n")
+	return len(data)
 }
 
 // Read just the tokens that distinguish a paired comparison from a start
@@ -598,50 +614,30 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 	// Markdown list starts on a new line. Failed matches leave it untouched.
 	var gap []byte
 	itemColumn, lineColumn := 0, -1
-	var blank, outdentedMath bool
-	atItemBoundary := func(complete bool) bool {
-		if len(data) == 0 || itemColumn == 0 || lineColumn < 0 || lineColumn >= itemColumn {
-			return false
-		}
-		if blank || complete && outdentedMath {
-			return true
-		}
-		line := data
-		if end := bytes.IndexAny(line, "\r\n"); end >= 0 {
-			line = line[:end]
-		}
-		return reviewTableBlock.Match(line) || bytes.HasPrefix(line, []byte(">"))
-	}
-	advance := func(size int) bool {
-		if size != 0 && itemColumn != 0 && lineColumn >= 0 {
-			if atItemBoundary(false) {
-				return false
-			}
-			outdentedMath = lineColumn < itemColumn
-		}
+	advance := func(size int) {
 		rest := data[size:]
 		data = bytes.TrimLeft(rest, space)
 		gap = rest[:len(rest)-len(data)]
-		lineColumn, blank = reviewGapLine(gap)
-		if lineColumn >= 0 && lineColumn < itemColumn && reviewSiblingMarker(data) {
-			data = data[:0]
-			nextBlockColumn = lineColumn
+		lineColumn = -1
+		if last := bytes.LastIndexAny(gap, "\r\n"); last >= 0 {
+			lineColumn = reviewIndentColumn(gap[last+1:], 0)
 		}
-		return true
 	}
 	advance(0)
 	take := func(token string) bool {
 		if !bytes.HasPrefix(data, []byte(token)) {
 			return false
 		}
-		return advance(len(token))
+		advance(len(token))
+		return true
 	}
 	term := func(name *regexp.Regexp) bool {
 		size := reviewOperandSize(data, name)
 		if size == 0 {
 			return false
 		}
-		return advance(size)
+		advance(size)
+		return true
 	}
 	wholeBound := func() bool { return mode == reviewWholeBound || itemColumn != 0 }
 	// Only leading groups on the left can wrap the entire comparison.
@@ -660,9 +656,7 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 				return true
 			}
 			markerColumn := lineColumn
-			if !advance(1) {
-				return false
-			}
+			advance(1)
 			possibleProse = false
 			if !left && mode == reviewPairedTail && itemColumn == 0 && markerColumn >= 0 && len(gap) != 0 {
 				padding := reviewIndentColumn(gap, markerColumn+1) - markerColumn - 1
@@ -670,8 +664,13 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 					padding = 1
 				}
 				itemColumn = markerColumn + 1 + padding
-				outdentedMath = false
-				return lineColumn < 0 || lineColumn >= itemColumn
+				if lineColumn >= 0 && lineColumn < itemColumn {
+					return false
+				}
+				if end := reviewBorrowedItemSize(data, itemColumn); end < len(data) {
+					data = data[:end]
+					nextBlockColumn = -1
+				}
 			}
 			return true
 		}
@@ -709,9 +708,6 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 				grouped := depth > 0 || wrappers > 0
 				spaced := len(gap) != 0
 				horizontal := spaced && !bytes.ContainsAny(gap, "\r\n\f")
-				if !grouped && atItemBoundary(true) {
-					itemColumn = 0
-				}
 				if possibleProse {
 					// A separator can follow the word, as in "Review, *95%*".
 					mark := data
@@ -771,9 +767,7 @@ func reviewExpression(data []byte, mode reviewExpressionMode, nextBlockColumn in
 					// on the expression path, including malformed ones.
 					bullet := !left && !grouped && size == 1 && strings.ContainsRune("-+*", rune(data[0])) &&
 						bytes.ContainsAny(gap, "\r\n")
-					if !advance(size) {
-						return false
-					}
+					advance(size)
 					possibleProse = !wholeBound() && bullet && len(gap) != 0 && !bytes.ContainsAny(gap, "\r\n\f")
 					continue operand
 				}
@@ -1017,13 +1011,6 @@ func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([
 		}
 	}
 	return pipes, columns
-}
-
-func reviewSiblingMarker(data []byte) bool {
-	if end := bytes.IndexAny(data, "\r\n"); end >= 0 {
-		data = data[:end]
-	}
-	return reviewOrderedItem.Match(data) || reviewTableBullet.Match(data) && !reviewTableBlock.Match(data)
 }
 
 func (row reviewTableRow) startsBlock() bool {

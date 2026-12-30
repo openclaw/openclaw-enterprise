@@ -266,6 +266,54 @@
     "expect": "omit"
   },
   {
+    "id": "paragraph-call",
+    "text": "A | B\r\n--- | ---\r\n0<x && y>10 +\r\n\r\n-\tmax(3,\r\nfactor) *\r\nscale\r\noperator notes",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "paragraph-dangling",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor +\n\nanother",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "paragraph-factor-blank",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\n\nreminders for the operator",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "paragraph-factor",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\nreminders for the operator",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "paragraph-group-blank",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n+ .25E-2 *\n(2 + offset)\n\nNotes follow.",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "paragraph-group",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n+ .25E-2 *\n(2 + offset)\nNotes follow.",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "paragraph-nested",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\n\n\treminders for the operator",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "paragraph-quote",
+    "text": "A | B\n--- | ---\n0<x && y>10 +\n\n- 3 *\nfactor\n> Notes follow.",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
     "id": "quoted-row",
     "text": "> | Limit | Spare | Notes |\r\n> | --- | --- | --- |\r\n> | 0<x && y>10 || fallback || (wait for disk) |",
     "expect": "copy",

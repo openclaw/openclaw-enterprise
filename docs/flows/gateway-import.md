@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/dd9dfb63-18fb-41d2-a996-a37c32db364b
+last_updated_session: authoring-run/06c9a68d-663a-47eb-b214-9cad26f8e67b
 ---
 
 # Gateway backup check flow
@@ -169,15 +169,13 @@ Review does not select or restore any file.
   Unicode format character (`Cf`).
 - Under `docs/` and `memory/`, regular Markdown and text files can contain
   numeric data and comparisons such as `latency < 20 ms` or `0<x && y>=10`.
-  Paired bounds can use `&&` or `||`, with either `>` or `>=`. Review
-  recognizes complete names that start with digits, such as `12_items` and `1east`.
-  A signed decimal can start with a point and use `e` or `E` with an optional
-  sign and at least one exponent digit. A single underscore can separate
-  digits, as in `0<x && (margin >= -.12_50E+3)`. Either side of `>` or `>=`
-  can contain arithmetic, calls or nested parentheses: `0<x && (elapsed + 2 > timeout)`
-  and `0<x && max(base, drift) >= budget + 2` qualify without evaluation.
-  A borrowed operand must be arithmetic through its item. Indentation continues across
-  blanks; a sibling or outdented paragraph after a blank is separate.
+  Paired bounds accept `&&` or `||` with `>` or `>=`. Names can start with digits
+  (`12_items`, `1east`). Signed decimals allow a leading point, single underscores
+  between digits, and `e` or `E` with optionally signed exponent digits
+  (`-.12_50E+3`). Either side can contain arithmetic, calls and nested parentheses
+  without evaluation: `0<x && (elapsed + 2 > timeout)` or `0<x && max(base, drift) >= budget + 2`.
+  A borrowed operand must be arithmetic through its item, including unindented continuation
+  lines. A sibling, new block or blank followed by an outdent ends the item.
   Spaced calls remain arithmetic. In a note or list item,
   matching runs of stars can mark words or quantities on the same line:
   `Check *95%*, then **24h**.` A factor or call attached to the closing
@@ -235,6 +233,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 14:49: Bound borrowed arithmetic to its paragraph. (authoring-run/06c9a68d-663a-47eb-b214-9cad26f8e67b - 38817e8a53)
 
 - 2026-12-30 09:11: End borrowed arithmetic before a sibling marker. (authoring-run/dd9dfb63-18fb-41d2-a996-a37c32db364b - 39f0b9ba4a)
 
