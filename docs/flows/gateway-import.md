@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
-updated: "2026-12-29"
-last_updated_session: authoring-run/e7dd05a4-6900-47b7-92a1-d7860deff253
+updated: "2026-12-30"
+last_updated_session: authoring-run/165aaa23-d594-4845-bdc8-7c820e0e8283
 ---
 
 # Gateway backup check flow
@@ -26,6 +26,7 @@ graph TD
   Verify -->|Settings| Validate["Validate unsaved draft"]
   Verify -->|Existing Source| Reuse["Check ready Source"]
   Verify -->|Enrollment| Enroll["Confirm fresh key; save receipt before registration"]
+  Enroll --> Recovery
   Start -->|Upload| Upload["Verify private copy; end preparation timeout"]
   Upload --> Consent["Confirm target and digest before transfer"]
   Start -->|Apply| Apply["Review omissions and activations; save receipt"]
@@ -87,21 +88,21 @@ The sole main Agent’s default workspace must lie within the state asset. `inte
 
 ### 5. Prepare credentials without restoring old settings
 
-`internal/occcli/agent_import_source.go:importOpenAISource` requires explicit origin and Namespace, Dedicated Proxy delivery and the OpenAI preset. Enrollment refuses readable same-name Sources. Read only the verified manifest, not config or sign-ins. Clean up before prompting or returning a Source ID.
+`internal/occcli/agent_import_source.go:importOpenAISource` requires explicit origin and Namespace, Dedicated Proxy delivery and the OpenAI preset. It refuses readable same-name Sources and cleans up after reading the verified manifest, before prompting or returning an ID.
 
-`internal/occcli/agent_import_source.go:enrollImportOpenAI` takes a fresh project key without echo, editing or trimming. It rejects controls (including tabs), invalid UTF-8 and oversized input. Only a valid key triggers a fresh confirmation phrase; echo stays off. Blank input, mismatch or cancellation creates neither receipt nor Source.
+`internal/occcli/agent_import_source.go:enrollImportOpenAI` reads an untrimmed fresh project key without echo or editing. Controls (including tabs), invalid UTF-8 and oversized input stop confirmation. Blank input, mismatch or cancellation creates neither receipt nor Source.
 
-After confirmation the CLI restores the terminal, exclusively creates a private attempt receipt and syncs file and directory. `internal/occclient/client.go:CreateCredentialSource` posts once without redirects, using the built-in OpenAI preset and no Template. Before TokenService custody, `packages/occ/src/managed-credential-sources.ts:enrollManagedCredentialSource` rechecks Create. Success must identify the named ready static Source in the selected Namespace.
+After hidden confirmation, restore the terminal, exclusively create the private receipt and sync file and directory. `internal/occclient/client.go:CreateCredentialSource` posts once without redirects, using the built-in OpenAI preset and no Template. Before TokenService custody, `packages/occ/src/managed-credential-sources.ts:enrollManagedCredentialSource` rechecks Create. Check the Source’s name, Namespace and ready static preset; sync its ID to the receipt. If stdout fails, stderr gives that ID. Keep the receipt; do not enroll again.
 
 `internal/occcli/agent_import_source.go:importSourceRefusal` recognizes exact OCC responses: named grant/Namespace denial (`denied`: review IAM) or service-key HTTP 401 (`unauthenticated`: obtain a new key). Other failures leave custody unknown; retain the receipt without retrying.
 
-`internal/occclient/client.go:GetCredentialSource` checks existing Source metadata without retrieving the key. Neither path authorizes binding, validates the provider key or compares image versions.
+`internal/occclient/client.go:GetCredentialSource` reads metadata, not the key. Neither path authorizes binding, validates keys or compares images.
 
 ### 6. Consent to preview, Apply or resume
 
-The CLI ends the preparation timeout before consent. After private copy verification, confirm target and digest with the fresh `UPLOAD` phrase. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes, not 100 or timeouts (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
+After private copy verification, end the preparation timeout. Confirm target and digest with a fresh `UPLOAD` phrase. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
 
-`internal/occcli/agent_import_remote.go:remoteGatewayImport` validates the 201 envelope, inventory, Namespace, target and archive digest before retaining the ID. Stdout or cleanup failure exits nonzero: inspect stderr’s GET route as the initiator; do not upload again.
+`internal/occcli/agent_import_remote.go:remoteGatewayImport` retains the ID only for a matching 201 envelope, inventory, Namespace, target and archive digest. Relative NFC paths allow 1,024 code points, including omit-only entries; hash original bytes. Stdout or cleanup failure exits nonzero. Inspect stderr’s GET route as the initiator; do not reupload.
 
 Apply shows owned inventory and history omissions; Enter omits. `internal/occcli/agent_import_apply.go:verifiedImportInstructions` verifies archive digest, [declared JSON includes](#3-validate-an-unsaved-agent), default workspace ownership and selected file metadata, bytes and digests. Review quoted text; confirm `ACTIVATE` per file, then `APPLY`, with fresh phrases. Cancellation or expiry stops submission. Restore the terminal; save the bound receipt before posting.
 
@@ -117,18 +118,18 @@ Keep the original receipt; resume unconfirmed requests. After a matching 202, th
 
 ## Debugging and Verification
 
-With the stock verifier on `PATH`, set `archive` to the absolute path of a full stock SQLite backup:
+Set `archive` to the full stock SQLite backup’s absolute path; put the verifier on `PATH`:
 
 ```sh
 go test -tags=stockbackup ./internal/occcli -run '^TestImportSnapshotStockCancellation$' -count=1 -args -stock-backup "$archive"
 ```
 
-The test cancels after successful inspection and checks for empty staging; it does not interrupt removal.
+Cancellation follows inspection; expect empty staging. Removal is not interrupted.
 
 - Missing Dedicated support: inspect `occ installation get -o json`.
 - `404 NOT_FOUND` with `--source-id`: check Namespace, ID and operate access. Missing and inaccessible Sources look alike.
 - Run `openclaw backup verify` privately. Do not publish raw diagnostics. Success proves neither workspace completeness nor session usability.
-- The [OpenShell Source case](../testing/openshell.md) verifies enrollment independently. Qualify preview refusals with the server route installed. Fixed OCC responses distinguish missing durable storage, unsupported managed mode and unavailable protected staging or restore. Unrecognized backend text is not a remedy.
+- The [OpenShell Source case](../testing/openshell.md) checks enrollment independently. With the preview route installed, fixed refusals distinguish missing durable storage, unsupported managed mode and unavailable protected staging or restore. Ignore arbitrary backend text.
 
 ## Related docs
 
@@ -140,6 +141,8 @@ The test cancels after successful inspection and checks for empty staging; it do
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 00:27: Recover confirmed Source output; count preview path code points. (authoring-run/165aaa23-d594-4845-bdc8-7c820e0e8283 - 0e315e8e73173c80eb3d57a4301c855643e45536)
 
 - 2026-12-29 22:11: Read escaped pipes as operators only in confirmed table cells. (authoring-run/e7dd05a4-6900-47b7-92a1-d7860deff253 - 5773be6de8)
 

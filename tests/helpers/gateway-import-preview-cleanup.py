@@ -24,6 +24,21 @@ apply_cases = ("include-activate", "include-decline", "include-decline-apply", "
                "apply-name-conflict")
 
 
+# Each component fits a POSIX filename. The complete NFC path is 1,024 code
+# points, but exceeds 1,024 UTF-16 units as well as 1,024 UTF-8 bytes.
+limit_path = "/".join(["é🦊" * 31 + "x"] * 16) + "z"
+path_cases = {
+    "preview-path-nfc-limit": limit_path,
+    # NFC, unlike Stream-Safe Text Format, permits these marks without a joiner.
+    "preview-path-long-nfc-segment": "excluded/q" + "\u0305" * 31,
+    "preview-path-over-limit": limit_path + "x",
+    "preview-path-not-nfc": "excluded/cafe\u0301",
+    "preview-path-unordered-marks": "excluded/q" + "\u0305" * 31 + "\u0323",
+    "preview-path-traversal": "excluded/../other",
+    "preview-path-format-control": "excluded/one\u202etwo",
+}
+
+
 # Each named case can exercise the same shipping command on two CLI versions.
 work_cases = {
     f"{action}-stdout-{sink}-{fmt}": (action, sink, fmt, "matched")
@@ -173,7 +188,12 @@ def verify(occ, archive, case, instruction=None):
                       "sha256": "0" * 64 if case == "include-file-digest" else file_digest,
                       "options": [{"action": "omit", "optionId": "skip"},
                                   {"action": "activate", "destination": "AGENTS.md", "optionId": "enable"}]}]
-    inventory_digest = hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if case in path_cases:
+        inventory = [{"path": path_cases[case], "size": 0, "sha256": hashlib.sha256(b"").hexdigest(),
+                      "options": [{"action": "omit", "optionId": "skip"}]}]
+    # OCC hashes canonical JSON with original UTF-8 strings, not ASCII escape sequences.
+    inventory_digest = hashlib.sha256(json.dumps(inventory, ensure_ascii=False, sort_keys=True,
+                                                  separators=(",", ":")).encode()).hexdigest()
 
     class Reply(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -391,6 +411,18 @@ def verify(occ, archive, case, instruction=None):
                 assert reason[case] in terminal and instruction not in terminal
                 assert b"Type ACTIVATE " not in terminal and b"captured-settings.json" not in terminal
             return
+        if case in path_cases:
+            assert not list(scratch.iterdir()) and not receipt.exists()
+            assert path_cases[case].encode() not in stdout + terminal, "excluded path disclosed"
+            if case in ("preview-path-nfc-limit", "preview-path-long-nfc-segment"):
+                assert child.returncode == 0, "PREVIEW_NFC_PATH_REFUSED: " + case
+                report = json.loads(stdout)
+                assert report["previewId"] == preview and report["inventoryDigest"] == inventory_digest
+                assert report["workspaceFiles"] == 1 and report["imported"] is False
+            else:
+                assert child.returncode == 1 and not stdout and preview.encode() not in terminal
+                assert b"expired, mismatched or unsafe Gateway import preview" in terminal
+            return
         if case.startswith("preview-name-"):
             assert not list(scratch.iterdir()) and preview.encode() not in terminal
             if case == "preview-name-conflict":
@@ -448,7 +480,7 @@ if __name__ == "__main__":
         sys.exit("run the cleanup contract with Python assertions enabled")
     cases = ("clean", "json", "table", "yaml", "target", "archive", "namespace", "envelope", "cancel")
     cases += ("stdout-full", "stdout-full-cleanup", "stdout-pipe", "preview-name-conflict",
-              "preview-name-near-match") + apply_cases + tuple(work_cases)
+              "preview-name-near-match") + tuple(path_cases) + apply_cases + tuple(work_cases)
     selected = sys.argv[3:] or cases
     assert all(case in cases for case in selected)
     with tempfile.TemporaryDirectory() as tmp:

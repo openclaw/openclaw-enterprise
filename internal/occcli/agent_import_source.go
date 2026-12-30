@@ -95,14 +95,15 @@ func (app *application) importOpenAISource(ctx context.Context, cmd *cobra.Comma
 		"namespaceId": namespace, "credentialSourceId": id, "created": name != "",
 		"backupRuntimeVersion": version, "archiveVerified": true, "versionMatch": "unchecked", "imported": false,
 	}
-	if err := app.printItems(fields, false, []column{
+	columns := []column{
 		{title: "NAMESPACE", key: "namespaceId"}, {title: "SOURCE ID", key: "credentialSourceId"},
 		{title: "CREATED", key: "created"}, {title: "IMPORTED", key: "imported"},
-	}); err != nil {
-		if name != "" {
-			return fmt.Errorf("OCC created Source %s but the report could not be written; do not repeat enrollment", id)
-		}
-		return err
+	}
+	if name == "" {
+		return app.printItems(fields, false, columns)
+	}
+	if err := app.printConfirmedGatewayImport(fields, columns); err != nil {
+		return fmt.Errorf("OCC created Source %s but could not write the report to stdout; keep the enrollment receipt and do not repeat enrollment", id)
 	}
 	return nil
 }

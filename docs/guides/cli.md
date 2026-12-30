@@ -102,9 +102,10 @@ Check the destination. Entering the key **does not send it**. Type the displayed
 hidden. Blank or incorrect confirmation or Ctrl-C cancels without a receipt or
 Source. The CLI rejects control characters without editing or trimming the key.
 
-Keep the metadata-only receipt and follow any denial instructions. If custody
-is unknown, **do not repeat enrollment**. List Sources in the Namespace. If none
-matches, ask the TokenService operator to reconcile custody.
+Keep the metadata-only receipt. If stdout fails after creation, use the Source ID
+from stderr; **do not repeat enrollment**. Follow denial instructions. If custody
+is unknown, list Sources without retrying. If none matches in the Namespace,
+ask the TokenService operator to reconcile custody.
 
 With Source read access, check an existing ready static OpenAI Source without
 changing it. Windows permits this read-only mode:

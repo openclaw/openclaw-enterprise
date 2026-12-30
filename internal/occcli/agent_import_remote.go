@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"regexp"
@@ -18,10 +19,13 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+	"golang.org/x/text/unicode/norm"
 )
 
 type gatewayRemoteImport struct {
@@ -99,6 +103,42 @@ type importPreview struct {
 	Report       []importDecision   `json:"report"`
 }
 
+// OCC checks relative NFC paths, including files whose only option is omit.
+func validImportReviewPath(name string) bool {
+	return name != "." && fs.ValidPath(name) && utf8.RuneCountInString(name) <= 1024 &&
+		!strings.ContainsAny(name, "\\:") &&
+		!strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) &&
+		importPathIsNFC(name)
+}
+
+// x/text's whole-string check also enforces Stream-Safe Text Format; OCC's
+// NFC permits more than 30 consecutive nonstarters. Check canonical ordering
+// and unblocked composition without normalizing or inserting a joiner.
+func importPathIsNFC(name string) bool {
+	if norm.NFC.IsNormalString(name) {
+		return true
+	}
+	var starter string
+	var previous uint8
+	for name != "" {
+		_, n := utf8.DecodeRuneInString(name)
+		char := name[:n]
+		name = name[n:]
+		class := norm.NFC.PropertiesString(char).CCC()
+		if !norm.NFC.IsNormalString(char) || (class != 0 && previous > class) {
+			return false
+		}
+		if (previous == 0 || previous < class) && !norm.NFC.IsNormalString(starter+char) {
+			return false
+		}
+		if class == 0 {
+			starter = char
+		}
+		previous = class
+	}
+	return true
+}
+
 func parseImportPreview(data jsontext.Value, ns string) (*importPreview, error) {
 	refused := errors.New("OCC returned an expired, mismatched or unsafe Gateway import preview")
 	var p importPreview
@@ -142,7 +182,7 @@ func parseImportPreview(data jsontext.Value, ns string) (*importPreview, error) 
 	}
 	seen, paths := map[string]bool{}, map[string]bool{}
 	for _, file := range p.Inventory {
-		if len(file.Path) == 0 || len(file.Path) > 1024 || !importDigest.MatchString(file.Digest) || file.Size < 0 || file.Size > (1<<53)-1 || len(file.Options) < 1 || len(file.Options) > 8 || paths[strings.ToLower(file.Path)] {
+		if !validImportReviewPath(file.Path) || !importDigest.MatchString(file.Digest) || file.Size < 0 || file.Size > (1<<53)-1 || len(file.Options) < 1 || len(file.Options) > 8 || paths[strings.ToLower(file.Path)] {
 			return nil, refused
 		}
 		paths[strings.ToLower(file.Path)] = true
@@ -160,7 +200,7 @@ func parseImportPreview(data jsontext.Value, ns string) (*importPreview, error) 
 				omit++
 			case "copy", "activate":
 				c, ok := classifyWorkspaceFile(file.Path)
-				if !ok || file.Size > c.limit || len(o.Destination) > 1024 {
+				if !ok || file.Size > c.limit || !validImportReviewPath(o.Destination) {
 					return nil, refused
 				}
 				if o.Action == "activate" && (c.destination != "" || o.Destination != file.Path) {

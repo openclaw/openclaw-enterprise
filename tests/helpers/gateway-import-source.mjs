@@ -17,7 +17,13 @@ import hashlib, json, os, pty, re, secrets, select, signal, subprocess, sys, ter
 mode = sys.argv[1]
 master, slave = pty.openpty()
 original = termios.tcgetattr(slave)
-child = subprocess.Popen(sys.argv[2:], stdin=slave, stderr=slave, stdout=subprocess.PIPE)
+pipe = mode in ("enroll-pipe", "reuse-pipe")
+if pipe:
+    reader, writer = os.pipe()
+    os.close(reader)  # No reader exists even before the CLI starts.
+child = subprocess.Popen(sys.argv[2:], stdin=slave, stderr=slave, stdout=writer if pipe else subprocess.PIPE)
+if pipe:
+    os.close(writer)
 transcript = bytearray()
 def receive(timeout):
     if not select.select([master], [], [], timeout)[0]:
@@ -28,6 +34,16 @@ def receive(timeout):
     return True
 
 try:
+    if mode == "reuse-pipe":
+        child.wait(timeout=150)
+        while receive(0):
+            pass
+        if child.returncode not in (1, -signal.SIGPIPE) or any(marker in transcript.lower() for marker in
+                (b"created source", b"do not repeat enrollment", b"keep the enrollment receipt")):
+            raise RuntimeError("read-only Source check reported creation")
+        sys.exit(0)
+    if mode == "enroll-pipe":
+        mode = "enroll"
     deadline = time.monotonic() + 150
     while b"to cancel: " not in transcript:
         if child.poll() is not None or time.monotonic() >= deadline:
@@ -78,6 +94,7 @@ try:
         if mode == "sigterm":
             sys.exit(3)
         raise
+    stdout = stdout or b""
     # The same slave stays open: closing stdin must not be what unblocks the CLI.
     if termios.tcgetattr(slave) != original:
         raise RuntimeError("credential prompt did not restore terminal settings")
@@ -89,14 +106,28 @@ try:
         raise RuntimeError("unsafe credential output")
     if confirmation and (transcript.count(confirmation) != 1 or confirmation in stdout):
         raise RuntimeError("unexpected confirmation output")
-    if mode == "enroll":
+    if pipe:
+        if child.returncode == -signal.SIGPIPE:
+            sys.exit(5)
+        diagnostic = transcript.split(b"to confirm: ", 1)[-1]
+        match = re.search(rb"OCC created Source (cs_[0-9a-f-]+)\b", diagnostic)
+        if child.returncode != 1 or not match or any(marker not in diagnostic.lower() for marker in
+                (b"stdout", b"keep the enrollment receipt", b"do not repeat enrollment")):
+            raise RuntimeError("missing confirmed Source recovery")
+        private_args = [sys.argv[sys.argv.index(flag) + 1] for flag in ("--archive", "--url", "--enrollment-receipt")]
+        if any(os.fsencode(value) in diagnostic for value in [*private_args, os.environ["OCC_SERVICE_KEY_FILE"]]) or any(
+                marker in diagnostic.lower() for marker in (b"/dev/stdout", b"broken pipe", b"bad file descriptor")):
+            raise RuntimeError("unsafe Source recovery output")
+        print(json.dumps({"id": match[1].decode("ascii")}))
+    elif mode == "enroll":
         if child.returncode != 0:
             raise RuntimeError("credential enrollment failed")
         print(json.dumps({"report": json.loads(stdout), "digest": hashlib.sha256(key).hexdigest()}))
     elif mode == "tab" and child.returncode == 0 and json.loads(stdout).get("created") is True:
         # Distinguish a real registration on an unfixed CLI from fixture failure.
         sys.exit(4)
-    elif child.returncode == 0 or stdout or b"no credential sent" not in transcript:
+    elif (child.returncode == 0 or stdout or b"no credential sent" not in transcript or
+          b"OCC created Source" in transcript or b"keep the enrollment receipt" in transcript.lower()):
         raise RuntimeError("cancellation did not refuse enrollment")
 finally:
     if child.poll() is None:
@@ -194,7 +225,7 @@ async function readEnrollmentReceipt(path) {
   }
 }
 
-export async function verifyGatewayImportSource({
+function sourceFixture({
   occ,
   root,
   archive,
@@ -221,7 +252,7 @@ export async function verifyGatewayImportSource({
   const receiptName = name + ".jsonl";
   const receipt = join(root, receiptName);
   const enroll = [...prepare, "--enroll-openai", name, "--enrollment-receipt", receipt];
-  const terminal = async (mode, origin = url) => {
+  const terminal = async (mode, origin = url, args = enroll) => {
     let exitCode;
     try {
       return await execute(
@@ -237,7 +268,7 @@ export async function verifyGatewayImportSource({
           origin,
           "--output",
           "json",
-          ...enroll,
+          ...args,
         ],
         {
           cwd,
@@ -247,6 +278,9 @@ export async function verifyGatewayImportSource({
     } catch (error) {
       // Preserve only the fixed outcome. execFile errors also hold private streams and argv.
       exitCode = error.code;
+    }
+    if (mode === "enroll-pipe" && exitCode === 5) {
+      throw new Error("SOURCE_STDOUT_SIGPIPE_TERMINATION");
     }
     if (mode === "tab" && exitCode === 4) {
       // Clean up only this invocation's confirmed synthetic Source.
@@ -274,6 +308,77 @@ export async function verifyGatewayImportSource({
         : "Gateway Source terminal check failed: " + mode,
     );
   };
+  return { cwd, env, target, run, json, prepare, name, receiptName, receipt, enroll, terminal };
+}
+
+// Run independently with the same private stock backup and loopback OCC as the
+// registered enrollment case. A failed report does not undo the real creation.
+export async function verifyGatewayImportSourceOutput(options) {
+  const { namespaceId, url } = options;
+  const { json, prepare, name, receipt, terminal } = sourceFixture(options);
+  const result = await terminal("enroll-pipe").then(
+    ({ stdout }) => ({ stdout }),
+    (error) => ({ error }),
+  );
+
+  // Recover our Source from the confirmed private receipt even on a CLI killed
+  // by SIGPIPE. Never delete by name alone or trust an ID printed on stderr.
+  let ledger, events;
+  try {
+    ledger = await readEnrollmentReceipt(receipt);
+    events = ledger
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  } catch {
+    throw new Error("No readable private enrollment receipt for Source reconciliation");
+  }
+  const [attempt, confirmed] = events;
+  const id = confirmed?.credentialSourceId;
+  assert.ok(
+    attempt?.event === "attempt" &&
+      attempt.origin === url &&
+      attempt.namespaceId === namespaceId &&
+      attempt.name === name &&
+      confirmed?.event === "confirmed" &&
+      typeof id === "string" &&
+      /^cs_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(id),
+    "No confirmed run-owned Source in the enrollment receipt",
+  );
+  const checked = async (...args) => {
+    try {
+      return await json(...args);
+    } catch {
+      throw new Error("Could not reconcile the run-owned Source");
+    }
+  };
+  const record = await checked("credential-source", "get", id);
+  assert.ok(record.id === id && record.name === name && record.namespaceId === namespaceId);
+  try {
+    if (result.error) {
+      throw result.error;
+    }
+    assert.ok(JSON.parse(result.stdout).id === id, "Source recovery ID differs from receipt");
+    assert.ok(!ledger.includes("sk-proj-") && events.length === 2);
+    assert.ok(
+      record.state === "ready" &&
+        record.type === "static" &&
+        record.config?.provider_preset === "openai",
+    );
+    const reuse = [...prepare, "--openai-source", id];
+    const report = await checked(...reuse);
+    assert.ok(report.credentialSourceId === id && report.created === false);
+    await terminal("reuse-pipe", url, reuse);
+  } finally {
+    await checked("credential-source", "delete", id);
+    assert.ok(!(await checked("credential-source", "list")).some((source) => source.id === id));
+  }
+}
+
+export async function verifyGatewayImportSource(options) {
+  const { occ, root, namespaceId, url } = options;
+  const { cwd, env, target, run, json, prepare, name, receiptName, receipt, enroll, terminal } =
+    sourceFixture(options);
   const inventory = () =>
     Promise.all(
       ["agent", "credential-source"].map(async (resource) =>
@@ -456,4 +561,5 @@ export async function verifyGatewayImportSource({
     return true;
   });
   assert.deepEqual(await inventory(), before);
+  await verifyGatewayImportSourceOutput(options);
 }
