@@ -1080,6 +1080,17 @@ export const CredentialSourceSchema = Type.Union(
       },
       { additionalProperties: false },
     ),
+    Type.Object(
+      {
+        ...CredentialSourceCommon,
+        type: Type.Literal("oauth2-jwt-bearer"),
+        directCapable: DirectCapable,
+        connectionTemplateId: ConnectionTemplateId,
+        connectionTemplateVersion: Type.Integer({ minimum: 1 }),
+        credentialClientId: CredentialClientId,
+      },
+      { additionalProperties: false },
+    ),
     OAuthCredentialSourceSchema,
     Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
       additionalProperties: false,

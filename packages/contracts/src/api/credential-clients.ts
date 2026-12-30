@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { maxGitHubPolicyRepositories } from "../credential-clients.ts";
 import {
+  ConnectionTemplateId,
   CredentialClientDisplayName,
   CredentialClientId,
   GitHubApiLimits,
@@ -47,6 +48,20 @@ const createOAuthClient = Type.Object(
   strict,
 );
 const privateKey = Type.String({ minLength: 1, maxLength: 20000, writeOnly: true });
+const signingIdentity = Type.String({ minLength: 1, pattern: "\\S" });
+const signingRegistration = {
+  ...clientRegistration,
+  kind: Type.Literal("oauth2-signing"),
+  issuer: signingIdentity,
+  subject: Type.Optional(signingIdentity),
+  keyId: Type.Optional(signingIdentity),
+  connectionTemplateId: ConnectionTemplateId,
+  connectionTemplateVersion: Type.Integer({
+    minimum: 1,
+    description:
+      "Approve this current JWT Bearer Template version, including its token URL, claims, scopes and destinations.",
+  }),
+};
 const registrationId = Type.String({
   format: "uuid",
   description:
@@ -236,11 +251,13 @@ const registerConfiguredApp = Type.Object(
 );
 export const CreateCredentialClientBody = Type.Union([
   createOAuthClient,
+  Type.Object({ ...signingRegistration, privateKey }, strict),
   registerConfiguredApp,
   registerDiscoveredApp,
 ]);
 export const RotateCredentialClientBody = Type.Union([
   Type.Object({ kind: Type.Literal("oauth2"), clientSecret: ClientSecret }, strict),
+  Type.Object({ kind: Type.Literal("oauth2-signing"), privateKey }, strict),
   Type.Object({ kind: Type.Literal("github-app"), privateKey }, strict),
 ]);
 
@@ -276,18 +293,30 @@ const gitHubAppClientSchema = Type.Object(
   },
   strict,
 );
-const clientMetadata = Type.Union([OAuthClientSchema, gitHubAppClientSchema]);
+const clientMetadata = Type.Union(
+  [
+    OAuthClientSchema,
+    gitHubAppClientSchema,
+    Type.Object(
+      { ...signingRegistration, id: CredentialClientId, createdAt: Type.String() },
+      strict,
+    ),
+  ],
+  { title: "Credential Client" },
+);
 
 export const CredentialClientResponse = Type.Object({ data: clientMetadata, meta: Meta }, strict);
+const clientScopes = Type.Optional(
+  Type.Array(Type.Union([Type.Literal("namespace"), Type.Literal("installation")])),
+);
 export const CredentialClientListResponse = Type.Object(
   {
     data: Type.Array(clientMetadata),
     meta: Type.Object(
       {
         ...Meta.properties,
-        githubAppScopes: Type.Optional(
-          Type.Array(Type.Union([Type.Literal("namespace"), Type.Literal("installation")])),
-        ),
+        githubAppScopes: clientScopes,
+        jwtBearerScopes: clientScopes,
         githubDiscovery: Type.Optional(
           Type.Object(
             {
