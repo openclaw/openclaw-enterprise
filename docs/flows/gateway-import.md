@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-30"
-last_updated_session: authoring-run/f6c29d31-28d4-4812-b5ad-8800ae15a6ac
+last_updated_session: authoring-run/c0180a60-ca30-4315-bf34-a7e2f0d4a502
 ---
 
 # Gateway backup check flow
@@ -139,12 +139,12 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 archive index before verification. After verification, it reads the manifest
 and declared configuration from the same copy. The archive must end at the two-block tar terminator. The declared configuration must be a JSON object without `$include`; settings preview retains its separate include rules. The default workspace must
 belong to the state asset for one main Agent. `checkWorkspaceConfig` accepts an
-implicit main when the authored configuration omits `agents.entries` or sets it to
-`{}`. A null roster is not an empty roster. Explicit ownership requires one keyed
-main entry. Both use the same default path checks. If the config declares
-`env.shellEnv`, review requires `enabled: false`. Its only other accepted key is
-`timeoutMs`, a nonnegative safe integer. Review does not load a shell or apply
-source variables. Layout-changing `env.vars` names still stop review.
+implicit main for absent or empty `agents.entries`, never null. Explicit ownership
+requires one keyed main; both use the same default paths. Authored `env.shellEnv`
+requires `enabled: false` and permits only an optional nonnegative safe integer
+`timeoutMs`. Review never loads a shell or applies source variables. Stock backup
+discovery migrates flat `env.KEY` strings but archives the original config.
+Flat and nested layout-changing names refuse, even when shadowed.
 Entry and size limits include omitted files and directories. A directory with
 a document suffix is not a file candidate.
 
@@ -185,7 +185,7 @@ Review does not select or restore any file.
   `Check *95%*, then **24h**.` A factor or call attached to the closing
   stars still continues a product. A note must close before another `<`.
   Tables require matching header and divider widths and consistent quote depth.
-  Until a blank line or new block, rows can omit trailing cells. Separators
+  Rows can omit trailing cells. A thematic break ends the cell before the marker. Separators
   and new comparison rows bound cells; unmarked operators can continue an expression.
   In cells, `\|` means a literal pipe and `\|\|` can mean OR. Markup checks,
   sizes and digests use the original document. Review keeps OR after `<name`.
@@ -238,6 +238,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 02:15: Bound cells at block markers and inspect archived flat environment keys. (authoring-run/c0180a60-ca30-4315-bf34-a7e2f0d4a502 - bf5c359698)
 
 - 2026-12-30 00:46: Keep short table rows in scope; isolate backup-only runner inputs. (authoring-run/f6c29d31-28d4-4812-b5ad-8800ae15a6ac - 11dac70258)
 

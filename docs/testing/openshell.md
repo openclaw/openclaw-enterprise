@@ -181,9 +181,9 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-An exact Gateway backup `--test-name` uses the runtime verifier without model inputs.
-On cache misses keep the loopback registry running; provide Skopeo, scratch space for
-verified blobs and the Docker archive, and engine space for loaded layers.
+The installer preflights sandboxed Chromium before k3d, including whole-file runs.
+Exact backup cases need neither browser nor model. On verifier cache misses keep the
+loopback registry running; provide Skopeo, scratch for blobs and the archive, and engine space for layers.
 
 Both profiles check setup, Workspace reconciliation and cleanup. The Kubernetes installer
 checks browser sign-in and an Agent reply using OIDC and `OPENAI_API_KEY` or

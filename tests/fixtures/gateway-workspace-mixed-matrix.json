@@ -127,5 +127,27 @@
     "id": "single-column-or",
     "text": "| Limit |\n| --- |\n| 0<x && y>10 ||",
     "expect": "omit"
+  },
+  {
+    "id": "thematic-dangling",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10 *\n---",
+    "expect": "omit"
+  },
+  {
+    "id": "thematic-eof",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n---",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "thematic-later-markup",
+    "text": "A | B\n--- | ---\n0<x \\|\\| y>10\n---\n<input disabled>",
+    "expect": "omit"
+  },
+  {
+    "id": "thematic-spaced",
+    "text": "A | B\r\n:--- | ---:\r\n0<x && y>=10\r\n* * *\r\nNotes",
+    "expect": "copy",
+    "parent": "omit"
   }
 ]

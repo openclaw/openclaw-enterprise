@@ -401,6 +401,31 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
     const sibling = await capture(source, home, "conformance-shell-disabled.tar.gz", disabled);
     stage = "shell-disabled review";
     await expectInventory(sibling);
+    // Stock discovers legacy flat strings through its in-memory migration, but
+    // the full backup must contain the authored config, not that projection.
+    stage = "flat environment capture";
+    const flat = JSON.stringify({ agents, env: { LANG: "C", vars: { LC_TIME: "C" } } });
+    await writeFile(configPath, flat);
+    const flatArchive = await capture(source, home, "conformance-flat-env.tar.gz", flat);
+    stage = "flat environment review";
+    await expectInventory(flatArchive);
+
+    // The value names this synthetic home; even a harmless value for a layout
+    // selector cannot establish independent ownership of the default workspace.
+    stage = "flat layout capture";
+    const flatLayout = JSON.stringify({ agents, env: { HOME: home } });
+    await writeFile(configPath, flatLayout);
+    const layoutArchive = await capture(source, home, "conformance-flat-layout.tar.gz", flatLayout);
+    stage = "flat layout review";
+    await assert.rejects(
+      review(home, layoutArchive),
+      (error) =>
+        error.code === 1 &&
+        error.stdout === "" &&
+        error.stderr ===
+          "Error: workspace review requires one default main Agent, its default POSIX workspace inside the state directory, and an unambiguous full backup\n",
+    );
+
     stage = "restore original config";
     await writeFile(configPath, original);
 

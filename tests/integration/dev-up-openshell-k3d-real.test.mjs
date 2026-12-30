@@ -464,12 +464,19 @@ async function verifyManagedDevelopmentInstallation(
   return installation;
 }
 
-// Both top-level cases must work under the runner's exact-name filter. Share
-// the setup promise (including a startup failure), never an earlier inventory.
+// The installer is registered first. If selected, its prerequisites gate startup
+// for the whole file. A backup selected by name never requests the owner browser.
 let profile;
+let installerPreparation;
 let stopProfile;
-function kubernetesProfile() {
-  profile ??= startKubernetesProfile();
+function kubernetesProfile(installer = false) {
+  if (!profile) {
+    const prepared = prepareKubernetesProfile(installer);
+    if (installer) {
+      installerPreparation = prepared;
+    }
+    profile = prepared.then(startKubernetesProfile);
+  }
   return profile;
 }
 
@@ -482,8 +489,11 @@ async function releaseKubernetesProfile() {
 }
 after(releaseKubernetesProfile);
 
-async function startKubernetesProfile() {
+async function prepareKubernetesProfile(installer) {
   assertStockOpenShellImages();
+  if (installer) {
+    assertOpenShellOwnerModelSelection(process.env);
+  }
   await access(occ);
   // LocalSetup requires a canonical parent; macOS temporary roots may be symlinks.
   const root = await mkdtemp(join(await realpath(tmpdir()), "oce-dev-up-openshell-real-"));
@@ -538,6 +548,21 @@ async function startKubernetesProfile() {
     await rm(root, { recursive: true, force: true });
   };
 
+  if (installer) {
+    await preflightOpenShellOwnerBrowser(root, cluster);
+  }
+  return { root, stateDirectory, suffix, cluster, apiPort, browserPort, environment };
+}
+
+async function startKubernetesProfile({
+  root,
+  stateDirectory,
+  suffix,
+  cluster,
+  apiPort,
+  browserPort,
+  environment,
+}) {
   const result = await startDevelopment(environment);
   assert.match(result.stdout, /Sandbox Driver: openshell/);
   assert.match(result.stdout, /OpenClaw Enterprise development stack is ready/);
@@ -667,6 +692,17 @@ async function startKubernetesProfile() {
     inventory,
   };
 }
+
+test(
+  "dev-up installs the pinned OpenShell profile in its owned k3d cluster",
+  {
+    skip: selected
+      ? false
+      : "Set OCC_TEST_DEV_UP_OPENSHELL_REAL=1 to run the real development profile.",
+    timeout: 1_200_000,
+  },
+  verifyInstalledKubernetesProfile,
+);
 
 test(
   "Gateway import checks full and config-only backups without creating resources",
@@ -1043,561 +1079,550 @@ test(
   },
 );
 
-test(
-  "dev-up installs the pinned OpenShell profile in its owned k3d cluster",
-  {
-    skip: selected
-      ? false
-      : "Set OCC_TEST_DEV_UP_OPENSHELL_REAL=1 to run the real development profile.",
-    timeout: 1_200_000,
-  },
-  async (t) => {
-    assertOpenShellOwnerModelSelection(process.env);
-    const {
-      root,
-      stateDirectory,
-      suffix,
-      cluster,
-      apiPort,
-      browserPort,
-      environment,
-      state,
-      kubectl,
-      namespaceList,
-      namespace,
-      inventory,
-    } = await kubernetesProfile();
-    await preflightOpenShellOwnerBrowser(root, cluster);
-    // The controller can disappear after Local Setup has reported success. Exercise
-    // first-agent's real preflight before any credential or Agent write, then restore
-    // only this test-owned Deployment and continue the normal managed workflow.
-    const resourcesBefore = await inventory();
-    const controllerArgs = ["-n", "agent-sandbox-system", "deployment/agent-sandbox-controller"];
-    const controller = JSON.parse(
-      (
-        await execute("kubectl", [...kubectl, "get", ...controllerArgs, "-o", "json"], {
-          env: environment,
-        })
-      ).stdout,
-    );
-    const original = controller.spec.template.spec.containers[0];
-    const patchController = async (container) =>
-      execute(
-        "kubectl",
-        [
-          ...kubectl,
-          "patch",
-          ...controllerArgs,
-          "--type=strategic",
-          "-p",
-          JSON.stringify({ spec: { template: { spec: { containers: [container] } } } }),
-        ],
-        { env: environment, timeout: 30_000 },
-      );
-    const scaleController = (replicas) =>
-      execute("kubectl", [...kubectl, "scale", ...controllerArgs, `--replicas=${replicas}`], {
+async function verifyInstalledKubernetesProfile(t) {
+  const {
+    root,
+    stateDirectory,
+    suffix,
+    cluster,
+    apiPort,
+    browserPort,
+    environment,
+    state,
+    kubectl,
+    namespaceList,
+    namespace,
+    inventory,
+  } = await kubernetesProfile(true);
+  // The controller can disappear after Local Setup has reported success. Exercise
+  // first-agent's real preflight before any credential or Agent write, then restore
+  // only this test-owned Deployment and continue the normal managed workflow.
+  const resourcesBefore = await inventory();
+  const controllerArgs = ["-n", "agent-sandbox-system", "deployment/agent-sandbox-controller"];
+  const controller = JSON.parse(
+    (
+      await execute("kubectl", [...kubectl, "get", ...controllerArgs, "-o", "json"], {
         env: environment,
-        timeout: 30_000,
-      });
-    try {
-      // Remove the old ready Pod first: a normal rolling update can retain it
-      // while the replacement fails, which would not reproduce a controller outage.
-      await scaleController(0);
-      await execute(
-        "kubectl",
-        [
-          ...kubectl,
-          "wait",
-          "--for=delete",
-          "pod",
-          "-n",
-          "agent-sandbox-system",
-          "-l",
-          "app=agent-sandbox-controller",
-          "--timeout=30s",
-        ],
-        { env: environment, timeout: 35_000 },
-      );
-      await patchController({
-        name: original.name,
-        image: `registry.invalid/missing-controller:${suffix}`,
-        imagePullPolicy: "Never",
-      });
-      await scaleController(controller.spec.replicas);
-      const deadline = Date.now() + 30_000;
-      let imageUnavailable = false;
-      while (Date.now() < deadline && !imageUnavailable) {
-        const pods = JSON.parse(
-          (
-            await execute(
-              "kubectl",
-              [
-                ...kubectl,
-                "--request-timeout=3s",
-                "get",
-                "pods",
-                "-n",
-                "agent-sandbox-system",
-                "-l",
-                "app=agent-sandbox-controller",
-                "-o",
-                "json",
-              ],
-              {
-                env: environment,
-                timeout: Math.min(5000, Math.max(1, deadline - Date.now())),
-                maxBuffer: 1024 * 1024,
-              },
-            )
-          ).stdout,
-        );
-        imageUnavailable = pods.items.some((pod) =>
-          pod.status.containerStatuses?.some(
-            (container) => container.state?.waiting?.reason === "ErrImageNeverPull",
-          ),
-        );
-        if (!imageUnavailable) {
-          await delay(250);
-        }
-      }
-      assert.ok(imageUnavailable, "The test controller must hit a real image availability failure");
-      // This refusal must reach readiness even when the hosted lane has both
-      // credential families. Keep credentials for the later owner-session proof.
-      const refusalEnvironment = { ...environment };
-      for (const key of [
-        "OPENAI_API_KEY",
-        "OPENAI_API_KEY_FILE",
-        "CODEX_ACCESS_TOKEN",
-        "CODEX_ACCESS_TOKEN_FILE",
-      ]) {
-        delete refusalEnvironment[key];
-      }
-      await assert.rejects(
-        execute(
-          process.execPath,
-          [
-            join(repository, "scripts", "first-agent.ts"),
-            `dependency-${suffix}`,
-            "--harness",
-            "codex",
-          ],
-          { cwd: repository, env: refusalEnvironment, timeout: 45_000, maxBuffer: 256 * 1024 },
-        ),
-        (error) => {
-          assert.match(error.stderr, /Agent Sandbox controller readiness could not be verified/);
-          assert.match(error.stderr, /ErrImageNeverPull/);
-          assert.doesNotMatch(
-            error.stderr,
-            /Saving the model credential|Registering the model credential/,
-          );
-          return true;
-        },
-      );
-      assert.deepEqual(
-        await inventory(),
-        resourcesBefore,
-        "Dependency refusal must not create an Agent or Credential Source",
-      );
-    } finally {
-      await patchController({
-        name: original.name,
-        image: original.image,
-        imagePullPolicy: original.imagePullPolicy,
-      });
-      await scaleController(controller.spec.replicas);
-      await execute(
-        "kubectl",
-        [...kubectl, "rollout", "status", ...controllerArgs, "--timeout=120s"],
-        { env: environment, timeout: 125_000 },
-      );
-    }
-    const checked = await execute(occ, ["dev", "check"], {
-      cwd: repository,
-      env: environment,
-      timeout: 45_000,
-    });
-    assert.match(checked.stdout, /Agent Sandbox controller is ready/);
-
-    const harnessNamespace = `openshell-openshell-gateway-${namespace}`;
-    const service = JSON.parse(
-      (
-        await execute(
-          "kubectl",
-          [
-            ...kubectl,
-            "get",
-            "service",
-            "openshell-gateway",
-            "--namespace",
-            "oce-system",
-            "-o",
-            "json",
-          ],
-          {
-            cwd: repository,
-            env: environment,
-            maxBuffer: 4 * 1024 * 1024,
-          },
-        )
-      ).stdout,
+      })
+    ).stdout,
+  );
+  const original = controller.spec.template.spec.containers[0];
+  const patchController = async (container) =>
+    execute(
+      "kubectl",
+      [
+        ...kubectl,
+        "patch",
+        ...controllerArgs,
+        "--type=strategic",
+        "-p",
+        JSON.stringify({ spec: { template: { spec: { containers: [container] } } } }),
+      ],
+      { env: environment, timeout: 30_000 },
     );
-    assert.equal(service.spec.type, "ClusterIP");
-    let controllerImage;
-    for (const [component, selector] of [
-      ["PostgreSQL", "app=postgres"],
-      ["OCE API", "app.kubernetes.io/component=api"],
-      ["OCE worker", "app.kubernetes.io/component=worker"],
-    ]) {
+  const scaleController = (replicas) =>
+    execute("kubectl", [...kubectl, "scale", ...controllerArgs, `--replicas=${replicas}`], {
+      env: environment,
+      timeout: 30_000,
+    });
+  try {
+    // Remove the old ready Pod first: a normal rolling update can retain it
+    // while the replacement fails, which would not reproduce a controller outage.
+    await scaleController(0);
+    await execute(
+      "kubectl",
+      [
+        ...kubectl,
+        "wait",
+        "--for=delete",
+        "pod",
+        "-n",
+        "agent-sandbox-system",
+        "-l",
+        "app=agent-sandbox-controller",
+        "--timeout=30s",
+      ],
+      { env: environment, timeout: 35_000 },
+    );
+    await patchController({
+      name: original.name,
+      image: `registry.invalid/missing-controller:${suffix}`,
+      imagePullPolicy: "Never",
+    });
+    await scaleController(controller.spec.replicas);
+    const deadline = Date.now() + 30_000;
+    let imageUnavailable = false;
+    while (Date.now() < deadline && !imageUnavailable) {
       const pods = JSON.parse(
         (
           await execute(
             "kubectl",
             [
               ...kubectl,
+              "--request-timeout=3s",
               "get",
               "pods",
-              "--namespace",
-              "oce-system",
-              "--selector",
-              selector,
-              "--output",
+              "-n",
+              "agent-sandbox-system",
+              "-l",
+              "app=agent-sandbox-controller",
+              "-o",
               "json",
             ],
-            { cwd: repository, env: environment, maxBuffer: 4 * 1024 * 1024 },
+            {
+              env: environment,
+              timeout: Math.min(5000, Math.max(1, deadline - Date.now())),
+              maxBuffer: 1024 * 1024,
+            },
           )
         ).stdout,
       );
-      assert.equal(pods.items.length, 1, `${component} must have one Pod`);
-      assert.equal(pods.items[0].status.phase, "Running", `${component} Pod must be running`);
-      assert.ok(
-        pods.items[0].status.containerStatuses?.every(({ ready }) => ready),
-        `${component} containers must be ready`,
+      imageUnavailable = pods.items.some((pod) =>
+        pod.status.containerStatuses?.some(
+          (container) => container.state?.waiting?.reason === "ErrImageNeverPull",
+        ),
       );
-      if (component === "OCE API") {
-        controllerImage = pods.items[0].spec.containers[0].image;
+      if (!imageUnavailable) {
+        await delay(250);
       }
     }
-    assert.equal(typeof controllerImage, "string");
-
-    // TLS authentication supplements NetworkPolicy: arbitrary tenant Pods still
-    // cannot connect, while supervisors retain their callback network path.
-    assert.equal(
-      await runGatewayProbe({
-        directory: root,
-        kubectl,
-        environment,
-        namespace,
-        name: `gateway-denied-${suffix}`,
-        image: controllerImage,
-        gatewayIP: service.spec.clusterIP,
-        labels: { "app.kubernetes.io/name": "untrusted-gateway-probe" },
-      }),
-      "Failed",
-      "an ordinary tenant Pod must not reach the Gateway",
-    );
-    // A supervisor in the wrong Namespace must not inherit callback access.
-    assert.equal(
-      await runGatewayProbe({
-        directory: root,
-        kubectl,
-        environment,
-        namespace,
-        name: `gateway-wrong-namespace-${suffix}`,
-        image: controllerImage,
-        gatewayIP: service.spec.clusterIP,
-        labels: {
-          "openshell.ai/managed-by": "openshell",
-          "openshell.ai/boundary-role": "supervisor",
-        },
-      }),
-      "Failed",
-    );
-    const classes = await execute("kubectl", [...kubectl, "get", "runtimeclass", "-o", "json"], {
-      cwd: repository,
-      env: environment,
-    });
-    const invalidRuntimeClassList = "expected a complete RuntimeClass list";
-    let runtimeClassList;
-    try {
-      runtimeClassList = JSON.parse(classes.stdout);
-    } catch {
-      assert.fail(invalidRuntimeClassList);
-    }
-    assert.ok(
-      Array.isArray(runtimeClassList?.items) && !runtimeClassList.metadata?.continue,
-      invalidRuntimeClassList,
-    );
-    // OpenShell must provision no RuntimeClasses. K3s v1.36.4-k3s1 ships these
-    // definitions through its runtimes AddOn, regardless of handler availability.
-    const remainingStockNames = new Set([
-      "crun",
-      "lunatic",
-      "nvidia",
-      "nvidia-experimental",
-      "slight",
-      "spin",
-      "wasmedge",
-      "wasmer",
-      "wasmtime",
-      "wws",
-    ]);
-    for (const runtimeClass of runtimeClassList.items) {
-      const name = runtimeClass?.metadata?.name;
-      const annotations = runtimeClass?.metadata?.annotations;
-      assert.ok(
-        remainingStockNames.delete(name) &&
-          runtimeClass.handler === name &&
-          runtimeClass.overhead === undefined &&
-          runtimeClass.scheduling === undefined &&
-          annotations?.["objectset.rio.cattle.io/owner-name"] === "runtimes" &&
-          annotations["objectset.rio.cattle.io/owner-namespace"] === "kube-system" &&
-          annotations["objectset.rio.cattle.io/owner-gvk"] === "k3s.cattle.io/v1, Kind=Addon",
-        "expected only stock K3s RuntimeClasses from the runtimes AddOn",
-      );
-    }
-    await execute("kubectl", [...kubectl, "get", "crd", "sandboxes.agents.x-k8s.io"], {
-      cwd: repository,
-      env: environment,
-    });
-    // Check the installed worker's effective authorization, not the names of its bindings.
-    const worker = "system:serviceaccount:oce-system:openclaw-enterprise-worker";
-    const canI = (verb, resource, target) =>
-      execute(
-        "kubectl",
-        [...kubectl, "--as", worker, "-n", target, "auth", "can-i", verb, resource],
-        {
-          cwd: repository,
-          env: environment,
-        },
-      );
-    assert.equal((await canI("get", "pods", namespace)).stdout.trim(), "yes");
-    for (const [verb, resource] of [
-      ["get", "pods"],
-      ["get", "secrets"],
-      ["create", "pods"],
+    assert.ok(imageUnavailable, "The test controller must hit a real image availability failure");
+    // This refusal must reach readiness even when the hosted lane has both
+    // credential families. Keep credentials for the later owner-session proof.
+    const refusalEnvironment = { ...environment };
+    for (const key of [
+      "OPENAI_API_KEY",
+      "OPENAI_API_KEY_FILE",
+      "CODEX_ACCESS_TOKEN",
+      "CODEX_ACCESS_TOKEN_FILE",
     ]) {
-      await assert.rejects(canI(verb, resource, harnessNamespace), (error) => {
-        assert.equal(error.stdout.trim(), "no");
+      delete refusalEnvironment[key];
+    }
+    await assert.rejects(
+      execute(
+        process.execPath,
+        [
+          join(repository, "scripts", "first-agent.ts"),
+          `dependency-${suffix}`,
+          "--harness",
+          "codex",
+        ],
+        { cwd: repository, env: refusalEnvironment, timeout: 45_000, maxBuffer: 256 * 1024 },
+      ),
+      (error) => {
+        assert.match(error.stderr, /Agent Sandbox controller readiness could not be verified/);
+        assert.match(error.stderr, /ErrImageNeverPull/);
+        assert.doesNotMatch(
+          error.stderr,
+          /Saving the model credential|Registering the model credential/,
+        );
         return true;
-      });
-    }
-
-    // The namespace is not ready until the Sandbox Driver has created and
-    // adopted its corresponding Gateway Workspace through the real gRPC API.
-    const { port: gatewayPort } = await forwardGateway(t, kubectl, environment, "oce-system");
-    const options = await localOpenShellGatewayOptions(
-      t,
-      kubectl,
-      environment,
-      "oce-system",
-      gatewayPort,
+      },
     );
-    const gateway = new GrpcOpenShellGatewayClient(options);
-    t.after(() => gateway.close());
-    const workspace = await gateway.getWorkspace(namespace, AbortSignal.timeout(10_000));
-    assert.equal(workspace?.name, namespace);
-    // The same live endpoint trusts its CA but rejects a caller without a client
-    // identity. The successful call above rules out readiness/network failures.
-    const anonymous = new GrpcOpenShellGatewayClient({
-      endpoint: options.endpoint,
-      rootCertificatePath: options.rootCertificatePath,
-      auth: { mode: "unauthenticated" },
+    assert.deepEqual(
+      await inventory(),
+      resourcesBefore,
+      "Dependency refusal must not create an Agent or Credential Source",
+    );
+  } finally {
+    await patchController({
+      name: original.name,
+      image: original.image,
+      imagePullPolicy: original.imagePullPolicy,
     });
-    try {
-      // Identity refusals keep grpc-js's raw UNAUTHENTICATED status code.
-      await assert.rejects(anonymous.getWorkspace(namespace, AbortSignal.timeout(10_000)), {
-        code: 16,
-      });
-    } finally {
-      anonymous.close();
-    }
-    assert.ok(!state.protectedEgress, "default startup must not select static inference");
-    const gatewayConfig = JSON.parse(
-      (
-        await execute(
-          "kubectl",
-          [
-            ...kubectl,
-            "get",
-            "configmap",
-            "openshell-gateway-config",
-            "-n",
-            "oce-system",
-            "-o",
-            "json",
-          ],
-          { env: environment },
-        )
-      ).stdout,
+    await scaleController(controller.spec.replicas);
+    await execute(
+      "kubectl",
+      [...kubectl, "rollout", "status", ...controllerArgs, "--timeout=120s"],
+      { env: environment, timeout: 125_000 },
     );
-    assert.ok(!gatewayConfig.data["gateway.toml"].includes("oce-authority"));
-    // Inspecting node WSS moves the upstream TLS handshake into OpenShell's
-    // supervisor. Its public destination trust must survive the normal installer.
-    assert.match(
-      gatewayConfig.data["gateway.toml"],
-      /additional_ca_bundle\s*=\s*"\/etc\/openshell-tls\/additional-ca-source\/ca\.crt"/,
-    );
-    const destinationCA = JSON.parse(
-      await readFile(join(stateDirectory, "openshell-destination-ca.json"), "utf8"),
-    );
-    const installedCA = JSON.parse(
-      (
-        await execute(
-          "kubectl",
-          [
-            ...kubectl,
-            "get",
-            "configmap",
-            destinationCA.metadata.name,
-            "-n",
-            "oce-system",
-            "-o",
-            "json",
-          ],
-          { env: environment },
-        )
-      ).stdout,
-    );
-    const rootCA = (
+  }
+  const checked = await execute(occ, ["dev", "check"], {
+    cwd: repository,
+    env: environment,
+    timeout: 45_000,
+  });
+  assert.match(checked.stdout, /Agent Sandbox controller is ready/);
+
+  const harnessNamespace = `openshell-openshell-gateway-${namespace}`;
+  const service = JSON.parse(
+    (
       await execute(
         "kubectl",
         [
           ...kubectl,
           "get",
-          "secret",
-          "occ-private-gateway-ca",
+          "service",
+          "openshell-gateway",
+          "--namespace",
+          "oce-system",
+          "-o",
+          "json",
+        ],
+        {
+          cwd: repository,
+          env: environment,
+          maxBuffer: 4 * 1024 * 1024,
+        },
+      )
+    ).stdout,
+  );
+  assert.equal(service.spec.type, "ClusterIP");
+  let controllerImage;
+  for (const [component, selector] of [
+    ["PostgreSQL", "app=postgres"],
+    ["OCE API", "app.kubernetes.io/component=api"],
+    ["OCE worker", "app.kubernetes.io/component=worker"],
+  ]) {
+    const pods = JSON.parse(
+      (
+        await execute(
+          "kubectl",
+          [
+            ...kubectl,
+            "get",
+            "pods",
+            "--namespace",
+            "oce-system",
+            "--selector",
+            selector,
+            "--output",
+            "json",
+          ],
+          { cwd: repository, env: environment, maxBuffer: 4 * 1024 * 1024 },
+        )
+      ).stdout,
+    );
+    assert.equal(pods.items.length, 1, `${component} must have one Pod`);
+    assert.equal(pods.items[0].status.phase, "Running", `${component} Pod must be running`);
+    assert.ok(
+      pods.items[0].status.containerStatuses?.every(({ ready }) => ready),
+      `${component} containers must be ready`,
+    );
+    if (component === "OCE API") {
+      controllerImage = pods.items[0].spec.containers[0].image;
+    }
+  }
+  assert.equal(typeof controllerImage, "string");
+
+  // TLS authentication supplements NetworkPolicy: arbitrary tenant Pods still
+  // cannot connect, while supervisors retain their callback network path.
+  assert.equal(
+    await runGatewayProbe({
+      directory: root,
+      kubectl,
+      environment,
+      namespace,
+      name: `gateway-denied-${suffix}`,
+      image: controllerImage,
+      gatewayIP: service.spec.clusterIP,
+      labels: { "app.kubernetes.io/name": "untrusted-gateway-probe" },
+    }),
+    "Failed",
+    "an ordinary tenant Pod must not reach the Gateway",
+  );
+  // A supervisor in the wrong Namespace must not inherit callback access.
+  assert.equal(
+    await runGatewayProbe({
+      directory: root,
+      kubectl,
+      environment,
+      namespace,
+      name: `gateway-wrong-namespace-${suffix}`,
+      image: controllerImage,
+      gatewayIP: service.spec.clusterIP,
+      labels: {
+        "openshell.ai/managed-by": "openshell",
+        "openshell.ai/boundary-role": "supervisor",
+      },
+    }),
+    "Failed",
+  );
+  const classes = await execute("kubectl", [...kubectl, "get", "runtimeclass", "-o", "json"], {
+    cwd: repository,
+    env: environment,
+  });
+  const invalidRuntimeClassList = "expected a complete RuntimeClass list";
+  let runtimeClassList;
+  try {
+    runtimeClassList = JSON.parse(classes.stdout);
+  } catch {
+    assert.fail(invalidRuntimeClassList);
+  }
+  assert.ok(
+    Array.isArray(runtimeClassList?.items) && !runtimeClassList.metadata?.continue,
+    invalidRuntimeClassList,
+  );
+  // OpenShell must provision no RuntimeClasses. K3s v1.36.4-k3s1 ships these
+  // definitions through its runtimes AddOn, regardless of handler availability.
+  const remainingStockNames = new Set([
+    "crun",
+    "lunatic",
+    "nvidia",
+    "nvidia-experimental",
+    "slight",
+    "spin",
+    "wasmedge",
+    "wasmer",
+    "wasmtime",
+    "wws",
+  ]);
+  for (const runtimeClass of runtimeClassList.items) {
+    const name = runtimeClass?.metadata?.name;
+    const annotations = runtimeClass?.metadata?.annotations;
+    assert.ok(
+      remainingStockNames.delete(name) &&
+        runtimeClass.handler === name &&
+        runtimeClass.overhead === undefined &&
+        runtimeClass.scheduling === undefined &&
+        annotations?.["objectset.rio.cattle.io/owner-name"] === "runtimes" &&
+        annotations["objectset.rio.cattle.io/owner-namespace"] === "kube-system" &&
+        annotations["objectset.rio.cattle.io/owner-gvk"] === "k3s.cattle.io/v1, Kind=Addon",
+      "expected only stock K3s RuntimeClasses from the runtimes AddOn",
+    );
+  }
+  await execute("kubectl", [...kubectl, "get", "crd", "sandboxes.agents.x-k8s.io"], {
+    cwd: repository,
+    env: environment,
+  });
+  // Check the installed worker's effective authorization, not the names of its bindings.
+  const worker = "system:serviceaccount:oce-system:openclaw-enterprise-worker";
+  const canI = (verb, resource, target) =>
+    execute(
+      "kubectl",
+      [...kubectl, "--as", worker, "-n", target, "auth", "can-i", verb, resource],
+      {
+        cwd: repository,
+        env: environment,
+      },
+    );
+  assert.equal((await canI("get", "pods", namespace)).stdout.trim(), "yes");
+  for (const [verb, resource] of [
+    ["get", "pods"],
+    ["get", "secrets"],
+    ["create", "pods"],
+  ]) {
+    await assert.rejects(canI(verb, resource, harnessNamespace), (error) => {
+      assert.equal(error.stdout.trim(), "no");
+      return true;
+    });
+  }
+
+  // The namespace is not ready until the Sandbox Driver has created and
+  // adopted its corresponding Gateway Workspace through the real gRPC API.
+  const { port: gatewayPort } = await forwardGateway(t, kubectl, environment, "oce-system");
+  const options = await localOpenShellGatewayOptions(
+    t,
+    kubectl,
+    environment,
+    "oce-system",
+    gatewayPort,
+  );
+  const gateway = new GrpcOpenShellGatewayClient(options);
+  t.after(() => gateway.close());
+  const workspace = await gateway.getWorkspace(namespace, AbortSignal.timeout(10_000));
+  assert.equal(workspace?.name, namespace);
+  // The same live endpoint trusts its CA but rejects a caller without a client
+  // identity. The successful call above rules out readiness/network failures.
+  const anonymous = new GrpcOpenShellGatewayClient({
+    endpoint: options.endpoint,
+    rootCertificatePath: options.rootCertificatePath,
+    auth: { mode: "unauthenticated" },
+  });
+  try {
+    // Identity refusals keep grpc-js's raw UNAUTHENTICATED status code.
+    await assert.rejects(anonymous.getWorkspace(namespace, AbortSignal.timeout(10_000)), {
+      code: 16,
+    });
+  } finally {
+    anonymous.close();
+  }
+  assert.ok(!state.protectedEgress, "default startup must not select static inference");
+  const gatewayConfig = JSON.parse(
+    (
+      await execute(
+        "kubectl",
+        [
+          ...kubectl,
+          "get",
+          "configmap",
+          "openshell-gateway-config",
           "-n",
           "oce-system",
           "-o",
-          "jsonpath={.data.ca\\.crt}",
+          "json",
         ],
         { env: environment },
       )
-    ).stdout;
-    assert.equal(installedCA.immutable, true);
-    assert.deepEqual(Object.keys(installedCA.data), ["ca.crt"]);
-    assert.equal(installedCA.data["ca.crt"], Buffer.from(rootCA, "base64").toString("utf8"));
-    assert.equal(workspace?.labels["app.kubernetes.io/managed-by"], "openclaw-enterprise");
-    assert.equal(
-      workspace?.labels["openclaw.dev/namespace-id"],
-      namespaceList.items[0].metadata.annotations["openclaw.dev/namespace-id"],
-    );
+    ).stdout,
+  );
+  assert.ok(!gatewayConfig.data["gateway.toml"].includes("oce-authority"));
+  // Inspecting node WSS moves the upstream TLS handshake into OpenShell's
+  // supervisor. Its public destination trust must survive the normal installer.
+  assert.match(
+    gatewayConfig.data["gateway.toml"],
+    /additional_ca_bundle\s*=\s*"\/etc\/openshell-tls\/additional-ca-source\/ca\.crt"/,
+  );
+  const destinationCA = JSON.parse(
+    await readFile(join(stateDirectory, "openshell-destination-ca.json"), "utf8"),
+  );
+  const installedCA = JSON.parse(
+    (
+      await execute(
+        "kubectl",
+        [
+          ...kubectl,
+          "get",
+          "configmap",
+          destinationCA.metadata.name,
+          "-n",
+          "oce-system",
+          "-o",
+          "json",
+        ],
+        { env: environment },
+      )
+    ).stdout,
+  );
+  const rootCA = (
+    await execute(
+      "kubectl",
+      [
+        ...kubectl,
+        "get",
+        "secret",
+        "occ-private-gateway-ca",
+        "-n",
+        "oce-system",
+        "-o",
+        "jsonpath={.data.ca\\.crt}",
+      ],
+      { env: environment },
+    )
+  ).stdout;
+  assert.equal(installedCA.immutable, true);
+  assert.deepEqual(Object.keys(installedCA.data), ["ca.crt"]);
+  assert.equal(installedCA.data["ca.crt"], Buffer.from(rootCA, "base64").toString("utf8"));
+  assert.equal(workspace?.labels["app.kubernetes.io/managed-by"], "openclaw-enterprise");
+  assert.equal(
+    workspace?.labels["openclaw.dev/namespace-id"],
+    namespaceList.items[0].metadata.annotations["openclaw.dev/namespace-id"],
+  );
 
-    // The Kubernetes-only worker has workload grants only in the initial tenant.
-    const occEnvironment = {
-      ...environment,
-      OCC_URL: `http://127.0.0.1:${apiPort}`,
-      OCC_SERVICE_KEY_FILE: join(stateDirectory, "initial-admin-service-key.json"),
-    };
+  // The Kubernetes-only worker has workload grants only in the initial tenant.
+  const occEnvironment = {
+    ...environment,
+    OCC_URL: `http://127.0.0.1:${apiPort}`,
+    OCC_SERVICE_KEY_FILE: join(stateDirectory, "initial-admin-service-key.json"),
+  };
 
-    const namespaces = await execute(occ, ["namespace", "list", "--output", "json"], {
-      cwd: repository,
-      env: occEnvironment,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    assert.ok(
-      JSON.parse(namespaces.stdout).some(
-        ({ name, status }) => name === "default" && status === "ready",
-      ),
-      "the regular OCC workflow must observe the bootstrap Namespace as ready",
-    );
+  const namespaces = await execute(occ, ["namespace", "list", "--output", "json"], {
+    cwd: repository,
+    env: occEnvironment,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  assert.ok(
+    JSON.parse(namespaces.stdout).some(
+      ({ name, status }) => name === "default" && status === "ready",
+    ),
+    "the regular OCC workflow must observe the bootstrap Namespace as ready",
+  );
 
-    // Registration gives OCC TokenService custody. Delivery to OpenShell starts at deployment.
-    const cli = async (...args) =>
-      JSON.parse(
-        (
-          await execute(occ, [...args, "--output", "json"], {
-            cwd: repository,
-            env: {
-              ...occEnvironment,
-              OCC_NAMESPACE: workspace.labels["openclaw.dev/namespace-id"],
-            },
-            maxBuffer: 4 * 1024 * 1024,
-          })
-        ).stdout,
-      );
-    const syntheticKey = `sk-oce-dev-up-${randomUUID()}`;
-    const sourceFile = join(root, "credential-source.json");
-    await writeFile(
-      sourceFile,
-      JSON.stringify({
-        name: `openai-${suffix}`,
-        type: "static",
-        config: { provider_preset: "openai" },
-        secret: syntheticKey,
-      }),
-      { mode: 0o600 },
+  // Registration gives OCC TokenService custody. Delivery to OpenShell starts at deployment.
+  const cli = async (...args) =>
+    JSON.parse(
+      (
+        await execute(occ, [...args, "--output", "json"], {
+          cwd: repository,
+          env: {
+            ...occEnvironment,
+            OCC_NAMESPACE: workspace.labels["openclaw.dev/namespace-id"],
+          },
+          maxBuffer: 4 * 1024 * 1024,
+        })
+      ).stdout,
     );
-    const source = await cli("credential-source", "create", "--file", sourceFile);
-    await rm(sourceFile);
-    assert.match(source.id, /^cs_/);
-    assert.equal(source.type, "static");
-    assert.equal(source.state, "ready");
-    assert.equal(source.config.provider_preset, "openai");
-    assert.equal(JSON.stringify(source).includes(syntheticKey), false);
-    const observed = await cli("credential-source", "get", source.id);
-    assert.equal(observed.state, "ready");
-    assert.equal(observed.id, source.id);
-    assert.equal(JSON.stringify(observed).includes(syntheticKey), false);
-    assert.deepEqual(
-      (await cli("credential-source", "list")).map(({ id }) => id),
-      [source.id],
-    );
-    // An unbound Source stays in TokenService. No Provider delivery copy should exist.
-    const providers = await gateway.listProviders(namespace, AbortSignal.timeout(10_000));
-    assert.equal(
-      providers.some(
-        (provider) => provider.labels["openclaw.dev/credential-source-id"] === source.id,
-      ),
-      false,
-    );
+  const syntheticKey = `sk-oce-dev-up-${randomUUID()}`;
+  const sourceFile = join(root, "credential-source.json");
+  await writeFile(
+    sourceFile,
+    JSON.stringify({
+      name: `openai-${suffix}`,
+      type: "static",
+      config: { provider_preset: "openai" },
+      secret: syntheticKey,
+    }),
+    { mode: 0o600 },
+  );
+  const source = await cli("credential-source", "create", "--file", sourceFile);
+  await rm(sourceFile);
+  assert.match(source.id, /^cs_/);
+  assert.equal(source.type, "static");
+  assert.equal(source.state, "ready");
+  assert.equal(source.config.provider_preset, "openai");
+  assert.equal(JSON.stringify(source).includes(syntheticKey), false);
+  const observed = await cli("credential-source", "get", source.id);
+  assert.equal(observed.state, "ready");
+  assert.equal(observed.id, source.id);
+  assert.equal(JSON.stringify(observed).includes(syntheticKey), false);
+  assert.deepEqual(
+    (await cli("credential-source", "list")).map(({ id }) => id),
+    [source.id],
+  );
+  // An unbound Source stays in TokenService. No Provider delivery copy should exist.
+  const providers = await gateway.listProviders(namespace, AbortSignal.timeout(10_000));
+  assert.equal(
+    providers.some(
+      (provider) => provider.labels["openclaw.dev/credential-source-id"] === source.id,
+    ),
+    false,
+  );
 
-    // Agents need exact operate on a source before deployment, so Namespace IAM must accept
-    // credential_source Roles through the same CLI and API path an operator uses.
-    const roleFile = join(root, "credential-source-role.json");
-    await writeFile(
-      roleFile,
-      JSON.stringify({
-        name: "Use a credential source",
-        permissions: [{ action: "operate", resourceKind: "credential_source" }],
-      }),
-    );
-    const role = await cli("iam", "role", "create", "--file", roleFile);
-    assert.deepEqual(role.permissions, [{ action: "operate", resourceKind: "credential_source" }]);
-    await cli("iam", "role", "delete", role.id);
+  // Agents need exact operate on a source before deployment, so Namespace IAM must accept
+  // credential_source Roles through the same CLI and API path an operator uses.
+  const roleFile = join(root, "credential-source-role.json");
+  await writeFile(
+    roleFile,
+    JSON.stringify({
+      name: "Use a credential source",
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
+    }),
+  );
+  const role = await cli("iam", "role", "create", "--file", roleFile);
+  assert.deepEqual(role.permissions, [{ action: "operate", resourceKind: "credential_source" }]);
+  await cli("iam", "role", "delete", role.id);
 
-    // The unbound Source can be retired immediately through its owner.
-    await cli("credential-source", "delete", source.id);
-    assert.deepEqual(await cli("credential-source", "list"), []);
-    await verifyOpenShellOwnerSession({
-      t,
-      cluster,
-      browserPort,
-      stateDirectory,
-      namespaceId: JSON.parse(namespaces.stdout).find(({ name }) => name === "default").id,
+  // The unbound Source can be retired immediately through its owner.
+  await cli("credential-source", "delete", source.id);
+  assert.deepEqual(await cli("credential-source", "list"), []);
+  await verifyOpenShellOwnerSession({
+    t,
+    cluster,
+    browserPort,
+    stateDirectory,
+    namespaceId: JSON.parse(namespaces.stdout).find(({ name }) => name === "default").id,
+    kubectl,
+    environment,
+  });
+  // OpenShell creates its physical namespace on first Sandbox use. Verify
+  // callback access now, after the regular Agent workflow exercised it.
+  assert.equal(
+    await runGatewayProbe({
+      directory: root,
       kubectl,
       environment,
-    });
-    // OpenShell creates its physical namespace on first Sandbox use. Verify
-    // callback access now, after the regular Agent workflow exercised it.
-    assert.equal(
-      await runGatewayProbe({
-        directory: root,
-        kubectl,
-        environment,
-        namespace: harnessNamespace,
-        name: `gateway-allowed-${suffix}`,
-        image: controllerImage,
-        gatewayIP: service.spec.clusterIP,
-        labels: {
-          "openshell.ai/managed-by": "openshell",
-          "openshell.ai/boundary-role": "supervisor",
-        },
-      }),
-      "Succeeded",
-    );
-  },
-);
+      namespace: harnessNamespace,
+      name: `gateway-allowed-${suffix}`,
+      image: controllerImage,
+      gatewayIP: service.spec.clusterIP,
+      labels: {
+        "openshell.ai/managed-by": "openshell",
+        "openshell.ai/boundary-role": "supervisor",
+      },
+    }),
+    "Succeeded",
+  );
+}
 
 test(
   "dev-up runs OCC in Compose with OpenShell and Kubernetes Compute in k3d",
@@ -1609,6 +1634,9 @@ test(
   },
   async (t) => {
     await releaseKubernetesProfile();
+    // Compose owns its stack, but a selected installer's failed preflight must
+    // not start a second cluster. An exact Compose selection has no such gate.
+    await installerPreparation;
     assertStockOpenShellImages();
     await access(occ);
     const root = await mkdtemp(

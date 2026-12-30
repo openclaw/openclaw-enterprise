@@ -227,7 +227,7 @@ func checkWorkspaceConfig(config map[string]any, m workspaceManifest) error {
 		}
 	}
 	environment, ok := workspaceObject(config, "env")
-	if !ok || !onlyWorkspaceKeys(environment, "shellEnv", "vars") {
+	if !ok {
 		return errWorkspaceLayout
 	}
 	shell, ok := workspaceObject(environment, "shellEnv")
@@ -250,15 +250,25 @@ func checkWorkspaceConfig(config map[string]any, m workspaceManifest) error {
 	if !ok {
 		return errWorkspaceLayout
 	}
-	for name, value := range vars {
+	allowedVariable := func(name string, value any) bool {
 		if _, ok := value.(string); !ok {
-			return errWorkspaceLayout
+			return false
 		}
 		// Stock trims variable names with JavaScript String.trim before applying them.
 		name = strings.ToUpper(strings.TrimFunc(name, func(r rune) bool {
 			return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r))
 		}))
-		if strings.HasPrefix(name, "OPENCLAW_") || strings.HasPrefix(name, "CLAWDBOT_") || slices.Contains([]string{"HOME", "USERPROFILE", "PREFIX", "ANDROID_DATA"}, name) {
+		return !strings.HasPrefix(name, "OPENCLAW_") && !strings.HasPrefix(name, "CLAWDBOT_") && !slices.Contains([]string{"HOME", "USERPROFILE", "PREFIX", "ANDROID_DATA"}, name)
+	}
+	for name, value := range vars {
+		if !allowedVariable(name, value) {
+			return errWorkspaceLayout
+		}
+	}
+	// Stock can migrate flat strings for discovery while archiving the authored
+	// config. Inspect both spellings, even when one would shadow the other.
+	for name, value := range environment {
+		if name != "shellEnv" && name != "vars" && !allowedVariable(name, value) {
 			return errWorkspaceLayout
 		}
 	}
@@ -989,8 +999,9 @@ func reviewTableCells(data []byte) ([]reviewCell, reviewPipeView) {
 				}
 			}
 		} else if len(row.text) == 0 || reviewTableBlock.Match(row.text) {
-			// A new block ends table projection, not an unquoted arithmetic continuation.
-			if row.depth != 0 {
+			// A block marker ends this cell before its punctuation. A blank line
+			// alone still permits an unquoted arithmetic continuation.
+			if len(row.text) != 0 || row.depth != 0 {
 				cut(line, line)
 			}
 			width = 0
