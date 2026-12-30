@@ -70,6 +70,11 @@ export interface AgentProvisioningWithWork {
 }
 
 export interface AgentProvisioningReadRepository {
+  findConsumedGatewayImportDigest(
+    namespaceId: string,
+    workId: string,
+    sourceId: string,
+  ): Promise<string | undefined>;
   findGatewayImportPreview(
     key: GatewayImportPreviewKey,
   ): Promise<FrozenGatewayImportPreview | undefined>;

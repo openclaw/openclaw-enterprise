@@ -2,6 +2,7 @@ import { importConfigurationEffect } from "./import-configuration-effect.ts";
 import {
   gatewayImportDestinationBinding,
   gatewayImportDestinationDigest,
+  consumedGatewayDestinationMatches,
   requireGatewayImportSource,
 } from "./gateway-import-destination.ts";
 import { createGatewayImportProducer } from "./gateway-import-producer.ts";
@@ -1315,6 +1316,23 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         sandboxPolicy.sandboxDriver()?.id,
         resourceValues.now().getTime(),
       );
+    }
+    if (restore && !admission && !statusRead && !replayOnly) {
+      const selected = sandboxPolicy.sandboxDriver();
+      if (
+        !(await consumedGatewayDestinationMatches(
+          state,
+          namespaceId,
+          record.workId,
+          source,
+          selected,
+          selected && dependencies.sandboxRegistrationFor(selected),
+        ))
+      ) {
+        throw new ResourceStateConflictError(
+          "The reviewed Gateway import destination changed. Obtain a new preview and submit it with a new request ID.",
+        );
+      }
     }
   }
 

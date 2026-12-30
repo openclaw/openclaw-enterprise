@@ -4625,6 +4625,7 @@ function repositories(
       insertGatewayImportPreview: provisioningUnavailable,
       consumeGatewayImportPreview: provisioningUnavailable,
       findGatewayRestoreBinding: provisioningAbsent,
+      findConsumedGatewayImportDigest: provisioningAbsent,
       findByWorkId: provisioningAbsent,
       findWithWork: provisioningAbsent,
       hasPendingNamespaceProvisioning: provisioningPendingAbsent,

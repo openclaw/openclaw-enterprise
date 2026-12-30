@@ -57,6 +57,7 @@ export function gatewayImportRetryExpired(agentId?: string): ResourceStateConfli
 }
 
 export interface AgentGatewayRestoreBinding {
+  readonly workId: string;
   readonly initialState: ComputeInitialStateReference;
   readonly firstRevisionId?: string;
   readonly deadlineAt: string;

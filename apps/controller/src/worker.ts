@@ -1863,6 +1863,7 @@ export class ControllerWorker {
       effect: (claim, operation) => this.withClaimHeartbeat(claim, operation),
     });
     this.resolveRevisionSecretContext = createRevisionCredentialResolver({
+      restoreSandboxOwner: this.restoreSandboxOwner,
       state: this.state,
       compute: this.compute,
       ...this.revisionHarnessCredentialDependencies,
@@ -2529,6 +2530,12 @@ export class ControllerWorker {
     );
   }
 
+  private readonly restoreSandboxOwner = (): InstalledDriver | undefined => {
+    return this.sandboxRegistration?.require("sandbox") === this.sandbox
+      ? this.sandboxRegistration
+      : undefined;
+  };
+
   private async dispatchFencedRevisionWrite<T>(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
@@ -2560,7 +2567,12 @@ export class ControllerWorker {
             // Receipt verification and other authority checks may have waited. Read the
             // Agent's current binding last, with the same locks used for dispatch.
             const started = performance.now();
-            const restore = await revisionInitialState(unit, this.compute, revision);
+            const restore = await revisionInitialState(
+              unit,
+              this.compute,
+              revision,
+              this.restoreSandboxOwner,
+            );
             if ("result" in restore || !isDeepStrictEqual(restore.initialState, initialState)) {
               throw new DependencyUnavailableError(
                 "The Gateway restore no longer owns this revision.",
@@ -2691,7 +2703,7 @@ export class ControllerWorker {
       // A recovered publication can arrive without its preparation context. Absence is
       // not permission to activate a first revision whose restore is still in custody.
       const restore = await this.state.read((view) =>
-        revisionInitialState(view, this.compute, revision),
+        revisionInitialState(view, this.compute, revision, this.restoreSandboxOwner),
       );
       if ("result" in restore || !isDeepStrictEqual(restore.initialState, context?.initialState)) {
         throw new DependencyUnavailableError(

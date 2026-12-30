@@ -5,17 +5,24 @@ import {
   type CredentialSource,
   type DriverRegistrationRef,
 } from "@openclaw-enterprise/contracts";
+import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import { canonicalProvisioningJson } from "./agent-provisioning.ts";
 import { ResourceStateConflictError } from "./errors.ts";
 
 type DestinationBinding = Pick<ComputeImportPreviewTarget, "sandbox" | "sourceBindingDigest">;
 
+function isGatewayImportSource(
+  source: Readonly<CredentialSource>,
+): source is Readonly<Extract<CredentialSource, { type: "static" }>> {
+  return (
+    source.type === "static" &&
+    source.connectionTemplateId === undefined &&
+    source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "openai"
+  );
+}
+
 export function requireGatewayImportSource(source: Readonly<CredentialSource>) {
-  if (
-    source.type !== "static" ||
-    source.connectionTemplateId !== undefined ||
-    source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] !== "openai"
-  ) {
+  if (!isGatewayImportSource(source)) {
     throw new ResourceStateConflictError(
       "Gateway import requires a ready static Source with the OpenAI provider preset.",
     );
@@ -60,4 +67,36 @@ export function gatewayImportDestinationDigest(
     sourceBindingDigest,
   };
   return createHash("sha256").update(canonicalProvisioningJson(pins)).digest("hex");
+}
+
+export async function consumedGatewayDestinationMatches(
+  view: PlatformReadView,
+  namespaceId: string,
+  workId: string,
+  source: Readonly<CredentialSource>,
+  sandbox: DestinationBinding["sandbox"] | undefined,
+  registration: Readonly<DriverRegistrationRef> | undefined,
+): Promise<boolean> {
+  if (
+    !sandbox ||
+    !registration ||
+    source.namespaceId !== namespaceId ||
+    source.state !== "ready" ||
+    !isGatewayImportSource(source)
+  ) {
+    return false;
+  }
+  const reviewed = await view.provisioning.findConsumedGatewayImportDigest(
+    namespaceId,
+    workId,
+    source.id,
+  );
+  return (
+    reviewed !== undefined &&
+    reviewed ===
+      gatewayImportDestinationDigest(
+        gatewayImportDestinationBinding(namespaceId, source, sandbox),
+        registration,
+      )
+  );
 }

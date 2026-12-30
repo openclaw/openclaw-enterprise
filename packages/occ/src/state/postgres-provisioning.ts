@@ -490,12 +490,28 @@ export function postgresProvisioning(
         ],
       );
     },
+    findConsumedGatewayImportDigest: async (namespaceId, workId, sourceId) => {
+      const [row] = decodeQueryRows(
+        await client.query(
+          `SELECT p.destination_binding_digest FROM occ.agent_provisioning_work AS job
+         JOIN occ.gateway_import_previews AS p
+           ON p.installation_id = (SELECT id FROM occ.installation)
+          AND p.namespace_id = job.namespace_id AND p.actor_id = job.actor_id
+          AND p.preview_id = job.plan->'gatewayRestore'->>'previewId'
+          AND p.restore_id = job.plan->'gatewayRestore'->>'restoreId'
+         WHERE job.namespace_id = $1 AND job.work_id = $2 AND p.source_id = $3
+           AND p.consumed_at IS NOT NULL`,
+          [namespaceId, workId, sourceId],
+        ),
+      );
+      return row && optionalText(row, "destination_binding_digest");
+    },
     findGatewayImportPreview: (key) => gatewayImportPreview(key, false),
     consumeGatewayImportPreview: (key) => gatewayImportPreview(key, true),
     findGatewayRestoreBinding: async (namespaceId, agentId) => {
       const rows = decodeQueryRows(
         await client.query(
-          `SELECT provisioning.status, provisioning.completed_phase, provisioning.revision_id,
+          `SELECT provisioning.work_id, provisioning.status, provisioning.completed_phase, provisioning.revision_id,
                 work.state AS queue_state, work.reason_code,
                 plan->'gatewayRestore'->>'restoreId' AS restore_id,
                 plan->'gatewayRestore'->>'archiveDigest' AS archive_digest,
@@ -516,6 +532,7 @@ export function postgresProvisioning(
       const firstRevisionId = optionalText(row, "revision_id");
       return {
         ...gatewayRestoreLifecycle(row),
+        workId: text(row, "work_id"),
         deadlineAt: text(row, "deadline_at"),
         initialState: {
           namespaceId,

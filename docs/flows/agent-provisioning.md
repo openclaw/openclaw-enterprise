@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: "2026-12-29"
-last_updated_session: "authoring-run/478a5f89-04ce-4cf7-ac61-c51b3d09fcf6"
+updated: "2026-12-30"
+last_updated_session: authoring-run/7f26019b-5e37-406b-8697-aa50a4e7361a
 ---
 
 # Agent provisioning flow
@@ -88,9 +88,9 @@ OCC checks Namespace repository selections. Admission and retry refuse undeliver
 
 OCC saves the request and fingerprint in `agent_provisioning_work` and queues `controller_work` of kind `provisioning`. Within an actor and Namespace, identical requests replay; changed inputs conflict.
 
-Gateway import checks committed work under the Namespace lock before selection and on Compute refusal. Exact replay needs no staging. New Apply compares the authorized Source binding and selected Sandbox and Compute before sending choices. Correct choices only on a live, matching preview.
+Apply checks for committed work under the Namespace lock before selection and on Compute refusal. Exact replay needs no staging. New choices require a live preview matching the authorized Source, Sandbox and Compute.
 
-At [consumption](../../packages/occ/src/state/postgres-provisioning.ts), OCC compares the locked Source and current Drivers again. PostgreSQL checks both deadlines and commits consumption with the job. Preview loss or destination drift requires a new preview and request ID. Bundled Compute cannot supply protected selection.
+At [consumption](../../packages/occ/src/state/postgres-provisioning.ts), OCC rechecks the locked Source and Drivers. PostgreSQL checks both deadlines and commits the job with its preview reference. Lost or changed destinations need a new preview and request ID. Bundled Compute cannot perform protected selection.
 
 `202`: `data.provisioning` contains the work ID and status URL. Progress excludes input values and backend credentials.
 
@@ -122,7 +122,7 @@ settings before workload replacement.
 
 Handoff records the first revision in a Read Committed admission transaction. Reconciliation starts and activates it; provisioning waits without spending attempts. On success PostgreSQL marks provisioning `succeeded`. With a claim audit attempt ID, State stages `openclaw.controller_work.completed` for [delivery after commit](audit-ledger.md).
 
-For imports, `guardAgentProvisioning` holds the Agent for the original claim despite other deployments, cancellation or failure. Before preparation and activation, `apps/controller/src/worker/revision-inputs.ts:revisionInitialState` checks the Agent: only its first matching revision carries the restore reference. To commit success and release the hold, provisioning verifies both [storage receipts](../reference/drivers/compute.md#interface) with Compute and confirms that revision remains active.
+Imports hold the Agent for the original claim. Forward provisioning and first-revision dispatch compare the consumed preview’s commitment with the current Source and installed Sandbox registration. Missing or changed evidence refuses writes, not exact replay or owned cleanup. Only revision 1 carries the restore reference. Release requires an active revision and both [storage receipts](../reference/drivers/compute.md#interface).
 
 Job status shows wait, success or a safe deployment error. Stop during rollout gives `REVISION_STOPPED`; Stop or Delete before handoff gives `PROVISIONING_CANCELLED` with its action. Agent and revision IDs survive restart.
 
@@ -194,6 +194,8 @@ Requests have no delete API; Agent deletion removes its requests. Agent-less req
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-30 18:05: Trace the consumed destination through worker dispatch. (authoring-run/7f26019b-5e37-406b-8697-aa50a4e7361a - 75ef6c07)
 
 - 2026-12-29 08:08: Separate terminal expiry reads from write admission. (authoring-run/478a5f89-04ce-4cf7-ac61-c51b3d09fcf6 - 10da5b7f0b2e8eb02b2850f4b1414b131143f9d1)
 

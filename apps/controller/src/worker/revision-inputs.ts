@@ -18,7 +18,10 @@ import {
 } from "@openclaw-enterprise/contracts";
 import {
   DependencyUnavailableError,
+  consumedGatewayDestinationMatches,
+  type InstalledDriver,
   type PlatformReadView,
+  type PlatformUnitOfWork,
   type PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
 import { isDeepStrictEqual } from "node:util";
@@ -117,6 +120,7 @@ export async function resolveRevisionCredentialSource(
 }
 
 interface RevisionCredentialDependencies {
+  readonly restoreSandboxOwner: () => InstalledDriver | undefined;
   readonly state: Pick<PostgresPlatformState, "read" | "transactWithQueue">;
   readonly compute: ComputeDriver;
   readonly credentialDeliveryRef:
@@ -171,9 +175,10 @@ export async function resolveRevisionHarnessAuth(
 
 /** Resolve by Agent, not candidate revision: a competing revision must see the same hold. */
 export async function revisionInitialState(
-  view: PlatformReadView,
+  view: PlatformReadView | PlatformUnitOfWork,
   compute: ComputeDriver,
   revision: Readonly<AgentRevision>,
+  selectedOwner: () => InstalledDriver | undefined,
 ) {
   const binding = await view.provisioning.findGatewayRestoreBinding(
     revision.namespaceId,
@@ -196,6 +201,30 @@ export async function revisionInitialState(
     revision.revision !== 1 ||
     binding.initialState.namespaceId !== revision.namespaceId ||
     binding.initialState.agentId !== revision.agentId
+  ) {
+    return refuseRevisionInputs("GATEWAY_RESTORE_HELD");
+  }
+  const sandboxOwner = selectedOwner();
+  const sandbox = sandboxOwner?.require("sandbox");
+  const sourceId = revisionHarnessSourceId(revision);
+  const sources = view.credentialSources;
+  const source =
+    sourceId &&
+    ("lockCredentialSource" in sources
+      ? await sources.lockCredentialSource(revision.namespaceId, sourceId)
+      : await sources.findCredentialSource(revision.namespaceId, sourceId));
+  if (
+    !sandbox ||
+    sandbox.id !== revision.sandboxDriverId ||
+    !source ||
+    !(await consumedGatewayDestinationMatches(
+      view,
+      revision.namespaceId,
+      binding.workId,
+      source,
+      sandbox,
+      sandboxOwner?.ref,
+    ))
   ) {
     return refuseRevisionInputs("GATEWAY_RESTORE_HELD");
   }
@@ -337,7 +366,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
       workspaceSetup: await view.workspaceSetups.find(revision.namespaceId, revision.agentId),
       restore:
         operation.kind === "reconcile"
-          ? await revisionInitialState(view, compute, revision)
+          ? await revisionInitialState(view, compute, revision, dependencies.restoreSandboxOwner)
           : undefined,
     }));
     if (restore && "result" in restore) {
