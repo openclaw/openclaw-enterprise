@@ -1,6 +1,7 @@
 import type {
   AgentRevision,
   ComputeAgentBinding,
+  ComputeRevisionContext,
   HarnessLaunchDescription,
   HarnessWorkloadRequirements,
   RevisionHarnessDescriptor,
@@ -24,6 +25,7 @@ export interface HarnessNamespace {
 export interface HarnessContext {
   readonly revision: AgentRevision;
   readonly namespace: HarnessNamespace;
+  readonly resolveGitCommitIdentity?: ComputeRevisionContext["resolveGitCommitIdentity"];
 }
 
 interface WorkspaceOwner {

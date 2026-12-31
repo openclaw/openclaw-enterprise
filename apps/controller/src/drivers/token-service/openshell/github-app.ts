@@ -10,6 +10,8 @@ import {
   requireInstallationTokenUrl,
   requireCurrentGitHubScope,
 } from "../../../connections/github-app-enrollment.ts";
+import type { GitHubAppSourceIssuer } from "../../../connections/github-app-issuer.ts";
+import { GitHubBotIdentityCache } from "../../repo/github/commit-identity.ts";
 import { buildGitHubAppSource } from "../source-metadata.ts";
 import type { OpenShellTokenServiceOptions } from "./driver.ts";
 import { ownershipConflict } from "./provider.ts";
@@ -21,18 +23,20 @@ type Client = Awaited<ReturnType<Clients["find"]>>;
 
 /** Bind the Client's Workspace Secret to a Provider for native issuance and renewal. */
 export class OpenShellGitHub {
-  private readonly installationTokenUrl: (installationId: string) => string;
+  private readonly issuer: GitHubAppSourceIssuer;
+  private readonly gitIdentities: GitHubBotIdentityCache;
   private readonly options: OpenShellTokenServiceOptions;
   private readonly clients: OpenShellClientSecrets;
 
   constructor(
     options: OpenShellTokenServiceOptions,
     clients: OpenShellClientSecrets,
-    installationTokenUrl: (installationId: string) => string,
+    issuer: GitHubAppSourceIssuer,
   ) {
     this.options = options;
     this.clients = clients;
-    this.installationTokenUrl = installationTokenUrl;
+    this.issuer = issuer;
+    this.gitIdentities = new GitHubBotIdentityCache(this.issuer);
   }
 
   private checkedClient(client: Client, source: Source) {
@@ -48,7 +52,7 @@ export class OpenShellGitHub {
     ) {
       ownershipConflict();
     }
-    const endpoint = this.installationTokenUrl(source.scope.installationId);
+    const endpoint = this.issuer.installationTokenUrl(source.scope.installationId);
     requireInstallationTokenUrl(client, endpoint, typeof this.options.githubApp === "function");
     return { client: { ...client, tokenServiceInstanceId }, workspaceId, endpoint };
   }
@@ -60,10 +64,25 @@ export class OpenShellGitHub {
       source,
       this.options.tokenServiceInstanceId,
     );
-    const client = await view.credentialClients.find(source.credentialClientId);
-    if (this.checkedClient(client, source).workspaceId !== source.backendRef?.workspaceId) {
+    const { client, workspaceId } = this.checkedClient(
+      await view.credentialClients.find(source.credentialClientId),
+      source,
+    );
+    if (workspaceId !== source.backendRef?.workspaceId) {
       ownershipConflict();
     }
+    return client;
+  }
+
+  async resolveGitCommitIdentity(source: Source, signal: AbortSignal) {
+    const client = await this.options.state.read((view) => this.assertScope(source, view));
+    if (client.githubOrigin !== undefined && client.githubOrigin !== this.issuer.origin) {
+      ownershipConflict();
+    }
+    this.clients.assertSigningClient(client);
+    return this.gitIdentities.resolve(client.appId, signal, async (useJwt) => {
+      return useJwt(await this.clients.signClientAssertion(client, signal));
+    });
   }
 
   async source(
@@ -98,7 +117,7 @@ export class OpenShellGitHub {
     const secretName = await this.clients.reference(client, workspace, endpoint, signal);
     return {
       strategy: GITHUB_APP_INSTALLATION_STRATEGY,
-      tokenUrl: this.installationTokenUrl("{installation_id}"),
+      tokenUrl: this.issuer.installationTokenUrl("{installation_id}"),
       inputs: {
         // GitHub accepts the numeric App ID as the JWT issuer.
         parameters: {

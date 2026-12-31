@@ -11,6 +11,7 @@ import {
   startPreparedGitHubGitOwner,
 } from "./backends/repository-credentials/prepared-git-owner.ts";
 import { repositoryGitAuthority } from "./composition/repository-credentials/custody-selection.ts";
+import { createGitHubAppSourceIssuer } from "./connections/github-app-issuer.ts";
 import { closeDriverResources, closeResources } from "./composition/close-resources.ts";
 import {
   loadInstallationConfiguration,
@@ -255,13 +256,19 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         );
       }
       const { issuerCaPath, ...owner } = drivers.preparedRepositoryGit;
+      const ca = issuerCaPath ? { ca: Buffer.from(await readPublicCaBundle(issuerCaPath)) } : {};
+      const { origin, app, publicUser } = createGitHubAppSourceIssuer({
+        ...ca,
+        ...(owner.apiOrigin && { apiOrigin: owner.apiOrigin }),
+      });
       preparedRepositoryGit = await startPreparedGitHubGitOwner({
         ...repositoryOwner,
         ...owner,
         ...(options.controlPlaneAuditEnabled && {
           auditAuthorization: workerState.observeReceiptAuthorization,
         }),
-        ...(issuerCaPath ? { ca: Buffer.from(await readPublicCaBundle(issuerCaPath)) } : {}),
+        ...ca,
+        identityIssuer: { origin, app, publicUser },
         pool,
         registry: repositoryRegistry,
         repositoryGitCustody: repositoryGitAuthority(drivers),
@@ -300,6 +307,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         ? {}
         : {
             repositoryGitMaterial: preparedRepositoryGit.revisionMaterial,
+            resolvePreparedGitIdentity: preparedRepositoryGit.resolveGitCommitIdentity,
             observeNativeRepositoryWithdrawal: preparedRepositoryGit.observeNativeWithdrawal,
           }),
       ...(readinessPath === undefined

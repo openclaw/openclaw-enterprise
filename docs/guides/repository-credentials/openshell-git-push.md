@@ -119,7 +119,8 @@ Agent [open pull requests](../../reference/repository-credentials/access-levels.
 In the Agent's Control UI, ask it to run this block with the native shell in
 its workspace. Open the Git tool output to see the result. Replace `example/project` with the approved GitHub owner and repository. Choose
 a new branch name allowed by the repository's branch rules. The managed request
-path supplies authentication.
+path supplies authentication. Check the [Git identity](../../reference/repository-credentials.md#git-commit-identity)
+against the expected App bot before committing.
 
 ```sh
 set -eu
@@ -132,8 +133,9 @@ cd "$branch"
 existing=$(git ls-remote --refs origin "refs/heads/$branch")
 test -z "$existing"
 git switch -c "$branch"
-git -c user.name='Repository Agent' -c user.email='agent@example.invalid' \
-  commit --allow-empty -m 'Verify OpenShell Git access'
+git var GIT_AUTHOR_IDENT
+git var GIT_COMMITTER_IDENT
+git commit --allow-empty -m 'Verify OpenShell Git access'
 git push origin "HEAD:refs/heads/$branch"
 git rev-parse HEAD
 ```

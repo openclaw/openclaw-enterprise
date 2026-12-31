@@ -216,6 +216,14 @@ export function createGitHubProtocol({
           end < items.length ? { link: discoveryLink(`<${next.href}>; rel="next"`) } : {},
         );
       };
+      if (request.method === "GET" && url.pathname === "/users/fixture-app%5Bbot%5D") {
+        if (request.headers.authorization !== undefined) {
+          json(403, { message: "Public identity lookup received credentials" });
+        } else {
+          json(200, { id: 47382, login: "fixture-app[bot]", type: "Bot" });
+        }
+        return;
+      }
       const membership = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(url.pathname);
       if (
         request.method === "GET" &&
@@ -244,7 +252,12 @@ export function createGitHubProtocol({
             byPath(membership[1]!) && all.find(({ id }) => id === Number(fixtureInstallationId));
           json(installed ? 200 : 404, installed ?? { message: "Not found" });
         } else if (url.pathname === "/app") {
-          json(200, { id: appIdentityId, name: "Fixture App", installations_count: all.length });
+          json(200, {
+            id: appIdentityId,
+            name: "Fixture App",
+            slug: "fixture-app",
+            installations_count: all.length,
+          });
         } else if (url.pathname === "/app/installations") {
           page(all, (items) => items);
         } else {

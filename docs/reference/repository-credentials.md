@@ -5,6 +5,21 @@ Use verified HTTPS. [OpenShell can inject a credential](drivers/credential-proxy
 on a matching plaintext request, even on port 443.
 See [setup](../guides/repository-credentials.md) and [credential delivery](../design/credential-proxy-architecture.md).
 
+## Git commit identity
+
+On a fresh launch with GitHub App read or write access, the verified App bot
+becomes the default author and committer in every checkout, including unrelated
+repositories. Global and local Git settings override it. Check with
+`git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`. Attribution grants
+no push access.
+
+The credential owner rechecks access before reusing an App identity.
+Worker restarts clear the cache.
+
+If verification alone fails, startup continues without defaults and logs
+`GIT_COMMIT_IDENTITY_UNAVAILABLE`. **Deploy a new version** to retry with
+the same settings. Launch retries and container restarts preserve the original result.
+
 ## Native OpenShell Git with TokenService
 
 Dedicated Codex and Dedicated OpenClaw (service mode) can share a short-lived

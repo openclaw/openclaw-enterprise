@@ -178,8 +178,6 @@ test(
           "cd " + dir,
           "git pull --ff-only",
           'test "$(git rev-parse HEAD)" = ' + git.initialSha,
-          "git config user.name Skipper",
-          "git config user.email skipper@example.invalid",
           "printf '%s' '" + content + "' > skipper-proof.txt",
           "git add -- skipper-proof.txt",
           "git commit -qm 'Private Skipper proof'",
@@ -191,6 +189,15 @@ test(
       const remote = await witness("/fetch");
       const { sha, refs } = remote;
       assert.match(sha, /^[a-f0-9]{40}$/);
+      // Inspect the independently fetched commit. A client override or machine
+      // account must not mask missing launch defaults in the native Harness.
+      const identity =
+        "skipper-fixture[bot] <283940+skipper-fixture[bot]@users.noreply.github.com>";
+      for (const field of ["author", "committer"]) {
+        assert.ok(
+          remote.commit.split("\n").some((line) => line.startsWith(field + " " + identity + " ")),
+        );
+      }
       assert.ok(
         native.commitShas.includes(sha),
         "actual native execution must produce the commit independently fetched from fresh storage",

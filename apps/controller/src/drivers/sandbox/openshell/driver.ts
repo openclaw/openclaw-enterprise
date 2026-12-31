@@ -31,7 +31,9 @@ import {
 import { randomUUID } from "node:crypto";
 import { namespaceIdentityRefusal } from "../../../backends/openshell/gateway-errors.ts";
 import { managedCredentialAliasesEnvironment } from "./plugin-runtime.ts";
+import { gitCommitIdentityValue } from "../../compute/runtime-startup.ts";
 import {
+  GIT_IDENTITY_REQUIRED,
   STAGED_HARNESS_ACTIVATE,
   STAGED_HARNESS_PREPARE,
   stagedHarnessSupervisor,
@@ -2156,6 +2158,23 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     };
   }
 
+  // ExecSandbox can outlive its RPC. Lock HOME because prepare replaces the
+  // plan inode. The trailing slash prevents flock creating a file at HOME
+  // before setup. Activation holds this lock until the supervisor responds.
+  private stagedCommand(program: string, input?: string) {
+    return [
+      "/usr/bin/flock",
+      "--no-fork",
+      "--timeout",
+      "15",
+      `${this.harnessHome}/`,
+      "/usr/local/bin/node",
+      "-e",
+      program,
+      ...(input ? [input] : []),
+    ];
+  }
+
   async prepareStagedHarness(
     context: SandboxHarnessContext,
     projections: readonly CredentialProjection[],
@@ -2234,17 +2253,28 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         "The staged Sandbox is not ready for initial workspace setup.",
       );
     }
-    const exit = await client.execSandbox(
-      {
-        workspace: workspaceName(context.namespace),
-        sandbox: ref.resourceName,
-        command: ["/usr/local/bin/node", "-e", STAGED_HARNESS_PREPARE],
-        environment: { HOME: this.harnessHome },
-        stdin: JSON.stringify(preparedProjections),
-        timeoutSeconds: 30,
-      },
-      context.signal,
-    );
+    const resolve = bindings.some(({ consumer }) => consumer.kind === "repository")
+      ? context.resolveGitCommitIdentity
+      : undefined;
+    const prepare = (input?: string) =>
+      client.execSandbox(
+        {
+          workspace: workspaceName(context.namespace),
+          sandbox: ref.resourceName,
+          command: this.stagedCommand(STAGED_HARNESS_PREPARE, input),
+          environment: { HOME: this.harnessHome },
+          stdin: JSON.stringify(preparedProjections),
+          timeoutSeconds: 30,
+        },
+        context.signal,
+      );
+    // A lost acknowledgement must not repeat the GitHub lookup or replace an
+    // already prepared identity. Only an idle supervisor requests launch data.
+    let exit = await prepare(resolve ? "resolve" : undefined);
+    if (resolve && exit === GIT_IDENTITY_REQUIRED) {
+      const identity = await resolve(context.signal);
+      exit = await prepare(identity && gitCommitIdentityValue(identity));
+    }
     if (exit !== 0) {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness preparation failed.");
     }
@@ -2262,7 +2292,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       {
         workspace: workspaceName(context.namespace),
         sandbox: ref.resourceName,
-        command: ["/usr/local/bin/node", "-e", STAGED_HARNESS_ACTIVATE],
+        command: this.stagedCommand(STAGED_HARNESS_ACTIVATE),
         environment: { HOME: this.harnessHome },
         stdin: "",
         timeoutSeconds: 30,

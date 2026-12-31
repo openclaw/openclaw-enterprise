@@ -1,9 +1,73 @@
 // Startup steps shared by the Kubernetes and Docker runtime wrappers. Each
 // returns program text that a wrapper embeds in its generated Node program.
 
+import type { GitCommitIdentity } from "@openclaw-enterprise/contracts";
 import { EXITED_OPENCLAW_STATE_STOP_WAIT_MS } from "./embedded-gateway-owner.ts";
 
 const STARTUP_PHASE_EVENT = "runtime.startup_phase";
+
+export const GIT_COMMIT_IDENTITY_ENVIRONMENT = "OCE_GIT_COMMIT_IDENTITY";
+
+// Keep launch data opaque to Kubernetes variable expansion. Accept only this
+// exact pair on recovery, never an arbitrary environment value or program.
+export function gitCommitIdentityValue({ name, email }: GitCommitIdentity): string {
+  return Buffer.from(JSON.stringify({ name, email })).toString("base64");
+}
+
+export function validGitCommitIdentityValue(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 8192) {
+    return false;
+  }
+  try {
+    const pair = JSON.parse(Buffer.from(value, "base64").toString("utf8")) as GitCommitIdentity;
+    return (
+      [pair.name, pair.email].every(
+        (field) =>
+          typeof field === "string" &&
+          field.trim().length > 0 &&
+          field.length <= 512 &&
+          !/[\p{Cc}<>]/u.test(field),
+      ) &&
+      /^[^\s@]+@[^\s@]+$/u.test(pair.email) &&
+      gitCommitIdentityValue(pair) === value
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Run in the Harness before starting Git consumers. System scope leaves the
+// user's global and local settings in control. A dedicated worker passes its
+// system file to shell tools explicitly instead of inheriting the wrapper's env.
+export function gitCommitIdentityStartup(includeSystem = true): string {
+  return String.raw`{
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const { name, email } = JSON.parse(Buffer.from(process.env.${GIT_COMMIT_IDENTITY_ENVIRONMENT}, "base64").toString("utf8"));
+  delete process.env.${GIT_COMMIT_IDENTITY_ENVIRONMENT};
+  const quote = (value) => {
+    if (typeof value !== "string" || !value.trim() || value.length > 512 || /[\x00-\x1f\x7f<>]/u.test(value)) {
+      throw new Error("Invalid Git commit identity.");
+    }
+    return JSON.stringify(value);
+  };
+  const execution = process.env.OPENCLAW_NODE_WORKER_EXECUTION
+    ? JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION) : undefined;
+  const system = execution?.gitConfigFile ?? ${includeSystem ? '"/etc/gitconfig"' : "undefined"};
+  const config = (system ? "[include]\n\tpath = " + quote(system) + "\n" : "") +
+    "[user]\n\tname = " + quote(name) + "\n\temail = " + quote(email) + "\n";
+  const directory = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "oce-git-"));
+  const file = path.join(directory, "config");
+  fs.writeFileSync(file, config, { mode: 0o600, flag: "wx" });
+  if (execution) {
+    execution.gitConfigFile = file;
+    process.env.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(execution);
+  } else {
+    process.env.GIT_CONFIG_SYSTEM = file;
+  }
+}
+`;
+}
 
 // A preconfigured temporary roster lets setup seed native files without publishing
 // a new Agent identity. Disable onboarding actions unrelated to the workspace.

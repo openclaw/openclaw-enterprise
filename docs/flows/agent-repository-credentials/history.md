@@ -8,6 +8,12 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 ## Changelog
 
+- 2026-12-22 15:04: Cache bot identities. (authoring-run/4d258ec06913bf1b - 1cab952e8a5b6d11bf4173ff1063916e230bf695)
+
+- 2026-12-22 14:54: Trace owner-bound Git lookup. (authoring-run/e464c02c2ef70c6f - 49f00fbabbd9e3d4fc4129d6aa497c3d56e42bd2)
+
+- 2026-12-22 14:31: Document metadata GETs. (authoring-run/15f11569-0fd8-49d0-a879-f254f8b5d970 - 6f49fe760d87386483569c103f1fd57aaa3b8c53)
+
 - 2026-12-22 11:16: Trace authenticated metadata reads for approved repositories. (authoring-run/66728a1d-e2be-411b-bca0-d8afe30a2b2f - 56b6ac8f7983951cd49f33872ed01d34618385f6)
 
 - 2026-12-21 17:17: Store only the rendered prompt addition. (authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c - 228e8c9acace9a90e18a1bc0cc0572797577bab8)

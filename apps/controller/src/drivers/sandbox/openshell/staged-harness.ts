@@ -1,4 +1,11 @@
-import { CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT } from "../../compute/kubernetes/runtime-entrypoints.ts";
+import {
+  CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
+  RUNTIME_WRAPPER_COMMAND,
+} from "../../compute/kubernetes/runtime-entrypoints.ts";
+import {
+  GIT_COMMIT_IDENTITY_ENVIRONMENT,
+  gitCommitIdentityStartup,
+} from "../../compute/runtime-startup.ts";
 import { managedCredentialAliasesEnvironment } from "./plugin-runtime.ts";
 
 // The dedicated worker filters GIT_SSL_CAINFO. Its image config selects the
@@ -181,7 +188,10 @@ for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => {
 `;
 }
 
-/** Preparation carries launch inputs privately on ExecSandbox stdin. */
+/** An idle supervisor needs the identity decision before it can save launch inputs. */
+export const GIT_IDENTITY_REQUIRED = 75;
+
+/** Preparation carries credential projections privately on ExecSandbox stdin. */
 export const STAGED_HARNESS_PREPARE = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
@@ -192,7 +202,21 @@ const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
 if (plan.state === "active") process.exit(0);
 const projections = JSON.parse(input.toString("utf8"));
 if ((plan.state !== "idle" && plan.state !== "prepared") || !Array.isArray(plan.command) || plan.command.length === 0 || !Array.isArray(projections)) process.exit(1);
-fs.writeFileSync(planPath, JSON.stringify({ state: "prepared", command: plan.command, projections }), { mode: 0o600 });
+// Keep the Sandbox supervisor immutable. Install the controller's optional
+// startup prelude once on its child, preserving it across preparation retries.
+if (plan.state === "idle" && process.argv[1]) {
+  if (process.argv[1] === "resolve") process.exit(${GIT_IDENTITY_REQUIRED});
+  const wrapper = ${JSON.stringify(RUNTIME_WRAPPER_COMMAND)};
+  if (!wrapper.every((part, index) => plan.command[index] === part) || typeof plan.command[wrapper.length] !== "string") process.exit(1);
+  const input = "process.env.${GIT_COMMIT_IDENTITY_ENVIRONMENT} = " + JSON.stringify(process.argv[1]) + ";\n";
+  plan.command[wrapper.length] = input + ${JSON.stringify(gitCommitIdentityStartup())} + plan.command[wrapper.length];
+}
+// A killed writer can leave a partial sibling. The next lock holder can
+// discard it without disturbing the last complete plan.
+const pending = planPath + ".pending";
+fs.rmSync(pending, { force: true });
+fs.writeFileSync(pending, JSON.stringify({ state: "prepared", command: plan.command, projections }), { mode: 0o600, flag: "wx" });
+fs.renameSync(pending, planPath);
 `;
 
 /** ExecSandbox receives the supervisor's current provider environment on each fresh launch. */

@@ -17,7 +17,7 @@ import type {
   RevisionHarnessDescriptor,
   SandboxFacet,
 } from "../../index.ts";
-import type { RepositoryExecutionIdentity } from "../repo/index.ts";
+import type { GitCommitIdentity, RepositoryExecutionIdentity } from "../repo/index.ts";
 import type { SandboxLogChunk, SandboxLogContext, SandboxLogRequest } from "../../runtime-logs.ts";
 import type {
   PublicOnlyAddition,
@@ -158,6 +158,8 @@ export interface SandboxNamespaceContext {
 }
 
 export interface SandboxHarnessContext extends SandboxNamespaceContext {
+  /** Resolve only when starting a new Harness. Forward the result to shared startup. */
+  resolveGitCommitIdentity?(signal: AbortSignal): Promise<GitCommitIdentity | undefined>;
   readonly revision: Readonly<AgentRevision>;
   readonly requirements: HarnessWorkloadRequirements;
   /** Refuse a missing workload before creating resources or reading enrollment credentials. */

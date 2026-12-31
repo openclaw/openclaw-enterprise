@@ -246,7 +246,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       checkStore: this.providers.checkStore.bind(this.providers),
       signGitHubApp: issuer.sign,
     });
-    this.github = new OpenShellGitHub(options, this.clients, issuer.installationTokenUrl);
+    this.github = new OpenShellGitHub(options, this.clients, issuer);
     if (
       !isNonEmptyString(options.tokenServiceInstanceId) ||
       options.backend.drivers.token_service !== this.id
@@ -703,8 +703,15 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     return this.providers.resolveCredential(await this.savedSource(ref), signal);
   }
 
-  assertCurrentGitHubAppSourceScope(source: Readonly<GitHubAppInstallationCredentialSource>) {
-    return this.options.state.read((view) => this.github.assertScope(source, view));
+  async assertCurrentGitHubAppSourceScope(source: Readonly<GitHubAppInstallationCredentialSource>) {
+    await this.options.state.read((view) => this.github.assertScope(source, view));
+  }
+
+  resolveGitCommitIdentity(
+    source: Readonly<GitHubAppInstallationCredentialSource>,
+    signal: AbortSignal,
+  ) {
+    return this.github.resolveGitCommitIdentity(source, signal);
   }
 
   async forceRefresh(

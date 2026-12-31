@@ -414,14 +414,18 @@ export class OpenShellClientSecrets {
     return this.readValue(client, signal);
   }
 
-  async signClientAssertion(client: GitHubSigningClient, signal: AbortSignal) {
-    signal.throwIfAborted();
+  assertSigningClient(client: GitHubSigningClient) {
     if (
       client.kind !== "github-app" ||
       secretEndpointDigest(checkedEndpoints(client)) !== registration(client).endpoints
     ) {
       conflict();
     }
+  }
+
+  async signClientAssertion(client: GitHubSigningClient, signal: AbortSignal) {
+    signal.throwIfAborted();
+    this.assertSigningClient(client);
     const value = await this.readValue(client, signal);
     signal.throwIfAborted();
     return this.options.signGitHubApp(client.appId, value);
