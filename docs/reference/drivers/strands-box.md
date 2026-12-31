@@ -271,8 +271,7 @@ it for cleanup, rotate or revoke retired keys, and use a fresh Agent and key.
 Omit `stockLauncher` for the receiver (its processes can read the key);
 enable development mode per deployment and redeploy for a replacement.
 
-The companion can [read the active revision](../authentication/agent-workloads.md#stock-strands-box)
-for the harness. Grant the ServicePrincipal `read` on its Agent.
+[Metadata access](../authentication/agent-workloads.md#stock-strands-box) requires ServicePrincipal `read` on its Agent.
 
 ### Use a managed OpenAI Source
 

@@ -16,11 +16,11 @@ allowed requests, [the Proxy can forward an opaque placeholder](../reference/dri
 
 [Kubernetes Compute](../reference/drivers/strands-box.md) supplies the revision, namespace and requirements through [`apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts:SandboxHarnessRuntime.prepare`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts).
 
-[Build the companion](../guides/integrations/build-strands-box-companion.md) with the reviewed Box binaries and matching OCE modules. It runs as `node`.
+[Build the companion](../guides/integrations/build-strands-box-companion.md) with reviewed Box binaries and matching OCE modules. Run as `node`.
 
 ## Flow
 
-Discovery checks the Harness Service even before workload readiness.
+Discovery checks the Harness Service before readiness.
 
 ```mermaid
 graph TD
@@ -143,8 +143,8 @@ it forwards shutdown to Box. Loss of supervision ends the workload.
 
 ### Agent metadata
 
-When enabled, the [Agent metadata socket](../reference/authentication/agent-workloads.md#stock-strands-box)
-lets the harness read its active revision. The companion [authenticates to OCC](agent-workload-identity.md).
+The [optional socket](../reference/authentication/agent-workloads.md#stock-strands-box) serves active revisions through the
+[authenticated companion](agent-workload-identity.md).
 
 ### Managed Source startup
 

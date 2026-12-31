@@ -120,9 +120,9 @@ For new revisions, `admitted_spec` records the selected Sources and any
 
 ### `agent_workload_assignments`
 
-Links an Agent revision to a verified workload and its delegates.
+Maps Agent revisions to verified workloads and delegates.
 [Retirement](../authentication/agent-workloads.md#retire-before-changing-proxies)
-invalidates tokens for that assignment and preserves the Agent’s IAM grants.
+invalidates assignment tokens but preserves IAM grants.
 
 ### `workspace_setups`
 
