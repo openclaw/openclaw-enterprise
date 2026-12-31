@@ -26,7 +26,7 @@ type FailureDiagnostics = {
 };
 
 test(
-  "demo Helm stack ingests fixture metrics and OTLP logs through Grafana",
+  "demo Helm stack ingests fixture metrics, logs, and traces through Grafana",
   {
     skip:
       process.env.OCC_TEST_OBSERVABILITY_DEMO === "1"
@@ -58,6 +58,36 @@ test(
       );
       return rows.some(({ values }) => values.some(([, line]) => line === marker));
     });
+    // The approved fixture Pod supplies a forged Agent ID and content. The real
+    // receiver must identify the sender and remove content before Tempo stores it.
+    const verifyTrace = async (namespace: string, agentId: string) => {
+      const traceId = await demo.exportFixtureTrace(namespace);
+      await demo.waitFor(
+        `OTLP trace from ${namespace} through Grafana's Tempo connection`,
+        async () => {
+          const trace = await demo.grafana(
+            `/api/datasources/proxy/uid/oce-tempo/api/traces/${traceId}`,
+          );
+          if (trace.status !== 200) {
+            return false;
+          }
+          assert.ok(trace.text);
+          assert.ok(trace.text.includes(agentId));
+          assert.ok(trace.text.includes(namespace));
+          assert.ok(trace.text.includes(`fixture-revision-${namespace}`));
+          assert.match(trace.text, /openclaw\.run/);
+          assert.doesNotMatch(
+            trace.text,
+            /forged-agent|trace-content-sentinel|trace-error-sentinel/,
+          );
+          return true;
+        },
+      );
+    };
+    await verifyTrace(demo.sources, demo.agentId);
+    await demo.enableProductionTraceWatch();
+    await verifyTrace(demo.sources, demo.agentId);
+    await verifyTrace(demo.secondarySources, demo.secondaryAgentId);
     for (const uid of ["occ-observability", "occ-development", "occ-logs"]) {
       const response = await demo.grafana(`/api/dashboards/uid/${uid}`);
       assert.equal(response.status, 200);

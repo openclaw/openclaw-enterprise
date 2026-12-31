@@ -79,6 +79,12 @@ function callWorkspaceFile(
   );
 }
 
+// TODO: Remove this startup warning exception when the runtime base reaches Node 24.24.0.
+const nodeSecurityWarning =
+  "openclaw: SECURITY WARNING: Node.js 24.22.1 is below the recommended security patch level: " +
+  "it lacks the December 9, 2026 Node.js security fixes. Upgrade to Node 24.24.0+ on the 24.x line or Node 26.15.1+. " +
+  "Restart all affected Node.js processes after upgrading.\n";
+
 async function workspaceFileOutcome(command: Promise<unknown>) {
   try {
     await command;
@@ -93,7 +99,10 @@ async function workspaceFileOutcome(command: Promise<unknown>) {
     if (result?.killed || result?.timedOut || result?.signal) {
       return "unexpected-command-failure";
     }
-    if (typeof result?.stdout === "string" && result.stderr === "") {
+    if (
+      typeof result?.stdout === "string" &&
+      (result.stderr === "" || result.stderr === nodeSecurityWarning)
+    ) {
       try {
         const reply = asRecord(JSON.parse(result.stdout));
         const reason = asRecord(reply?.error);
@@ -129,14 +138,21 @@ async function workspaceFileOutcome(command: Promise<unknown>) {
 test("a failed CLI cannot establish workspace refusal by quoting its message", async () => {
   const message = "Workspace access is stopped or not ready";
   const error = { type: "gateway_request_error", code: "UNAVAILABLE", message };
-  for (const reply of [
-    { ok: false, error: { ...error, type: "gateway_transport_error" } },
-    { ok: false, error: { ...error, message: `Expected: ${message}` } },
-    { file: { content: message } },
+  for (const { reply, stderr = "" } of [
+    { reply: { ok: false, error: { ...error, type: "gateway_transport_error" } } },
+    { reply: { ok: false, error: { ...error, message: `Expected: ${message}` } } },
+    { reply: { file: { content: message } } },
+    // A matching refusal cannot excuse a second diagnostic on stderr.
+    { reply: { ok: false, error }, stderr: `${nodeSecurityWarning}gateway closed\n` },
   ]) {
     const command = runDockerCommand(
       process.execPath,
-      ["-e", "console.log(process.argv[1]); process.exitCode = 1", JSON.stringify(reply)],
+      [
+        "-e",
+        "console.log(process.argv[1]); process.stderr.write(process.argv[2]); process.exitCode = 1",
+        JSON.stringify(reply),
+        stderr,
+      ],
       { encoding: "utf8" },
     );
     assert.notEqual(await workspaceFileOutcome(command), "workspace-unavailable");

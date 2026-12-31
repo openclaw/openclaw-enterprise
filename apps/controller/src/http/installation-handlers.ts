@@ -183,6 +183,22 @@ export function createInstallationHandlers(deps: InstallationHandlersDeps) {
       return true;
     }
 
+    if (
+      operation.operationId === "getInstallationAgentSystemPrompt" ||
+      operation.operationId === "updateInstallationAgentSystemPrompt"
+    ) {
+      const data =
+        operation.operationId === "getInstallationAgentSystemPrompt"
+          ? await controller.getInstallationAgentSystemPrompt(context.actorId)
+          : await controller.updateInstallationAgentSystemPrompt(
+              context.actorId,
+              body!.template as string | null,
+              request.id,
+            );
+      reply.send({ data, meta: { requestId: request.id } });
+      return true;
+    }
+
     if (operation.operationId === "validateInstallationSandboxNetworkPolicyCeiling") {
       const result = await controller.validateInstallationSandboxNetworkPolicyCeiling(
         context.actorId,

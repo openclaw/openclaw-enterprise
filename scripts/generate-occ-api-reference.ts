@@ -137,6 +137,11 @@ function schemaType(schema: unknown, document: unknown): unknown {
   }
   const anyOf = field(schema, "anyOf");
   if (anyOf) {
+    // Name tagged object variants instead of repeating "object or object" in response fields.
+    const title = field(schema, "title");
+    if (title && array(anyOf).some((variant) => schemaVariantLabel(variant, document))) {
+      return title;
+    }
     return array(anyOf)
       .map((value) => schemaType(value, document))
       .join(" or ");
@@ -333,9 +338,8 @@ const permissionScopeQualifiers: Record<string, string> = {
   gateway_managed_mode_disabled: " (when `gatewayManagedMode` is `false`)",
   gateway_managed_mode_changed: " (when the request changes `gatewayManagedMode`)",
   saved_sandbox_policy_for_deployment:
-    " (when saved network policy additions or an explicit repository network policy list exist, including an empty list)",
-  explicit_repository_network_policy:
-    " (when an explicit repository network policy list exists, including an empty list)",
+    " (when the Agent has saved network policy additions or GitHub App repository access)",
+  github_app_repository_access: " (when the Agent has saved GitHub App repository access)",
   saved_sandbox_policy_additions: " (when saved network policy additions exist)",
 };
 

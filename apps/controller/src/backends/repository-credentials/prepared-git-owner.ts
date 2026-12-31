@@ -21,6 +21,7 @@ import { PreparedRepositoryGitStore } from "../../drivers/repo/github/access/pre
 import {
   validateGitHubRepositoryRegistry,
   resolveCurrentGitHubRepositoryBinding,
+  requireGitHubApp,
   resolveGitHubStandingApprovalScope,
   type GitHubRepositoryRegistry,
 } from "../../drivers/repo/github/access/registry.ts";
@@ -176,6 +177,7 @@ export async function startPreparedGitHubGitOwner(
     throw new Error("REPOSITORY_GIT_CUSTODY_REQUIRED");
   }
   const registry = validateGitHubRepositoryRegistry(options.registry, options.backendId);
+  const app = requireGitHubApp(registry);
   for (const repo of registry.repositories) {
     if (
       repo.namespaces.some(
@@ -193,7 +195,7 @@ export async function startPreparedGitHubGitOwner(
   const authority = preparationIssuerAuthority(apiOrigin, ca);
   // Refuse a key that cannot sign before the worker reports ready, not at the first
   // preparation (finding 2217). Maintenance reads it again, so a rotated Secret applies.
-  (await appSigningKey(options.privateKeyPath, registry.appId, clock)).owner.close();
+  (await appSigningKey(options.privateKeyPath, app.appId, clock)).owner.close();
   const custody = await privateInput(options.custodyKeyPath);
   if (custody.length !== 32) {
     custody.fill(0);
@@ -237,8 +239,7 @@ export async function startPreparedGitHubGitOwner(
       const grant = {
         id: admitted.grant.grantId,
         isolationId: session.revisionId,
-        appId: registry.appId,
-        installationId: registry.githubInstallationId,
+        ...app,
       };
       if (repo.repositoryId === undefined) {
         return;
@@ -295,7 +296,7 @@ export async function startPreparedGitHubGitOwner(
       }
       const { keyObject, owner: key } = await appSigningKey(
         options.privateKeyPath,
-        registry.appId,
+        app.appId,
         clock,
       );
       try {

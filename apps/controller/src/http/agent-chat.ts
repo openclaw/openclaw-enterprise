@@ -274,7 +274,7 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
         resource: { kind: "agent", id: agent.id, namespaceId: agent.namespaceId },
         authorization: {
           principalId: context.actorId,
-          action: "operate",
+          action: "interact",
           resource: { kind: "agent", id: agent.id, namespaceId: agent.namespaceId },
         },
         action: `openclaw.agents.chat.${outcome}`,

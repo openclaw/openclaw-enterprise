@@ -487,6 +487,7 @@ test("GitHub App Source rejects and revokes Actions tokens for a transferred rep
 test("scheduled renewal logs each failed Source with its Namespace and Source IDs", async (t) => {
   const namespaceId = `ns_${randomUUID()}`;
   const renewal = `cs_${randomUUID()}`;
+  const accessToken = `cs_${randomUUID()}`;
   const delivery = `cs_${randomUUID()}`;
   const firstPass = Promise.withResolvers<void>();
   const owner = Object.assign(Object.create(OCCTokenServiceDriver.prototype), {
@@ -499,11 +500,11 @@ test("scheduled renewal logs each failed Source with its Namespace and Source ID
       ];
       return { cursor: undefined, failed: true, deliveryFailed: true, failures };
     },
-    maintainOAuthSources: async () => ({
+    maintainAccessTokenSources: async () => ({
       cursor: undefined,
-      failed: false,
+      failed: true,
       deliveryFailed: false,
-      failures: [],
+      failures: [{ id: accessToken, namespaceId, delivery: false }],
     }),
   }) as OCCTokenServiceDriver;
   const hooks: (() => Promise<void>)[] = [];
@@ -525,13 +526,15 @@ test("scheduled renewal logs each failed Source with its Namespace and Source ID
   await hooks[0]!();
   await firstPass.promise;
   await stop();
-  assert.deepEqual(
+  const failures = (name: string) =>
     logged
-      .filter(({ event }) => event === "git-source.maintenance-failed")
-      .map(({ code, namespaceId: ns, credentialSourceId }) => [code, ns, credentialSourceId]),
-    [
-      ["GIT_SOURCE_RENEWAL_FAILED", namespaceId, renewal],
-      ["CREDENTIAL_DELIVERY_FAILED", namespaceId, delivery],
-    ],
-  );
+      .filter(({ event }) => event === name)
+      .map(({ code, namespaceId: ns, credentialSourceId }) => [code, ns, credentialSourceId]);
+  assert.deepEqual(failures("git-source.maintenance-failed"), [
+    ["GIT_SOURCE_RENEWAL_FAILED", namespaceId, renewal],
+    ["CREDENTIAL_DELIVERY_FAILED", namespaceId, delivery],
+  ]);
+  assert.deepEqual(failures("access-token.maintenance-failed"), [
+    ["ACCESS_TOKEN_RENEWAL_FAILED", namespaceId, accessToken],
+  ]);
 });

@@ -8,7 +8,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
-import type { Browser, Page } from "playwright";
+import type { Browser, Page, WebSocket } from "playwright";
 import { textFromFrame, waitForStockUi } from "../../../tests/helpers/native-ui-chat.ts";
 import { launchTrustingBrowser } from "../../../tests/helpers/trusted-chromium.ts";
 import { isRecord } from "../records.ts";
@@ -16,7 +16,12 @@ import { isRecord } from "../records.ts";
 // Playwright runs these calls in the stock UI's page context.
 declare const openclawControlUi: {
   navigate(route: "sessions", location: { pathname: string; search: string }): void;
-  snapshot(): { basePath: string; routeReady: boolean; sessionKey: string };
+  snapshot(): {
+    basePath: string;
+    gatewayPhase: string | null;
+    routeReady: boolean;
+    sessionKey: string | null;
+  };
 };
 
 type BrowserHistory = {
@@ -308,7 +313,41 @@ export function formatTerminalAssistantTimeoutError(counters: AssistantFrameCoun
 let stage = "initialize";
 let browser: Browser | undefined;
 
-async function openAgent(consolePage: Page, origin: string, sessionKey?: string) {
+export async function nativeAgentOrigin(
+  owner: Page,
+  namespace: string,
+  agent: string,
+  revision: string,
+  nativeAdminDomain: string,
+) {
+  const access = await owner.evaluate(async (path) => {
+    const response = await fetch(path, { mode: "same-origin", redirect: "error" });
+    if (!response.ok) {
+      throw new Error("Native Agent access failed");
+    }
+    const envelope: unknown = await response.json();
+    if (typeof envelope !== "object" || envelope === null || !("data" in envelope)) {
+      throw new Error("Native Agent access response is missing data");
+    }
+    return envelope.data;
+  }, `/namespaces/${namespace}/agents/${agent}/native-admin`);
+  assert.ok(isRecord(access));
+  assert.equal(access.activeRevisionId, revision);
+  assert.equal(access.status, "available");
+  assert.ok(typeof access.origin === "string");
+  const nativeOrigin = new URL(access.origin);
+  assert.equal(nativeOrigin.protocol, "https:");
+  assert.ok(nativeOrigin.hostname.endsWith("." + nativeAdminDomain));
+  assert.equal(nativeOrigin.port, new URL(owner.url()).port);
+  return nativeOrigin;
+}
+
+export async function openAgent(
+  consolePage: Page,
+  origin: string,
+  sessionKey?: string,
+  observeSocket?: (socket: WebSocket) => void,
+) {
   const [page] = await Promise.all([
     consolePage.waitForEvent("popup", { timeout: 60_000 }),
     consolePage.getByRole("link", { name: "Open Agent UI", exact: true }).click(),
@@ -319,6 +358,7 @@ async function openAgent(consolePage: Page, origin: string, sessionKey?: string)
     if (new URL(ws.url()).origin !== origin.replace("https:", "wss:")) {
       return;
     }
+    observeSocket?.(ws);
     ws.on("framereceived", (frame) => {
       frames.push(classifyAssistantFrame(textFromFrame(frame)));
     });
@@ -333,6 +373,15 @@ async function openAgent(consolePage: Page, origin: string, sessionKey?: string)
   await waitForStockUi(page);
   if (sessionKey !== undefined) {
     stage = "search signed-in session history";
+    await page.waitForFunction(
+      () => {
+        const state = openclawControlUi.snapshot();
+        return state.gatewayPhase === "connected" && state.routeReady;
+      },
+      undefined,
+      { timeout: 60_000 },
+    );
+    const key = await page.evaluate((value) => CSS.escape(value), sessionKey);
     await page.evaluate((sessionKey) => {
       const app = openclawControlUi;
       app.navigate("sessions", {
@@ -344,21 +393,19 @@ async function openAgent(consolePage: Page, origin: string, sessionKey?: string)
       timeout: 60_000,
     });
 
-    // The displayed title may change. The Sessions table labels its selection
-    // control with the full key and links to that same row's private chat.
+    // The displayed title can change and selection controls only appear in
+    // selection mode. The session list keeps the full key on the parent row.
     stage = "open matching session history row";
-    const row = page.getByRole("row").filter({
-      has: page.getByRole("checkbox", { name: "Select session: " + sessionKey, exact: true }),
-    });
-    const chatLink = row.locator("a.session-link");
-    await chatLink.waitFor({ state: "visible", timeout: 60_000 });
-    await chatLink.click();
+    const row = page.getByRole("listitem").locator(`.session-row[data-session-key="${key}"]`);
+    await row.locator("a.session-row__main[href]").click({ timeout: 60_000 });
 
     stage = "verify original session selected";
     await page.waitForFunction(
       (sessionKey) => {
         const state = openclawControlUi.snapshot();
-        return state.routeReady === true && state.sessionKey === sessionKey;
+        return (
+          state.gatewayPhase === "connected" && state.routeReady && state.sessionKey === sessionKey
+        );
       },
       sessionKey,
       { timeout: 90_000 },
@@ -471,25 +518,14 @@ async function main() {
     const detail = new URL(`/console/agents/${agent}`, origin);
     detail.search = new URLSearchParams({ namespace, revision, tab: "workspace" }).toString();
     await owner.goto(detail.href);
-    const access = await owner.evaluate(async (path) => {
-      const response = await fetch(path, { mode: "same-origin", redirect: "error" });
-      if (!response.ok) {
-        throw new Error("Native Agent access failed");
-      }
-      const envelope: unknown = await response.json();
-      if (typeof envelope !== "object" || envelope === null || !("data" in envelope)) {
-        throw new Error("Native Agent access response is missing data");
-      }
-      return envelope.data;
-    }, `/namespaces/${namespace}/agents/${agent}/native-admin`);
-    assert.ok(isRecord(access));
-    assert.equal(access.activeRevisionId, revision);
-    assert.equal(access.status, "available");
-    assert.ok(typeof access.origin === "string");
-    const nativeOrigin = new URL(access.origin);
-    assert.equal(nativeOrigin.protocol, "https:");
-    assert.ok(nativeOrigin.hostname.endsWith("." + nativeAdminDomain));
-    assert.equal(nativeOrigin.port, origin.port);
+    assert.equal(new URL(owner.url()).origin, origin.origin);
+    const nativeOrigin = await nativeAgentOrigin(
+      owner,
+      namespace,
+      agent,
+      revision,
+      nativeAdminDomain,
+    );
     allowed.add(nativeOrigin.origin);
 
     let history: BrowserHistory;

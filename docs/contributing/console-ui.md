@@ -40,6 +40,12 @@ JavaScript at that URL. Run `pnpm typecheck` to check the browser code.
   the intended resource and confirms the expected saved state. If the write may have
   committed but you cannot confirm it, say the outcome is unknown and read that same
   resource again. Do not repeat the write to find out.
+- **Progress.** Add `.progress-label` to the text of an active request or
+  pending operation. A busy button can use the same class with `aria-busy`.
+  Use `.progress-spinner` inside an existing icon container and hide the
+  icon from assistive technology. Keep the status text visible when the
+  reader reduces motion. Remove the spinner when the operation settles or
+  its outcome cannot be confirmed.
 - **Background updates.** Preserve focus, text selection, and reading position when
   a poll updates the page. Use `setText` for plain text and `setHidden` for visibility
   to skip unchanged DOM writes. If an update hides or removes a control, move focus

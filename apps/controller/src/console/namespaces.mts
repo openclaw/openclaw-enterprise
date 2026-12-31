@@ -1,7 +1,9 @@
 import type { Namespace } from "@openclaw-enterprise/contracts";
 import { type createApiClient, requestFailure, responseFields } from "./api-client.mjs";
+import { resourceActionIcon } from "./resource-actions.mjs";
 import {
   button,
+  collectionSearch,
   dismissOnBackdrop,
   element,
   field,
@@ -143,29 +145,17 @@ export function renderNamespaces(
     collection,
   );
   if (items.length) {
-    const search = element("input", {
-      id: "namespace-search",
-      type: "search",
-      "aria-label": "Search Namespaces",
-      "data-refocus-key": "namespace-search",
-      placeholder: "Search Namespaces by name or ID",
-    });
-    search.value = context.searchQuery;
-    const clear = button(
-      "Clear search",
-      () => {
-        search.value = "";
-        search.focus();
-        updateMatches();
+    const { search, field: searchField } = collectionSearch(
+      {
+        id: "namespace-search",
+        "aria-label": "Search Namespaces",
+        "data-refocus-key": "namespace-search",
+        placeholder: "Search Namespaces by name or ID",
       },
-      { tone: "ghost", "data-refocus-key": "namespace-clear-search" },
+      resourceActionIcon("remove"),
     );
-    const searchToolbar = element(
-      "div",
-      { className: "collection-toolbar namespace-search" },
-      search,
-      clear,
-    );
+    search.value = context.searchQuery;
+    const searchToolbar = element("div", { className: "collection-toolbar" }, searchField);
     const list = element("ul", { className: "collection", "aria-label": "Namespaces" });
     const table = element(
       "div",
@@ -195,7 +185,6 @@ export function renderNamespaces(
         matched ||= !row.hidden;
       }
       searchToolbar.hidden = rows.size === 0;
-      clear.hidden = !search.value;
       table.hidden = !matched;
       noMatch.hidden = matched || rows.size === 0;
       empty.hidden = rows.size > 0;
@@ -210,6 +199,10 @@ export function renderNamespaces(
       };
       const badge = element("span", { className: "badge" });
       const setStatus = (status: Namespace["status"] | undefined) => {
+        badge.classList.toggle(
+          "progress-label",
+          status === "provisioning" || status === "deleting",
+        );
         const presentation =
           status === undefined ? { label: "Status unknown", tone: "warning" } : statuses[status];
         if (badge.textContent !== presentation.label) {
@@ -353,7 +346,7 @@ export function renderNamespaces(
     const cancel = button("Cancel", close);
     const submit = element(
       "button",
-      { type: "submit", className: "button button--primary" },
+      { type: "submit", className: "button button--primary progress-label" },
       "Create Namespace",
     );
     const form = element(

@@ -46,7 +46,7 @@ import {
   revokeAdministratorGrant,
   recordFocusTrail,
   recordLayoutShifts,
-  setSlackSelection,
+  setDirectorySelection,
   stopFocusTrail,
   takeLayoutShifts,
   waitForEnabled,
@@ -351,7 +351,7 @@ test("an unbound Slack token is refused at save, under its picker and under the 
   await page.getByRole("button", { name: "Configure Slack", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure Slack" });
   await dialog.getByLabel("Direct-message policy").selectOption("disabled");
-  await setSlackSelection(
+  await setDirectorySelection(
     dialog.getByRole("combobox", { name: "Channels", exact: true }),
     "CUNBOUND123",
   );
@@ -1348,7 +1348,7 @@ test("a Channels conflict keeps the editor's edits for Reload draft", async (t) 
   const dialog = page.getByRole("dialog", { name: "Edit Slack" });
   await edit.click();
   await dialog.getByLabel("Direct-message policy").selectOption("allowlist");
-  await setSlackSelection(
+  await setDirectorySelection(
     dialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
     "UCARRY123",
   );
@@ -1485,7 +1485,7 @@ test("a carried Slack list adds the reader's entry without undoing another brows
     "Carried List",
     { channels: { C0000AAA: { requireMention: true, users: ["U0000AAA", "U0000BBB"] } } },
     (opened) =>
-      setSlackSelection(
+      setDirectorySelection(
         opened.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
         "U0000AAA, U0000BBB, U0000CCC",
       ),
@@ -1541,7 +1541,7 @@ test("a carried DM user is named as not applied when another browser opened DMs"
     "Carried Off",
     { dmPolicy: "allowlist", allowFrom: ["U0000AAA"] },
     (opened) =>
-      setSlackSelection(
+      setDirectorySelection(
         opened.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
         "U0000AAA, U0000BBB",
       ),
@@ -2067,7 +2067,7 @@ test("Reload draft does not reapply Slack Source choices after another actor dis
   await page.getByRole("button", { name: "Reload draft" }).click();
   await page
     .getByText(
-      "Your Credential Source choices were not reapplied: Slack is off in the reloaded Configuration.",
+      "Your Credential Source choices were not reapplied: channels are off in the reloaded Configuration.",
       { exact: true },
     )
     .waitFor();

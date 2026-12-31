@@ -129,6 +129,14 @@ test("guarded first deployment with the bundled Slack selection recovers without
   assert.equal(work().length, 0);
   assert.equal(sourceReads(), 0);
   assert.equal(controller.fixture.auditSink.events.length, before);
+  // A reviewed selection cannot authorize a now-empty draft. Existing callers
+  // that omit the field can still deploy it and recover the original receipt.
+  const stale = { ...intent, expectedPlatformDrivers: ["reports"] };
+  const refused = await controller.request("POST", `${path}/deploy-first`, { body: stale });
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.equal(sourceReads(), 0);
+  assert.equal(work().length, 0);
+  assert.deepEqual(await deployment.listRevisions(), []);
   // Discard the reply so recovery must observe the state owned by the revision store.
   await controller.request("POST", `${path}/deploy-first`, { body: intent });
   const [stored] = await deployment.listRevisions();
@@ -158,6 +166,7 @@ test("guarded first deployment with the bundled Slack selection recovers without
   assert.equal(work().length, 1);
   assert.equal(providerCalls(), 0);
   for (const altered of [
+    stale,
     { ...intent, key: "other" },
     { ...intent, expectedGeneration: 2 },
   ]) {

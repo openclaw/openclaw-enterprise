@@ -123,7 +123,11 @@ export async function firstDeploymentFixture(options: FirstDeploymentFixtureOpti
   ) =>
     controller.request(
       "GET",
-      `${path}/deploy-first/${body.key}/${body.expectedConfigurationId}/${body.expectedGeneration}?development=${body.development === true}`,
+      `${path}/deploy-first/${body.key}/${body.expectedConfigurationId}/${body.expectedGeneration}?development=${body.development === true}` +
+        (body.expectedPlatformDrivers === undefined
+          ? ""
+          : "&expectedPlatformDrivers=" +
+            encodeURIComponent(JSON.stringify(body.expectedPlatformDrivers))),
       requestOptions,
     );
   const listRevisions = () =>

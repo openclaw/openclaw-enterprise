@@ -1,6 +1,6 @@
 import {
   ConnectionTemplateValidationError,
-  type ConnectionTemplateValues,
+  type OAuthTemplateMetadata,
   type OAuthClientAuthMethod,
   type OAuthRefreshAttempt,
 } from "@openclaw-enterprise/contracts";
@@ -11,7 +11,7 @@ import {
   type OAuthTransportOptions,
 } from "./mcp-discovery.ts";
 
-function transportMode(mode: ConnectionTemplateValues["mode"]): OAuthTransportMode {
+function transportMode(mode: OAuthTemplateMetadata["setup"]): OAuthTransportMode {
   if (mode === "mcp_discovery") {
     return "mcp";
   }
@@ -30,7 +30,7 @@ function invalidIssuer(): never {
 
 /** Recheck the saved MCP issuer before exchanging a code. */
 export function revalidateOAuthTokenEndpoint(
-  input: ConnectionTemplateValues & { readonly tokenEndpointAuthMethod: OAuthClientAuthMethod },
+  input: OAuthTemplateMetadata & { readonly tokenEndpointAuthMethod: OAuthClientAuthMethod },
   signal?: AbortSignal,
   options?: OAuthTransportOptions,
 ): Promise<void> {
@@ -57,9 +57,9 @@ export function revalidateOAuthTokenEndpoint(
   );
 }
 
-/** The caller supplies the exact token URL and mode from the saved Template version. */
+/** The caller supplies the exact token URL and OAuth setup from the saved Template version. */
 export function fetchOAuthTokenEndpoint(
-  endpoint: Pick<ConnectionTemplateValues, "mode" | "tokenUrl">,
+  endpoint: Pick<OAuthTemplateMetadata, "setup" | "tokenUrl">,
   {
     init,
     attempt,
@@ -73,7 +73,7 @@ export function fetchOAuthTokenEndpoint(
     throw new Error("Invalid OAuth token request.");
   }
   return withOAuthTransport(
-    transportMode(endpoint.mode),
+    transportMode(endpoint.setup),
     "token",
     ({ fetch }) => fetch(endpoint.tokenUrl, init),
     "The OAuth token endpoint returned an invalid response.",

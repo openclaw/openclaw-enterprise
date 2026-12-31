@@ -58,6 +58,12 @@
     },
     {
       "path": "tests/integration/channel-egress-helm-real.test.ts",
+      "optionalEnv": [
+        "OCC_TEST_TEAMS_LIVE",
+        "OCC_TEST_TEAMS_APP_ID",
+        "OCC_TEST_TEAMS_TENANT_ID",
+        "OCC_TEST_TEAMS_APP_PASSWORD_FILE"
+      ],
       "expectedTests": [
         "Helm-installed OCC and PostgreSQL deploy isolated Slack routing through real model cutover"
       ],

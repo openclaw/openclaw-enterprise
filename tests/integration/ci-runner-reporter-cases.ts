@@ -43,6 +43,66 @@ function readDiagnosticFailure(text: string) {
 }
 
 export function registerReporterCases() {
+  test("baseline results distinguish generated titles by registration and keep subtests with their caller", async (t) => {
+    const root = await fixture(t);
+    const lane = "checks-baseline-1";
+    const path = "tests/integration/mixed.test.mjs";
+    const helper = "tests/integration/imported.mjs";
+    const { statePath, resultsPath } = runnerArtifactPaths(root, lane);
+    // The generators emit the same title. Their audit checks share a name
+    // with an independent test and must still inherit the correct caller.
+    const source = `
+      import { test } from "node:test";
+      for (const row of [{ name: "roundtrip" }, { name: "retry" }]) {
+        test(row.name, async (t) => {
+          await t.test("audit", () => {});
+        });
+      }
+    `;
+    await writeFile(join(root, helper), source);
+    await writeFile(
+      join(root, path),
+      `import "./imported.mjs";\n${source}
+      test("audit", () => {});
+    `,
+    );
+    const cases = {
+      [`generated: ${helper} :: row.name`]: "agent/chat",
+      [`generated: ${path} :: row.name`]: "agent/edit-workspace",
+      audit: "agent/deploy",
+    };
+    await writeRunnerManifest(root, {
+      lanes: { [lane]: { files: [{ path, ownership: { cases } }] } },
+    });
+    const args = laneArgs(root, lane, statePath, resultsPath);
+    const result = runRunnerSync(args);
+    assert.equal(result.status, 0, result.stderr);
+    const rows = readReportedTests(await readFile(resultsPath, "utf8"));
+    assert.deepEqual(
+      rows.map(({ name, scenario }) => [name, scenario]),
+      [
+        ["audit", "agent/chat"],
+        ["roundtrip", "agent/chat"],
+        ["audit", "agent/chat"],
+        ["retry", "agent/chat"],
+        ["audit", "agent/edit-workspace"],
+        ["roundtrip", "agent/edit-workspace"],
+        ["audit", "agent/edit-workspace"],
+        ["retry", "agent/edit-workspace"],
+        ["audit", "agent/deploy"],
+      ],
+    );
+    // A new registration cannot borrow the other generator's owner.
+    await writeFile(join(root, helper), source.replace("test(row.name", "test(row['name']"));
+    assert.equal(runRunnerSync(args).status, 1);
+    assert.match(await readFile(resultsPath, "utf8"), /missing-scenario-owner/);
+
+    // A literal owner cannot override a different family owner.
+    await writeFile(join(root, helper), source.replace('"roundtrip"', '"audit"'));
+    assert.equal(runRunnerSync(args).status, 1);
+    assert.match(await readFile(resultsPath, "utf8"), /ambiguous-scenario-owner/);
+  });
+
   test("installed results follow the calling test across shared setup, suites and generated titles", async (t) => {
     const root = await fixture(t);
     const path = "tests/integration/installed.test.mjs";

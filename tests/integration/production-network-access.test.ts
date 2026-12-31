@@ -1,11 +1,188 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+
 import { explicitK3dSelection } from "../helpers/kubernetes-real.ts";
 import { createProductionNetworkAccess } from "../helpers/production-network-access.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 const selection = explicitK3dSelection();
 const image = process.env.OCC_TEST_KUBERNETES_IMAGE;
 const requested = [...Object.values(selection), image].some(Boolean);
 const probeConcurrency = 4;
+
+test("saved cluster sessions check the Gateway before preparing network policies", async (t) => {
+  const directory = await temporaryDirectory(t, "oce-gateway-session-");
+  const helpers = fileURLToPath(
+    new URL("../../docs/snippets/openshell-quickstart/", import.meta.url),
+  );
+  await copyFile(join(helpers, "operator-session.sh"), join(directory, "operator-session.sh"));
+
+  function shell(script: string) {
+    return spawnSync("bash", ["--noprofile", "--norc", "-eu", "-c", script], {
+      cwd: join(helpers, "../../.."),
+      env: { PATH: process.env.PATH, RUN_DIR: directory, PLATFORM_NS: "oce-system" },
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+  }
+
+  const load = 'source "$RUN_DIR/session.sh"';
+  const stage = "source docs/snippets/openshell-quickstart/stage-fixed-gateway.sh";
+  const general = `install -m 600 docs/snippets/openshell-quickstart/platform-kubernetes.sh "$RUN_DIR/platform.sh"`;
+  const setup = `
+    source "$RUN_DIR/operator-session.sh"
+    namespace=example
+    base=/namespaces/example
+    agent=example
+  `;
+  // Observe the renderer arguments and the file handed to apply. Never contact a cluster.
+  const record = `
+    kube() {
+      if [[ $1 == get && $2 == ns ]]; then
+        [[ $* == 'get ns -l openclaw.dev/namespace=example -o json' ]] || return 1
+        printf '%s\\n' '{"items":[{"metadata":{"name":"selected-tenant"}}]}'
+      elif [[ $1 == apply ]]; then cat "$3"; else echo discovery >&2; fi
+    }
+    python3() {
+      echo render >&2
+      local tenant="" gateway=""
+      while (( $# >= 2 )); do
+        case $1 in
+          --tenant) tenant=$2 ;;
+          --openshell-namespace) gateway=$2 ;;
+        esac
+        shift
+      done
+      printf '%s %s\\n' "$tenant" "$gateway"
+    }
+  `;
+  function check(script: string, gateway: string | null) {
+    const commands = gateway
+      ? ["deployment_network", "repository_network"]
+      : ["deployment_preflight", "deployment_network", "repository_network"];
+    for (const command of commands) {
+      const result = shell(`${script}\n${record}\n${command}`);
+      const detail = `${command}: ${result.stderr}`;
+      if (gateway) {
+        assert.equal(result.status, 0, detail);
+        assert.equal(result.stdout, `selected-tenant ${gateway}\n`);
+      } else {
+        assert.equal(result.status, 1, detail);
+        assert.match(result.stderr, /Both namespaces must be oce-system/);
+        assert.doesNotMatch(result.stderr, /discovery|render/);
+        assert.equal(result.stdout, "");
+      }
+    }
+  }
+  function run(script: string) {
+    const result = shell(script);
+    assert.equal(result.status, 0, result.stderr);
+  }
+
+  // Resume the early checkpoint in a fresh shell before saving the selected tenant.
+  run(`${setup}\n${stage}\nsave_session`);
+  run(`${load}
+    [[ $namespace == example && $OPENSHELL_NAMESPACE == oce-system && -z \${TENANT_NAMESPACE:-} ]]
+    TENANT_NAMESPACE=selected-tenant
+    save_session
+  `);
+  check(`${load}\n[[ $OPENSHELL_NAMESPACE == oce-system ]]`, "oce-system");
+  check(`${load}\nPLATFORM_NS=stale`, null);
+  run(`${load}\nunset OPENSHELL_NAMESPACE\nsave_session`);
+  check(load, "oce-system");
+  check(`OPENSHELL_NAMESPACE=stale\n${load}`, null);
+
+  for (const previous of ["", "OPENSHELL_NAMESPACE=stale"]) {
+    run(`${setup}\n${general}\n${previous}\nsave_session`);
+    const failed = shell(`${load}\ninstall() { return 1; }\n${stage} || exit 1\necho continued`);
+    assert.equal(failed.status, 1);
+    assert.equal(failed.stdout, "");
+
+    // Recover the original tenant once, before saving. Check both the active shell and
+    // the next shell so merely updating a variable or copying a file cannot pass.
+    const refresh = `${load}\nTENANT_NAMESPACE=selected-tenant\n${stage}\nsave_session >/dev/null`;
+    check(`${refresh}\nOPENSHELL_NAMESPACE=stale`, null);
+    check(`${load}\n[[ $OPENSHELL_NAMESPACE == oce-system ]]`, "oce-system");
+    check(`${load}\nOPENSHELL_NAMESPACE=stale`, null);
+    run(`${load}\nOPENSHELL_NAMESPACE=stale\nsave_session`);
+    check(load, null);
+  }
+
+  run(`${setup}
+    ${general}
+    TENANT_NAMESPACE=selected-tenant
+    OPENSHELL_NAMESPACE=managed
+    save_session
+  `);
+  check(load, "managed");
+
+  // Exercise the real deploy caller with matching peers. A refusal only after the
+  // POST is too late: older custom-Gateway sessions can predate tenant creation.
+  await mkdir(join(directory, "kubernetes"));
+  await writeFile(join(directory, "kubernetes/trusted-envoy-peers.sh"), "printf '[]\\n'\n");
+  await writeFile(join(directory, "trusted-peers.json"), "[]\n");
+  const requests = join(directory, "deploy-requests");
+  const transport = `
+    request() {
+      printf '%s %s\\n' "$1" "$2" >> "$RUN_DIR/deploy-requests"
+      case "$1 $2" in
+        'POST /namespaces/example/agents/example/deploy') printf '%s\\n' '{"data":{"id":"revision"}}' ;;
+        'GET /namespaces/example/agents/example/deployments/revision') printf '%s\\n' '{"data":{"status":"succeeded"}}' ;;
+        'GET /namespaces/example/agents/example') printf '%s\\n' '{"data":{"activeRevisionId":"revision"}}' ;;
+        *) return 1 ;;
+      esac
+    }
+  `;
+  for (const platform of [general, stage]) {
+    for (const tenant of ["unset TENANT_NAMESPACE", "TENANT_NAMESPACE="]) {
+      run(
+        `${setup}\n${platform}\nOPENSHELL_NAMESPACE=${platform === general ? "managed" : "oce-system"}\n${tenant}\nsave_session`,
+      );
+      await writeFile(requests, "");
+      const refused = shell(`${load}\n${record}\n${transport}\ndeploy_and_wait`);
+      assert.equal(await readFile(requests, "utf8"), "", "missing tenant must prevent deploy POST");
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.match(refused.stderr, /TENANT_NAMESPACE/u);
+      assert.doesNotMatch(refused.stderr, /discovery|render/u);
+    }
+  }
+
+  // Reuse the documented tenant lookup and general-Gateway save, then deploy
+  // from another shell. The helper must retain both verified namespace choices.
+  function guide(command: string) {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "scripts/ci/k3d-quickstart/guide-bash.ts",
+        "docs/guides/deploy/quickstart-session.md",
+        command,
+      ],
+      { cwd: join(helpers, "../../.."), encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  }
+  run(`${setup}\n${general}\nOPENSHELL_NAMESPACE=managed\nsave_session`);
+  run(
+    `${load}\n${record}\n${guide("tenant=$(kube get ns")}\n${guide('TENANT_NAMESPACE="$tenant"')}\n${guide(general)}`,
+  );
+  await writeFile(requests, "");
+  const deployed = shell(
+    `${load}\n[[ $TENANT_NAMESPACE == selected-tenant && $OPENSHELL_NAMESPACE == managed ]]\n${record}\n${transport}\ndeploy_and_wait`,
+  );
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.equal(deployed.stdout, "selected-tenant managed\n");
+  assert.equal(
+    (await readFile(requests, "utf8")).split("\n").filter((line) => line.startsWith("POST "))
+      .length,
+    1,
+  );
+  assert.equal(await readFile(join(directory, "requested-revision"), "utf8"), "revision\n");
+});
 
 async function runBounded<T>(
   items: readonly T[],

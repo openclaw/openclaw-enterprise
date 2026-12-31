@@ -411,7 +411,7 @@ export function createNamespaceDeletion(context: DeletionContext, namespace: Nam
     const confirm = button(
       repeating ? "Request deletion again" : "Delete Namespace",
       () => void send(),
-      { tone: "danger" },
+      { tone: "danger", className: "progress-label" },
     );
     dialog.append(
       element(

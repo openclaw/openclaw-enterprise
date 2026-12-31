@@ -261,6 +261,24 @@ test("the full view refuses canonical overlap and the audit detects omitted file
   assert.equal(overlap.status, 1);
   assert.match(overlap.stderr, /two disjoint, nonempty OpenShell lanes/);
   assertIssue(audit(original.files.slice(1)), "unmapped-file");
+
+  // A new private file needs an actual job. Dropping it from the hosted view
+  // would let the aggregate report success for an incomplete selection.
+  const models = source.lane("openshell-private-model");
+  writeJson(path, {
+    version: 1,
+    lanes: {
+      openshell: original,
+      "openshell-private-model": {
+        ...models,
+        files: [...models.files, { path: "tests/integration/another-model.test.ts" }],
+      },
+    },
+    runTags: { openshell: ["full-integ"], "openshell-private-model": ["full-integ"] },
+  });
+  const omitted = command(runner, ["audit", "--root", directory, "--manifest", path], fullView);
+  assert.equal(omitted.status, 1);
+  assert.match(omitted.stderr, /one file per private model job/);
 });
 
 test("all OpenShell receipts are required by targeted and full aggregation", (t) => {

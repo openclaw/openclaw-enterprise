@@ -95,6 +95,7 @@ function replaceDuringCase<T, K extends keyof T>(
 
 interface AuditActionRow {
   action: string;
+  permission: string | null;
   actor_id: string | null;
   outcome: string;
   details: unknown;
@@ -127,7 +128,8 @@ export async function waitForAuditActions(
     () => `audit actions ${remaining.join(", ")}`,
     async () => {
       const result = await pool.query<AuditActionRow>(
-        `SELECT action, actor_id, outcome, details
+        `SELECT action, actor_id, outcome, details,
+           details #>> '{__occAuditMetadata,authorization,action}' AS permission
          FROM occ.audit_events
         WHERE namespace_id = $1
           AND resource_kind = 'agent'
@@ -163,7 +165,8 @@ export async function waitForAuthorizationDenialAudit(
     `${action} authorization-denial audit row`,
     async () => {
       const result = await pool.query<AuthorizationDenialRow>(
-        `SELECT id, kind, action, actor_id, outcome, details
+        `SELECT id, kind, action, actor_id, outcome, details,
+           details #>> '{__occAuditMetadata,authorization,action}' AS permission
          FROM occ.audit_events
         WHERE namespace_id = $1
           AND resource_kind = 'agent'
@@ -190,6 +193,7 @@ export async function waitForAuthorizationDenialAudit(
   );
   assert.equal(row.kind, "authorization_denial");
   assert.equal(row.outcome, "denied");
+  assert.equal(row.permission, "interact");
   const metadata = isRecord(row.details) ? row.details.__occAuditMetadata : undefined;
   assert.equal(isRecord(metadata) ? metadata.reasonCode : undefined, "AUTHORIZATION_DENIED");
   if (actorId !== undefined) {
@@ -225,6 +229,10 @@ export async function assertSocketAuditCloseReason(
   const close = rows.find((row) => row.action === "openclaw.agents.native_admin.websocket.close");
   assert.ok(connect, "native admin WebSocket connect audit row must exist");
   assert.ok(close, "native admin WebSocket close audit row must exist");
+  for (const event of [connect, close]) {
+    assert.equal(event.actor_id, scenario.principal.id);
+    assert.equal(event.permission, scenario.mode === "admin" ? "administer" : "interact");
+  }
   const connectDetails = nativeAdminAuditDetails(connect, connect.action);
   const closeDetails = nativeAdminAuditDetails(close, close.action);
   assert.equal(typeof connectDetails.connectionId, "string");
@@ -429,7 +437,7 @@ export function registerLeaseParentAndRestrictionCases<Scenario extends LeaseSce
           `INSERT INTO occ.iam_restrictions
            (id, namespace_id, action, resource_kind, resource_id, effect)
          VALUES ($1, $2, 'administer', 'agent', $3, 'deny'),
-                ($1 || '-operate', $2, 'operate', 'agent', $3, 'deny')`,
+                ($1 || '-interact', $2, 'interact', 'agent', $3, 'deny')`,
           [`restriction-native-admin-${randomUUID()}`, namespaceId, scenario.agent.id],
         );
         assert.equal(restricted.rowCount, 2);
@@ -695,13 +703,13 @@ export function registerLeaseReplacementAndRevocationCases<Scenario extends Leas
 
   // These cases exercise real PostgreSQL sessions, IAM and OCC relay admission. The HTTPS
   // peer is a transport fixture; native method/scope enforcement has separate runtime proof.
-  for (const change of ["operate-revoked", "account-disabled"]) {
+  for (const change of ["interact-revoked", "account-disabled"]) {
     test(`PostgreSQL chat socket closes when ${change}`, leaseCaseOptions, async (t) => {
       const scenario = await openNativeAdminSocketScenario(t, change, { mode: "chat" });
       const { operator } = scenario;
       assert.ok(operator, "chat setup must provide an operator");
       await assertSocketClosesAfterMutation(scenario.socket, async () => {
-        if (change === "operate-revoked") {
+        if (change === "interact-revoked") {
           assert.ok(operator.roleId.length > 0, "chat setup must provide the assigned role ID");
           const removed = await scenario.apiA.pool.query<Record<string, unknown>>(
             `DELETE FROM occ.iam_access_bindings WHERE role_id = $1`,
@@ -719,8 +727,18 @@ export function registerLeaseReplacementAndRevocationCases<Scenario extends Leas
       });
       await assertSocketAuditCloseReason(
         scenario,
-        change === "operate-revoked" ? "authorization_denied" : "session_invalid",
+        change === "interact-revoked" ? "authorization_denied" : "session_invalid",
       );
+      if (change === "interact-revoked") {
+        await waitForAuthorizationDenialAudit(
+          scenario.apiA.pool,
+          fixtureId(scenario.namespace, "Namespace"),
+          scenario.agent.id,
+          "openclaw.agents.native_admin.proxy.authorize",
+          scenario.principal.id,
+          { leaseRenewal: true },
+        );
+      }
       await assertRevokedHttp(scenario);
     });
   }
@@ -739,7 +757,7 @@ export function registerLeaseIndependentCookieCase<Scenario extends LeaseScenari
         fixtureId(scenario.namespace, "Namespace"),
         scenario.agent.id,
         "new-browser-account",
-        ["operate"],
+        ["interact"],
       );
       const socket = await openNativeWebSocket(
         scenario.port,

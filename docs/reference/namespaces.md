@@ -129,8 +129,11 @@ ready. An Agent can be created while its Namespace is `provisioning`; deploying
 an Agent requires the Namespace to be `ready`. Guided creation of a Dedicated Agent includes deployment, so members and administrators must wait for `ready`.
 
 The console's **Agents** page and **Create Agent** name a Namespace that is not
-`ready`. A `provisioning` Namespace keeps **Create Agent** for drafts that need no
-new Secret or sign-in. A `failed` or `deleting` Namespace, or a `provisioning` one
+`ready`. While the **Agents** page is visible, it checks a `provisioning`
+Namespace every 10 seconds and updates the status when it becomes ready.
+**About Namespace provisioning** explains what is available during setup.
+A `provisioning` Namespace keeps **Create Agent** for drafts that need no
+new Credential Source or sign-in. A `failed` or `deleting` Namespace, or a `provisioning` one
 with `existingNamespace` (no Configuration until `ready`), disables it with the
 reason. A status change rebuilds a retained Agents or Create Agent view. With no
 URL selection, the console picks a `ready` Namespace first and skips `deleting`

@@ -228,6 +228,7 @@ export async function createQaBrowser(f, { themed }) {
     tls: new URL(f.consoleUrl).protocol === "https:",
   });
   return {
+    page,
     nativeOrigin,
     async verifyCredentialSource(agent) {
       const credentials = await browser.newPage();

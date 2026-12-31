@@ -129,7 +129,7 @@ test(
     ]);
     const templateFor = (host: string) => ({
       mode: "static",
-      destinations: [{ method: "GET", host, port: 443, path: "/items" }],
+      destinations: [{ methods: ["GET"], host, port: 443, path: "/items" }],
     });
     const template = await request(
       "POST",
@@ -185,7 +185,7 @@ test(
     await request("PATCH", `/connection-templates/${template.id}`, {
       mode: "static",
       destinations: Array.from({ length: 64 }, (_, index) => ({
-        method: "GET",
+        methods: ["GET"],
         host: `catalog-${index}.example.org`,
         port: 443,
         path: "/items",

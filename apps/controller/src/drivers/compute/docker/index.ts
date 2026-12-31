@@ -40,7 +40,6 @@ import {
 import { openClawProgram } from "../openclaw-program.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
 import { nodeProgramArguments } from "../node-program.ts";
-import { discoverHarnessModels } from "../model-discovery.ts";
 import { failureAfterCleanup } from "../cleanup-failure.ts";
 import {
   currentComputeAbortSignal,
@@ -506,8 +505,6 @@ function dockerLoggingAddress(value: string | undefined): string | undefined {
 }
 
 export class DockerComputeDriver implements ComputeDriver {
-  readonly discoverHarnessModels = discoverHarnessModels;
-
   readonly id = DRIVER_ID;
   readonly capability = "compute" as const;
   readonly supportsGatewayManagedMode = true as const;

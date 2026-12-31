@@ -25,7 +25,7 @@ export interface RequiredPermission {
     | "bound_credential_source"
     | "unless_consent_owner"
     | "saved_sandbox_policy_for_deployment"
-    | "explicit_repository_network_policy"
+    | "github_app_repository_access"
     | "saved_sandbox_policy_additions";
 }
 
@@ -289,8 +289,8 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
     }
     if (deploying) {
       permissions.push(
-        requirement("manage_policy", "agent", "requested", "explicit_repository_network_policy"),
-        requirement("update", "sandbox_policy", "requested", "explicit_repository_network_policy"),
+        requirement("manage_policy", "agent", "requested", "github_app_repository_access"),
+        requirement("update", "sandbox_policy", "requested", "github_app_repository_access"),
         requirement(
           "operate",
           "credential_source",
@@ -433,10 +433,10 @@ function permissionDescription(
         return "Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy.";
       }
       if (condition === "saved_sandbox_policy_for_deployment") {
-        return `Requires ${action} permission on the Agent's ${name} when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list.`;
+        return `Requires ${action} permission on the Agent's ${name} when it has saved network policy additions or saved GitHub App repository access.`;
       }
-      if (condition === "explicit_repository_network_policy") {
-        return `Requires ${action} permission on the exact ${name} when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list.`;
+      if (condition === "github_app_repository_access") {
+        return `Requires ${action} permission on the exact ${name} when the Agent has saved GitHub App repository access.`;
       }
       if (condition === "saved_sandbox_policy_additions") {
         return `Requires ${action} permission on the Agent's ${name} when it has saved network policy additions and the Agent has repository bindings after the update.`;

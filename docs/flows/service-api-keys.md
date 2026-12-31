@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/9ef8fafc-59b4-4fcb-ba4d-869881be4ba6"
 ---
 
 # Service API Keys Flow
@@ -27,6 +27,9 @@ identity lookup and authorization. A key fixes the identity's Installation and
 optional Namespace at issuance, but it does not snapshot or grant permissions.
 
 ## Entry Points
+
+- **Settings → Service API keys** uses the signed-in session. The Console checks
+  feature availability and requests keys for the selected principal.
 
 - `occ service-key create` validates an explicitly supplied `--expires-in-days`
   as 1–365 before opening the output file or requesting issuance. Omission keeps
@@ -65,6 +68,8 @@ and [API reference](../reference/api.md).
 ```mermaid
 graph TD
   subgraph Issue["Administrator issues a key"]
+    UI["Open Settings"] -->|Installation administer| LIST["Authorize principal and list key metadata"]
+    LIST -->|Load succeeds| A
     A["POST service-keys with session or Installation key"] --> B["requireInstallationAdmin and IAM lookup"]
     B -->|Unauthorized or invalid principal| C["Reject issuance"]
     B -->|Exact non-Agent ServicePrincipal| D["createServiceKey persists hashed key and scope"]
@@ -93,6 +98,21 @@ graph TD
 ## Execution Trace
 
 ### 1. Authorize the issuer and resolve the target principal
+
+The Console mounts the key card after it confirms Installation administration
+and `GET /api/auth/service-keys` confirms the selected IAM Driver supports
+coverage checks. In a readable Namespace, the Console uses the existing
+Namespace IAM lists to suggest ServicePrincipals and show their directly bound
+role names. It selects the only identity when the list has one result. Manual
+entry covers Installation principals and unavailable Namespace lists. The
+subsequent key request uses the same scope and coverage checks as issuance.
+[`apps/controller/src/auth/index.ts:listServiceKeys`](../../apps/controller/src/auth/index.ts)
+reads one page through the Better Auth adapter. It selects metadata fields and
+checks each stored Installation and Namespace. When more rows remain, the
+response cursor is the last scanned key ID, even if the row was excluded by
+the scope check. The next request reads IDs after that cursor, so revocation
+of an earlier key does not shift the page. The Console offers mutations after
+a successful scoped read. Each write checks permissions again.
 
 [apps/controller/src/index.ts:requireInstallationAdmin](../../apps/controller/src/index.ts),
 called after `admit` and `resolveIdentity` in `createFastifyApp`.
@@ -126,7 +146,10 @@ and public plugin management routes are not enabled.
 The controller appends an issuance audit containing the resolved issuer, the
 principal ID, and the key's ID (`serviceKeyId`) and name (`serviceKeyName`), then
 returns `201` with the plaintext key once.
-There is no plaintext retrieval endpoint. PostgreSQL queues the observation
+The Console keeps the credential in the success dialog's download action. It
+builds the CLI's `data.key` JSON file in the browser. Closing the dialog removes
+that action. If the issuance response is lost, the administrator can read the
+metadata again and revoke any key whose file they did not receive. PostgreSQL queues the observation
 after confirming issuance. Failure of [audit delivery](audit-ledger.md) cannot undo the key.
 
 ### 3. Verify the credential and enforce its fixed identity scope
@@ -255,6 +278,12 @@ These commands describe the proof hooks, not a new runtime execution record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 13:55: Trace key listing with a storage cursor that survives revocation. (authoring-run/9ef8fafc-59b4-4fcb-ba4d-869881be4ba6 - 96b189a2a900077d53631babdac0cbc143b9d452)
+
+- 2026-12-16 13:42: Trace Namespace IAM discovery and manual entry in Console Settings. (authoring-run/271a5163-e38a-4113-ab51-d7fc1c75ab54 - 4ec61c033edc4ed12565b03ee6bbc345464290ec)
+
+- 2026-12-16 10:33: Trace scoped key discovery and management from Console Settings. (authoring-run/09aaf12c-d7c1-443a-8cbb-400debe0885a - 9eecb8bf56161032e052935e40ce1f2815f71595)
 
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 

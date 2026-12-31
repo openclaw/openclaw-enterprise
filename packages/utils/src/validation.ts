@@ -3,6 +3,14 @@ export function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+/** A GUID in any letter case, as Microsoft writes app, tenant and Entra object IDs. */
+export const GUID_PATTERN =
+  "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
+
+export function isGuid(value: unknown): value is string {
+  return typeof value === "string" && new RegExp(GUID_PATTERN).test(value);
+}
+
 /** The audit reason bound shared by the worker and the one-shot lifecycle path. */
 export const MAX_COMPUTE_FAILURE_MESSAGE_LENGTH = 256;
 

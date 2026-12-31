@@ -63,13 +63,14 @@ export function requireCredentialDelivery(
     readonly repositoryAccess?: RepositoryAccess | undefined;
   },
   development: boolean,
+  registrySourceSelected = false,
 ): void {
   const refusal = developmentCredentialRefusal(policy, {
     mode: workload.executionMode,
     sandbox,
     harnessAuth: workload.harnessAuth,
     development,
-    repositorySession: usesRepositorySession(workload.repositoryAccess),
+    repositorySession: !registrySourceSelected && usesRepositorySession(workload.repositoryAccess),
   });
   if (refusal) {
     throw new ResourceStateConflictError(

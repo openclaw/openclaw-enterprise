@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import pg, { type Pool } from "pg";
 
+import { KubernetesManifestPlatformDriver } from "../../apps/controller/src/drivers/platform/manifest.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { auditContentCipher } from "../../packages/audit/src/index.ts";
 import { NamespaceListResponse } from "../../packages/contracts/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { jsonLineDestination, requireLogRecord } from "../helpers/json-lines.ts";
+import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
@@ -255,6 +261,195 @@ test(
       ),
     );
     assert.ok(!JSON.stringify(records).includes(key.json().data.key));
+  },
+);
+
+test(
+  "PostgreSQL records every Gateway extension and one authorized deployment for large manifests",
+  postgresRequestAudit,
+  async (t) => {
+    apiRequestAuditMigrationUrl();
+    const { pool, controller, principal, inject, state, computeDriver } =
+      await createPostgresAgentApp(t, {
+        label: "platform-audit",
+        authSecret,
+        requestAudit: true,
+      });
+    const directory = mkdtempSync(join(tmpdir(), "platform-audit-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const source = "export default function register() {}";
+    const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+    // A valid DNS label which audit redaction would otherwise replace with [REDACTED].
+    const sensitiveId = ["sk", "synthetic"].join("-");
+    const expected: { registrationId: string; id: string; sha256: string }[] = [];
+    const platformDrivers = ["east", "west", "north"];
+    const long = Array.from({ length: 32 }, (_, i) => `registration-${i}-`.padEnd(63, "x"));
+    const drivers = [...platformDrivers, ...long].map((registrationId) => {
+      const manifestPath = join(directory, registrationId);
+      const extensions = Array.from({ length: 32 }, (_, index) => {
+        const id = !expected.length
+          ? sensitiveId
+          : platformDrivers.includes(registrationId)
+            ? `${registrationId}-${index}`
+            : `extension-${expected.length}-`.padEnd(63, "x");
+        const inline = `${source} // ${id}`;
+        expected.push({
+          registrationId,
+          id: id === sensitiveId ? `sha256:${digest(JSON.stringify(id))}` : id,
+          sha256: digest(inline),
+        });
+        return { id, inline };
+      });
+      writeFileSync(manifestPath, JSON.stringify({ version: 1, gateway: { extensions } }), {
+        mode: 0o600,
+      });
+      return new KubernetesManifestPlatformDriver({ id: registrationId, manifestPath });
+    });
+    controller.installPlatformDrivers(drivers);
+    const created = await inject("POST", "/namespaces", { name: "Gateway audit " + randomUUID() });
+    assert.equal(created.statusCode, 201, created.body);
+    const namespaceId = created.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const { driver } = workspaceSetupFixture(
+      false,
+      true,
+      undefined,
+      {},
+      {
+        lookupGatewayExtension: (registrationId: string, id: string, digest: string) =>
+          drivers.find((d) => d.id === registrationId)?.lookupGatewayExtension(id, digest),
+      },
+      { namespaceId },
+    );
+    // Use the fixture's runtime credentials and real Kubernetes Platform admission.
+    const compute = {
+      ...computeDriver,
+      id: "platform-audit",
+      admitPlatform: driver.admitPlatform.bind(driver),
+      validatePlatform: driver.validatePlatform.bind(driver),
+    };
+    controller.registerDriver(compute);
+    controller.selectDriver("compute", compute.id);
+    const configuration = await controller.createConfiguration(principal.id, {
+      namespaceId,
+      kind: "agent",
+      values: createHarnessConfiguration("codex", "gpt-4.1"),
+    });
+    const agent = await controller.createAgent(principal.id, {
+      namespaceId,
+      name: "Reporting",
+      configurationId: configuration.id,
+      executionMode: "dedicated",
+      harnessAuth: { method: "runtime" },
+      platformDrivers,
+    });
+    const path = `/namespaces/${namespaceId}/agents/${agent.id}`;
+    const role = await controller.createIAMRole(principal.id, {
+      namespaceId,
+      permissions: [{ resourceKind: "agent", action: "deploy" }],
+    });
+    const groups = Array.from({ length: 60 }, () => "grp_" + randomUUID());
+    for (const { first, selected } of [
+      { first: true, selected: platformDrivers },
+      { selected: platformDrivers },
+      { selected: ["east"] },
+      { selected: long },
+    ]) {
+      const descriptors = expected.filter(({ registrationId }) =>
+        selected.includes(registrationId),
+      );
+      if (selected === long) {
+        // Each grant adds a Group and binding ID to deploy authorization evidence.
+        await pool.query(
+          `WITH groups AS (
+             INSERT INTO occ.iam_groups(id, name, namespace_id)
+             SELECT id, id, $1 FROM unnest($2::text[]) AS id RETURNING id
+           ), members AS (
+             INSERT INTO occ.iam_group_memberships(group_id, principal_id, namespace_id)
+             SELECT id, $3, $1 FROM groups RETURNING group_id
+           )
+           INSERT INTO occ.iam_access_bindings(id, group_subject_id, role_id, namespace_id, resource_kind, resource_id)
+           SELECT 'bnd_' || gen_random_uuid(), group_id, $4, $1, 'agent', $5 FROM members`,
+          [namespaceId, groups, principal.id, role.id, agent.id],
+        );
+      }
+      if (selected !== platformDrivers) {
+        await controller.updateAgent(principal.id, {
+          namespaceId,
+          agentId: agent.id,
+          platformDrivers: selected,
+        });
+      }
+      const response = first
+        ? await inject("POST", path + "/deploy-first", {
+            key: "reports",
+            expectedConfigurationId: configuration.id,
+            expectedGeneration: 1,
+            expectedPlatformDrivers: platformDrivers,
+            development: true,
+          })
+        : await inject("POST", path + "/deploy", { development: true });
+      assert.equal(response.statusCode, 202, response.body);
+      const { data, meta } = response.json();
+      const revision = first ? data.revisionId : data.id;
+      await waitUntil(
+        "Gateway extension audit delivery",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
+      assert.equal(state.auditDelivery.health().lostEvents, 0);
+      const { rows } = await pool.query(
+        `SELECT id, actor_id, action, details, octet_length(row_to_json(a)::text) AS bytes
+           FROM occ.audit_events a WHERE resource_kind='agent_revision' AND resource_id=$1
+           AND kind='mutation' AND outcome='success' ORDER BY (details->>'batchIndex')::int`,
+        [revision],
+      );
+      const deployments = rows.filter((r) => r.action === "openclaw.agents.deploy");
+      assert.equal(deployments.length, 1);
+      const [deployment] = deployments;
+      const batches = rows.filter((r) => r.action === "openclaw.agents.platform.extensions");
+      assert.equal(deployment.details.iamEvidence.identityId, principal.id);
+      if (selected === long) {
+        assert.equal(deployment.details.platformDriverCount, selected.length);
+        assert.deepEqual(batches[0].details.platformDrivers, selected);
+        assert.deepEqual(deployment.details.iamEvidence.groupIds, groups.slice().sort());
+        assert.ok(deployment.details.iamEvidence.roleIds.includes(role.id));
+        assert.ok(deployment.details.iamEvidence.bindingIds.length >= groups.length);
+        assert.equal(descriptors.length, 1024);
+      } else {
+        assert.deepEqual(deployment.details.platformDrivers, selected);
+      }
+      for (const row of rows) {
+        assert.ok(row.bytes <= 8192);
+        assert.equal(row.actor_id, principal.id);
+        const metadata = row.details.__occAuditMetadata;
+        assert.equal(metadata.requestId, meta.requestId);
+        assert.equal(metadata.authorization.action, "deploy");
+        assert.equal(metadata.authorization.resource.id, agent.id);
+        assert.equal(metadata.authorization.principalId, principal.id);
+        assert.ok(!JSON.stringify(row.details).includes(source));
+        assert.deepEqual(
+          metadata.authorization,
+          deployment.details.__occAuditMetadata.authorization,
+        );
+      }
+      if (selected.length === 1) {
+        assert.equal(batches.length, 0);
+        assert.deepEqual(deployment.details.gatewayExtensions, descriptors);
+        continue;
+      }
+      assert.ok(batches.length > 1);
+      assert.equal(deployment.details.gatewayExtensionCount, descriptors.length);
+      for (const [index, batch] of batches.entries()) {
+        assert.equal(batch.details.iamEvidence, undefined);
+        assert.equal(batch.details.deploymentEventId, deployment.id);
+        assert.equal(batch.details.batchIndex, index);
+        assert.equal(batch.details.batchCount, batches.length);
+      }
+      assert.deepEqual(
+        batches.flatMap((row) => row.details.gatewayExtensions),
+        descriptors,
+      );
+    }
   },
 );
 

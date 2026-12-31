@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-15
-last_updated_session: authoring-run/789ff2da-0e6f-4f32-921c-f943f83bf9fd
+updated: 2026-12-17
+last_updated_session: authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26
 ---
 
 # Harness Execution Topology Flow
@@ -67,15 +67,15 @@ their TokenService instance. In [Embedded testing](../reference/drivers/kubernet
 Gateway tools can read the key. Custom images declare native-worker support.
 
 For [saved providers](../reference/drivers/kubernetes-compute/model-provider.md),
-OCC checks the Source’s Template ID.
-`packages/occ/src/configured-harness.ts:resolveModelProvider` selects the primary, fallbacks and alternatives from the catalog.
-`apps/controller/src/drivers/compute/model-provider.ts:renderKubernetesModelProvider`
-renders those models, URL and protocol.
-`packages/contracts/src/model-providers.ts:inferenceKeyDestination` appends
-the operation to the base URL. OCC checks Template approval for that request
-and saves the provider ID, settings and credential policies for retries.
+OCC checks Template identity and POST approval. `packages/occ/src/configured-harness.ts:resolveModelProvider`
+resolves primary, fallbacks and alternatives without discovery. Only all mode
+permits unlisted IDs. `apps/controller/src/drivers/compute/model-provider.ts:renderKubernetesModelProvider`
+renders models, URL and protocol. OCC snapshots provider ID, settings and policies.
+[`stagedModelLogin`](../../apps/controller/src/drivers/compute/staged-codex-login.ts)
+matches binding and Source snapshot. Saved providers use `OPENAI_API_KEY`.
+Codex device login and PAT use `CODEX_ACCESS_TOKEN`. Only device login needs account metadata.
 
-For Dedicated Codex, [Strands Box](../reference/drivers/strands-box.md) sets the revision’s WebSocket address, token and peer certificate references together. The Gateway uses the listener for that revision even when a custom Configuration omits the URL or names another server.
+For Dedicated Codex, [Strands Box](../reference/drivers/strands-box.md) binds the WebSocket address, token and peer certificates to the revision. Its Gateway uses that listener even if custom Configuration omits or replaces the URL.
 
 ### 2. Claim work and realize the approved topology
 
@@ -355,6 +355,8 @@ removal.
 
 ## Changelog
 
+- 2026-12-17 22:28: Distinguish provider OAuth from Codex account login. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
+- 2026-12-16 00:59: Trace provider overrides at revision creation. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)
 - 2026-12-15 21:22: Trace custom inference paths. (authoring-run/789ff2da-0e6f-4f32-921c-f943f83bf9fd - 7e2efa3d957a8a0bbf05650737d4bb93599eb1f9)
 - 2026-12-15 12:19: Trace program selection and workspace setup. (authoring-run/7d92f423-372c-4647-884d-e39a533ff4b4 - 11a3661e61c16a2929f62c7bf065d9b9b67fbc54)
 - 2026-12-14 21:39: Trace provider resolution in OCC. (authoring-run/42410a52-1f67-4770-a50c-a8c4bb7b878c - b0e5fc427e2161661f17d79571eb6b5c3c1c70bb)

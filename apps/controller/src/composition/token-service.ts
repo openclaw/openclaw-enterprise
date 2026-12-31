@@ -28,7 +28,7 @@ import { raceAbortSignal } from "@openclaw-enterprise/utils";
 import type { FastifyInstance } from "fastify";
 
 import { withIndependentComputeAbortSignal } from "../drivers/compute/operation-context.ts";
-import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../backends/token-service/oauth-connection.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
@@ -118,10 +118,14 @@ export function bindGitHubApp(
 ) {
   const issuer = createGitHubAppSourceIssuer(options);
   controller.bindGitHubApp(owner, {
-    configured: config && {
-      registration: issuer.registration(config.registry),
-      resolveScope: (namespaceId, refs) => admitGitHubAppSourceScope(config, namespaceId, refs),
-    },
+    configured:
+      config?.registry.appId !== undefined
+        ? {
+            registration: issuer.registration(config.registry),
+            resolveScope: (namespaceId, refs) =>
+              admitGitHubAppSourceScope(config, namespaceId, refs),
+          }
+        : undefined,
     limits:
       owner instanceof OpenShellTokenServiceDriver
         ? { requiresSecretReveal: true, fixedTokenUrlLimit: 16 }
@@ -132,6 +136,15 @@ export function bindGitHubApp(
   });
 }
 
+/** Only an absent provider selects GKE. A broken projection must never
+ * switch issuance or renewal to another identity. */
+export function readGoogleIdentity() {
+  const provider = process.env.OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER;
+  return provider === undefined
+    ? ("gke" as const)
+    : { provider, file: "/var/run/secrets/google/token" };
+}
+
 /** Activate and install the selected TokenService owner. */
 export async function installTokenServiceDriver(
   controller: OpenClawController,
@@ -139,6 +152,10 @@ export async function installTokenServiceDriver(
   state: PlatformStateStore,
   options: {
     readonly role?: "api" | "worker";
+    readonly repositoryTokenConfirmed?: (
+      ref: import("@openclaw-enterprise/occ").RepositoryTokenCopyRef,
+      version: string,
+    ) => void;
     readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
     readonly logger?: OccLogger;
     readonly staticUpdateProbeTimeoutMs?: number;
@@ -226,7 +243,7 @@ export async function installTokenServiceDriver(
     instanceId,
     state,
     delivery,
-    new OAuthAccountTokens(
+    new RenewableAccessTokens(
       state,
       store,
       controller.resolveConnectionClient.bind(controller),
@@ -246,10 +263,12 @@ export async function installTokenServiceDriver(
               version,
               signal,
             ),
-      role,
-      pair?.kind === "strands-box",
-      undefined,
-      withIndependentComputeAbortSignal,
+      {
+        role,
+        independentRecipients: pair?.kind === "strands-box",
+        runRenewal: withIndependentComputeAbortSignal,
+        ...(role === "api" && { readGoogleIdentity }),
+      },
     ),
     options.githubAppIssuerOptions,
     policy,
@@ -447,19 +466,17 @@ export async function installTokenServiceDriver(
             bound.namespaceId === sourceRef.namespaceId && bound.id === sourceRef.id,
         );
         const isRepositorySource = source.type === "github-app-installation";
-        const isDirectOAuthSource =
-          source.type === "oauth2-refresh-token" &&
+        const isDirectToken =
+          pushedBinding?.consumer.kind === "credential_source" &&
+          (source.type === "gcp-workload-identity" ||
+            (source.type === "oauth2-refresh-token" &&
+              source.consent.kind === "connection_template" &&
+              source.consent.revocationRequestedBy === undefined &&
+              source.consent.revokedAt === undefined)) &&
           source.connectionTemplateId !== undefined &&
-          source.consent.kind === "connection_template" &&
-          source.consent.revocationRequestedBy === undefined &&
-          source.consent.revokedAt === undefined &&
           source.connectionTemplateId ===
-            revisionCredentialSourceSnapshot(revision, sourceRef.id)?.connectionTemplate?.id &&
-          deployment.bindings.some(
-            ({ consumer, sourceRef: bound }) =>
-              consumer.kind === "credential_source" && bound.id === sourceRef.id,
-          );
-        if (!pushedBinding || (!isRepositorySource && !isDirectOAuthSource)) {
+            revisionCredentialSourceSnapshot(revision, sourceRef.id)?.connectionTemplate?.id;
+        if (!pushedBinding || (!isRepositorySource && !isDirectToken)) {
           return refuseRenewal("revision_or_source_invalid", warningEvent);
         }
         if (snapshot.withdrawals.length > 0 || hasRepositoryWithdrawal) {
@@ -512,6 +529,64 @@ export async function installTokenServiceDriver(
   if (pair?.kind === "openshell") {
     const { sandbox, proxy: delivery } = pair;
     const sandboxId = sandbox.id;
+    if (role === "worker") {
+      delivery.bindRepositoryTokenCopies({
+        canWrite: (ref) =>
+          state.read(({ credentialSources }) => credentialSources.repositoryTokenCopyCanWrite(ref)),
+        begin: (ref, version, signal) =>
+          state.transact(
+            async ({ credentialSources }) => {
+              const source = await credentialSources.lockCredentialSource(
+                ref.namespaceId,
+                ref.credentialSourceId,
+              );
+              if (
+                source?.type !== "static" ||
+                source.state !== "ready" ||
+                source.tokenServiceInstanceId !== instanceId
+              ) {
+                return false;
+              }
+              if (
+                (await owner.currentSourceVersion(
+                  {
+                    sourceRef: {
+                      kind: "credential_source",
+                      namespaceId: ref.namespaceId,
+                      id: ref.credentialSourceId,
+                    },
+                    tokenServiceInstanceId: instanceId,
+                  },
+                  signal,
+                  credentialSources,
+                )) !== version
+              ) {
+                return false;
+              }
+              signal.throwIfAborted();
+              return credentialSources.beginRepositoryTokenWrite(ref, version);
+            },
+            { readCommitted: true },
+          ),
+        settle: (ref, version, provider) =>
+          state.transact(({ credentialSources }) =>
+            credentialSources.settleRepositoryTokenWrite(ref, version, provider),
+          ),
+        confirm: async (ref, version) => {
+          const confirmed = await state.transact(({ credentialSources }) =>
+            credentialSources.confirmRepositoryTokenCopy(ref, version),
+          );
+          if (confirmed) {
+            options.repositoryTokenConfirmed?.(ref, version);
+          }
+        },
+        retire: async (ref) => {
+          await state.transact(({ credentialSources }) =>
+            credentialSources.retireRepositoryTokenCopy(ref),
+          );
+        },
+      });
+    }
     const { OpenShellCredentialDeliveryRefusedError } =
       await import("../drivers/credential-proxy/openshell/pushed-provider.ts");
     delivery.bindSourceVersionResolver((sourceRef, signal) =>
@@ -674,15 +749,20 @@ export async function installTokenServiceDriver(
           if (!approved) {
             refuseDelivery("repository_policy_changed");
           }
-        } else if (resolved.source.type === "oauth2-refresh-token") {
+        } else if (
+          resolved.source.type === "oauth2-refresh-token" ||
+          resolved.source.type === "gcp-workload-identity"
+        ) {
           if (
-            resolved.source.consent.revocationRequestedBy !== undefined ||
-            resolved.source.consent.revokedAt !== undefined
+            resolved.source.type === "oauth2-refresh-token" &&
+            (resolved.source.consent.revocationRequestedBy !== undefined ||
+              resolved.source.consent.revokedAt !== undefined)
           ) {
             refuseDelivery("oauth_consent_revoked", warningEvent);
           }
           if (
-            resolved.source.consent.kind === "connection_template" &&
+            (resolved.source.type === "gcp-workload-identity" ||
+              resolved.source.consent.kind === "connection_template") &&
             resolved.source.connectionTemplateId !==
               revisionCredentialSourceSnapshot(resolved.revision, sourceRef.id)?.connectionTemplate
                 ?.id
@@ -702,7 +782,7 @@ export async function installTokenServiceDriver(
         if (!currentSandboxNetwork(resolved.revision)) {
           refuseDelivery("sandbox_network_changed", warningEvent);
         }
-        // A static or OAuth push checks only the pushed Source: a recipient's lost grant on
+        // A static credential or access token push checks only the pushed Source: a recipient's lost grant on
         // another Source is that Source's withdrawal, not a reason to stop its peers' rotation.
         const authorizedBindings =
           resolved.source.type === "github-app-installation"
@@ -737,8 +817,8 @@ export function scheduleTokenServiceMaintenance(
       tasks.push(
         maintainSources(owner.maintainGitSources.bind(owner), "git-source", stop.signal, logger),
         maintainSources(
-          owner.maintainOAuthSources.bind(owner),
-          "oauth-source",
+          owner.maintainAccessTokenSources.bind(owner),
+          "access-token",
           stop.signal,
           logger,
         ),
@@ -775,14 +855,14 @@ async function cleanupSources(
 
 async function maintainSources(
   maintain: OCCTokenServiceDriver["maintainGitSources"],
-  kind: "git-source" | "oauth-source",
+  kind: "git-source" | "access-token",
   stop: AbortSignal,
   logger: OccLogger | undefined,
 ): Promise<void> {
   const batchSize = 4;
   const renewalFailed =
-    kind === "git-source" ? "GIT_SOURCE_RENEWAL_FAILED" : "OAUTH_SOURCE_RENEWAL_FAILED";
-  const scanFailed = kind === "git-source" ? "GIT_SOURCE_SCAN_FAILED" : "OAUTH_SOURCE_SCAN_FAILED";
+    kind === "git-source" ? "GIT_SOURCE_RENEWAL_FAILED" : "ACCESS_TOKEN_RENEWAL_FAILED";
+  const scanFailed = kind === "git-source" ? "GIT_SOURCE_SCAN_FAILED" : "ACCESS_TOKEN_SCAN_FAILED";
   let cursor: string | undefined;
   while (!stop.aborted) {
     try {

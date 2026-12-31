@@ -655,7 +655,7 @@ async function nativeWorkerProof({
           createSessionFile: retainedSessionFile === undefined,
         });
       command = `node -e '${program.replaceAll("'", "'\\''")}'`;
-      message = `Use exec to run exactly this command:\n${command}\nAfter exec succeeds, reply with exactly ${marker}. Do not print environment values or credentials.`;
+      message = `Use exec to run exactly this command:\n${command}\nAfter exec succeeds, your entire final reply must match the next line exactly.\n${marker}\nDo not print environment values or credentials.`;
     }
     stage = "send";
     selectedTurn = { key, runId: randomUUID() };

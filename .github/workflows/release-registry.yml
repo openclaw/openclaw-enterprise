@@ -3,6 +3,9 @@ name: OCE release registry
 on:
   workflow_call:
     inputs:
+      patch_base:
+        description: Approved main SHA for a patch release
+        type: string
       phase:
         type: string
         required: true
@@ -33,6 +36,7 @@ jobs:
     timeout-minutes: 45
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
+      RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
       IMAGE_TAG: ${{ inputs.image_tag }}
       PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}
       PRODUCER_ATTEMPT: ${{ inputs.producer_attempt }}
@@ -41,13 +45,17 @@ jobs:
     steps:
       - name: Match the protected dispatch before checking out release code
         env:
-          DISPATCH_SOURCE: ${{ github.event.inputs.source_sha }}
+          EXPECTED_SOURCE: ${{ github.event.inputs.source_sha }}
           DISPATCH_TAG: ${{ github.event.inputs.image_tag }}
           DISPATCH_PUBLISH: ${{ github.event.inputs.publish }}
-          RECOVERY_RUN_ID: ${{ github.event.inputs.recovery_run_id }}
+          RECOVERY_RUN_ID: ${{ (inputs.patch_base == '' || inputs.producer_run_id != github.run_id) && github.event.inputs.recovery_run_id || '' }}
           PHASE: ${{ inputs.phase }}
         run: |
-          test "$SOURCE_SHA" = "$DISPATCH_SOURCE"
+          if [[ "${{ github.event.inputs.bump_patch == 'true' }}" == true ]]; then
+            test "$RELEASE_PATCH_BASE" = "$EXPECTED_SOURCE"
+          else
+            test "$SOURCE_SHA" = "$EXPECTED_SOURCE"
+          fi
           test "$IMAGE_TAG" = "$DISPATCH_TAG"
           test "$PRODUCER_RUN_ID" = "${RECOVERY_RUN_ID:-$GITHUB_RUN_ID}"
           test "$PRODUCER_ATTEMPT" = 1

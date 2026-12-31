@@ -522,6 +522,7 @@ export function pluginImportScenarios(draft: string) {
         "Open 3 Agents for Release notes. Follow an Agent link to its saved Plugins tab.",
         "Return and switch to Research. Slack stays visible with no Agents in that Namespace. Switch back to Engineering.",
         "Compare the Release notes logo with the Slack initial. Filter by scope and open Release notes to check its logo, skills and server.",
+        "Select Namespace in Scope and search for Slack. Select Clear search. Release notes returns, Scope stays on Namespace, and Search plugins has focus.",
         "Import https://reports.example.com/mcp into the Installation. Preview and publish, then close the dialog and check its scope.",
         "Unpublish the imported release. Confirm the bundled Slack entry is still available.",
       ],
@@ -576,6 +577,10 @@ export function pluginImportScenarios(draft: string) {
       name: "Plugin directory on a phone",
       mobile: true,
       description: "Open Release notes to check the detail and actions on a narrow screen.",
+      steps: [
+        "Select Namespace in Scope and search for Slack. Tap Clear search inside the field. Release notes returns and Scope stays on Namespace.",
+        "Open Release notes and check its details and actions.",
+      ],
     },
     pluginDirectoryImport: {
       ...directory,

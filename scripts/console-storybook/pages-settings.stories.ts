@@ -3,6 +3,12 @@ import { story } from "./story.ts";
 export default { title: "Pages/Settings" };
 
 export const Settings = { ...story("settings"), name: "Account" };
+export const Appearance = story("settingsAppearance", { openInNewTab: true });
+export const AppearancePhone = story("settingsAppearance", {
+  name: "Appearance on a phone",
+  frameWidth: "390px",
+});
+export const AppearanceStorageUnavailable = story("settingsAppearanceStorageUnavailable");
 export const StrandsBoxCredentialProxy = {
   ...story("settingsStrandsProxy"),
   name: "Strands Box Credential Proxy",
@@ -110,3 +116,12 @@ export const CeilingConflict = { ...story("ceilingConflict") };
 export const CeilingUncertain = { ...story("ceilingUncertain") };
 
 export const CeilingPermissionLost = { ...story("ceilingPermissionLost") };
+
+export const ServiceKeys = story("serviceKeys");
+export const ServiceKeysSearch = story("serviceKeysSearch");
+export const ServiceKeysPaginated = story("serviceKeysPaginated");
+export const ServiceKeysManual = story("serviceKeysManual");
+export const ServiceKeysEmpty = story("serviceKeysEmpty");
+export const ServiceKeysLoading = story("serviceKeysLoading");
+export const ServiceKeysUnavailable = story("serviceKeysUnavailable");
+export const ServiceKeysGrantDenied = story("serviceKeysGrantDenied");

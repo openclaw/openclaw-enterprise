@@ -1,7 +1,7 @@
 ---
 created: 2026-11-25
-updated: 2026-12-10
-last_updated_session: authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3
+updated: "2026-12-19"
+last_updated_session: "authoring-run/d90b2a60-687e-4282-a145-47e9da4c5632"
 ---
 
 # Console Credential Source discovery and creation
@@ -24,6 +24,8 @@ graph TD
   A["Credentials: list readable Sources"] --> B["Create Credential Source: discover available Templates"]
   B -->|403| C["Creation denied: show required grant"]
   B -->|static preset or Template| D["Send write-only value to TokenService"]
+  B -->|Google workload identity| W["OCC TokenService: impersonate the selected account"]
+  W -->|token issued| J
   B -->|Codex OAuth| E["Start and poll device login"]
   B -->|OAuth Template| F["Select compatible Credential Client and scopes"]
   F --> G["Open provider consent in a new tab"]
@@ -53,14 +55,31 @@ ID, type, state, and exact Namespace reference. A Namespace access refusal clear
 
 The dialog lists built-in OpenAI API key, Codex PAT, Codex OAuth, and plain static choices. It requests the Namespace's usable Connection Templates, which requires Source `create`. A 403 disables creation and names the grant. Another discovery failure leaves built-in choices available, with the API authoritative on submission. The selected choice controls which fields appear.
 
-### 3. Register a static Source
+<a id="3-register-a-static-source"></a>
 
-`apps/controller/src/console/credential-source-dialog.mts:createSourceForm`, `createStaticSource`
+### 3. Register a static or Google workload identity Source
 
-**Add new credential…** opens the same dialog from an Agent form.
-`openStaticCredentialSourceDialog` fixes the preset to the model delivery profile
-or a plain static credential. These pickers need no Template discovery.
-Cancel discards the value and keeps the previous selection.
+`apps/controller/src/console/credential-source-dialog.mts:createSourceForm`, `createSource`
+
+For a saved Model Provider, `agents/harness-auth.mts:addProviderCredential`
+intersects the Namespace enrollment choices with the provider’s Templates
+and approved inference request. OAuth starts consent. For a key or Google
+service account, `openCredentialSourceDialog` fixes the selected Template.
+The Console checks the response against the Namespace, type, Template and
+target account before selecting the new Source. Cancel keeps the previous selection.
+
+OCC offers [Google workload identity](../../guides/console/google-workload-identity.md)
+only to Installation administrators using OCC TokenService.
+`packages/occ/src/oauth-consent.ts:listUsableConnectionTemplates` reads the
+selected Driver’s `sourceRegistrationTypes`, not the Proxy name. The Console sends
+the Template ID, Source name and service account email.
+OCC rechecks Installation administration before the API exchanges its workload
+identity through the Google SDK. The Console never receives a token.
+`RenewableAccessTokens.registerWorkloadIdentity` obtains the initial token
+before it calls `publishSource`. If issuance fails, OCC returns
+`503 CREDENTIAL_ISSUANCE_FAILED` and the form stays open for another attempt.
+Other `503` responses can follow a successful write, so the form blocks
+resubmission until the user checks the inventory and reloads.
 
 For a static choice, Console sends the name and write-only value to the Source POST route, then clears the value field. OpenAI and Codex PAT include their approved model preset; a static Template includes its Template ID; plain static includes neither. The API checks Source `create`, Template availability when selected, and TokenService support. Console verifies the returned public identity, state, preset, and Template association, then selects the new Source in the calling picker. On the Credentials page, `credential-sources.mts:refreshCreated` refreshes the inventory instead. A confirmed Source may still be unreadable. A denied or uncertain result blocks resubmission; a `409` can occur after custody begins. Refresh checks the inventory, and an absent Source requires operator inspection before retry.
 
@@ -106,6 +125,12 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 
 ## Changelog
 
+- 2026-12-19 00:12: Distinguish failed initial issuance from an uncertain Source save. (authoring-run/d90b2a60-687e-4282-a145-47e9da4c5632 - 0c8abc3058de474f172f2247fe54992556cbda9a)
+- 2026-12-18 23:55: Trace inline enrollment from a saved provider. (authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60 - 43a072be13bf2ed74fe1d1570324d43d26083000)
+- 2026-12-18 22:48: Trace Google workload identity registration through the shared Source form. (authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4 - e8697cb92a6973e535dd6bb9cf9f3caad671cd3e)
+
+- 2026-12-18 21:31: Check TokenService before offering Google enrollment. (authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b - 900bf34bbff5d8f6fd5f5a8dd29dd2b87d53baa5)
+- 2026-12-18 02:19: Document Google account enrollment. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)
 - 2026-12-10 16:38: Document the shared create dialog and caller-specific result. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
 - 2026-12-04 23:33: Describe the Source collection as the Credentials inventory. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
 

@@ -261,6 +261,7 @@ test(
         ["repository_standing_approvals", "standing_approvals_binding_check"],
         ["prepared_github_attempts", "prepared_github_attempts_expired_check"],
         ["oauth_connection_template_versions", "oauth_template_callback_shape"],
+        ["installation_agent_system_prompt", "installation_prompt_size"],
         ["agent_revisions", "agent_revisions_admitted_snapshot"],
         ["agent_revisions", "agent_revisions_credential_deployment"],
         ["agent_revisions", "agent_revisions_deployment_network_grants_valid"],
@@ -1028,6 +1029,9 @@ async function runHistoryCommand(
         typeof result.history === "string",
       "The supported migration command must report its successful outcome.",
     );
+    if (flag === "--check-for-installation" && result.history === "preAgentInteract") {
+      assert.ok("agentInteractPending" in result && result.agentInteractPending === true);
+    }
     return { ok: true, history: result.history };
   } catch (error) {
     const code = error instanceof Error && "code" in error ? error.code : undefined;
@@ -1076,8 +1080,10 @@ async function runHistoryCommand(
       "MIGRATION_LEGACY_PROXY_REFERENCES",
       "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
       "MIGRATION_LEGACY_HARNESS_BINDINGS",
+      "MIGRATION_AGENT_INTERACT_INVALID",
       "MIGRATION_NAMESPACE_SECRETS_REMAIN",
       "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING",
+      "MIGRATION_CREDENTIAL_BINDING_UPGRADE",
     ]) {
       if (code === 1 && output.includes(`"code":"${reason}"`)) {
         if (expectedMessage !== undefined) {
@@ -1654,12 +1660,9 @@ async function assertSignInResultStorage(app) {
   );
 }
 
-const legacyExecutionAdmission = { version: 2, mode: "unprotected" };
-
-// A revision admitted before 0060 carries no execution admission. The upgrade records
-// the unprotected decision it was admitted under. Revisions saved before 0129
-// did not opt into development mode.
-function upgradedCanonicalData(data) {
+// Only upgrades that run 0060 backfill execution_admission. Revisions written
+// after 0153 omit it, and later migrations must not add it back.
+function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
   // Agent drafts and admitted revisions both replace the old proxy Secret reference.
   function upgradedProxy({ network_proxy_secret_id: _old, ...value }) {
     return {
@@ -1674,6 +1677,8 @@ function upgradedCanonicalData(data) {
     agents: data.agents.map(({ value }) => {
       const current = {
         ...upgradedProxy(value),
+        platform_drivers: value.platform_drivers ?? [],
+        platform_state: value.platform_state ?? { withdrawn: [] },
         predecessor_replacement: value.predecessor_replacement ?? null,
       };
       delete current.restart_generation;
@@ -1687,9 +1692,12 @@ function upgradedCanonicalData(data) {
         network_proxy_token_service_instance_id:
           value.network_proxy_token_service_instance_id ?? null,
         first_deployment_digest: null,
+        platform: value.platform ?? [],
         development: value.development ?? false,
         admitted_spec: {
-          execution_admission: legacyExecutionAdmission,
+          ...(backfillExecution
+            ? { execution_admission: { version: 2, mode: "unprotected" } }
+            : {}),
           ...value.admitted_spec,
         },
       },
@@ -1747,7 +1755,7 @@ async function canonicalData(db) {
     ],
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
-    installation: ["github_policy_version"],
+    installation: ["github_policy_version", "agent_interact_pending"],
     namespaces: ["participants_ran", "cleanup_owner"],
   };
   const hasPresets =
@@ -1924,7 +1932,18 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
-      [152, "preAgentWorkloads"],
+      [152, "preModelProviderDiscovery"],
+      [153, "prePlatformDrivers"],
+      [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
+      [160, "preAgentInteract"],
+      [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
+      [163, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2756,25 +2775,11 @@ test(
     assert.deepEqual(await readEgress(upgraded), egress);
     assert.deepEqual(await readPolicy(upgraded), policy);
 
-    const saved = {
-      ...policy,
-      version: policy.version + 1,
-      repositoryNetworkPolicy: [{ repository: "example/project", access: "read" }],
-    };
-    assert.equal(
-      (
-        await db.app.query(
-          "UPDATE occ.sandbox_policies SET version=$1,document=$2 WHERE agent_id=$3",
-          [saved.version, saved, agent],
-        )
-      ).rowCount,
-      1,
-    );
     const after = await historySnapshot(db);
     assert.deepEqual(await runHistoryCommand(db, "production"), { ok: true, history: "completed" });
     assert.deepEqual(await historySnapshot(db), after);
     assert.deepEqual(await readEgress(), egress);
-    assert.deepEqual(await readPolicy(), saved);
+    assert.deepEqual(await readPolicy(), policy);
     assert.deepEqual(await readStatic(), staticMetadata);
 
     const restored = await restoreHistoryArchive(
@@ -2789,7 +2794,209 @@ test(
     assert.deepEqual(await historyReceipts(restored.migrator), after.receipts);
     assert.deepEqual(await readStatic(restored), staticMetadata);
     assert.deepEqual(await readEgress(restored), egress);
-    assert.deepEqual(await readPolicy(restored), saved);
+    assert.deepEqual(await readPolicy(restored), policy);
+  },
+);
+
+test(
+  "Migration 0153 preserves saved credential binding authority",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "binding_upgrade", { prefix: 150 });
+    const namespaceId = await seedCanonicalData(db, {
+      harnessSettings: true,
+      executionAdmission: true,
+    });
+    const original = (
+      await db.app.query(
+        "SELECT id, agent_id, admitted_spec FROM occ.agent_revisions WHERE namespace_id=$1",
+        [namespaceId],
+      )
+    ).rows[0];
+    const sourceId = `cs_${randomUUID()}`;
+    const githubSourceId = `cs_${randomUUID()}`;
+    const githubTemplateId = `ctp_${randomUUID()}`;
+    const instanceId = randomUUID();
+    await db.app.query(
+      `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
+     SELECT id,$1,'fixture-token-service','fixture-store' FROM occ.installation`,
+      [instanceId],
+    );
+    const githubHost = "api.github.com";
+    const githubPath = "/repos/example/project";
+    await db.app.query(
+      `WITH template AS (
+         INSERT INTO occ.connection_templates
+           (id,namespace_id,display_name,current_version,created_at,static_key)
+         VALUES ($1,$2,'GitHub REST API',1,now(),true) RETURNING id
+       )
+       INSERT INTO occ.static_key_template_versions (template_id,version,destinations,created_at)
+       SELECT id,1,$3::jsonb,now() FROM template`,
+      [
+        githubTemplateId,
+        namespaceId,
+        JSON.stringify([{ host: githubHost, port: 443, method: "GET", path: githubPath }]),
+      ],
+    );
+    await db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,token_service_instance_id,state,created_at,connection_template_id)
+     VALUES ($1,$2,'Model key','static','{"provider_preset":"openai"}','token_service',$3,'ready',now(),NULL),
+            ($4,$2,'GitHub key','static','{}','token_service',$3,'ready',now(),$5)`,
+      [sourceId, namespaceId, instanceId, githubSourceId, githubTemplateId],
+    );
+    const source = { sourceId, sourceType: "static", tokenServiceInstanceId: instanceId };
+    const githubSource = {
+      sourceId: githubSourceId,
+      sourceType: "static",
+      tokenServiceInstanceId: instanceId,
+      connectionTemplate: { id: githubTemplateId, version: 1 },
+    };
+    const request = {
+      binary: "/usr/bin/model-client",
+      host: "api.openai.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+    };
+    const binding = {
+      bindingRef: "model",
+      sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
+      consumer: { kind: "model", providerId: "openai" },
+      projection: { environment: "OPENAI_API_KEY" },
+    };
+    const allowedRequests = [{ ...request, presentation: { header: "authorization" } }];
+    const githubRequest = {
+      binary: "/usr/bin/curl",
+      host: githubHost,
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: githubPath },
+    };
+    const githubBinding = {
+      bindingRef: `credential_source:${githubSourceId}`,
+      sourceRef: { kind: "credential_source", namespaceId, id: githubSourceId },
+      projection: { environment: "GITHUB_PAT" },
+    };
+    const githubPolicy = {
+      allowedRequests: [{ ...githubRequest, presentation: { header: "authorization" } }],
+    };
+    const deployment = {
+      driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+      proxyDriverId: "staged-proxy",
+      networkAccessPolicy: { allowed: [request, githubRequest] },
+    };
+    const spec = {
+      ...original.admitted_spec,
+      sandbox_driver_id: "sandbox",
+      execution_admission: { version: 8, mode: "standalone" },
+      credential_sources: [source, githubSource],
+      harness_auth: { method: "credential_source", ...source },
+      credential_deployment: {
+        ...deployment,
+        bindings: [
+          binding,
+          { ...githubBinding, consumer: { kind: "credential_source", sourceId: githubSourceId } },
+        ],
+        // The policy order differs from the bindings. Each credential must keep its own authority.
+        injectionPolicies: [
+          { bindingRef: githubBinding.bindingRef, ...githubPolicy },
+          { bindingRef: binding.bindingRef, allowedRequests },
+        ],
+      },
+    };
+    const revisionId = `rev_${randomUUID()}`;
+    const startupRevisionId = `rev_${randomUUID()}`;
+    const startupAuth = {
+      method: "credential_source",
+      sourceId,
+      startup: { delivery: "direct", loginMode: "api_key" },
+    };
+    const startupSpec = {
+      ...original.admitted_spec,
+      credential_sources: [source],
+      harness_auth: { ...startupAuth, ...source },
+    };
+    const insert = (id, number, saved) =>
+      db.app.query(
+        `INSERT INTO occ.agent_revisions (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, admitted_at)
+         SELECT $1, namespace_id, agent_id, $2, backend_id, $3::jsonb, now() FROM occ.agent_revisions WHERE id=$4`,
+        [id, number, JSON.stringify(saved), original.id],
+      );
+    // The predecessor admits both staged delivery and direct startup with a saved Source.
+    await insert(revisionId, 2, spec);
+    await insert(startupRevisionId, 3, startupSpec);
+    const read = async (id = revisionId) =>
+      (await db.app.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [id]))
+        .rows[0].admitted_spec;
+    const receipts = await historyReceipts(db.migrator);
+    // The predecessor could also admit startup without the Source snapshot. Refuse that
+    // revision before shutdown and leave all saved authority intact on either path.
+    const unverifiedRevision = `rev_${randomUUID()}`;
+    const unverifiedSpec = { ...startupSpec };
+    delete unverifiedSpec.credential_sources;
+    await insert(unverifiedRevision, 4, unverifiedSpec);
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: false,
+      code: "MIGRATION_CREDENTIAL_BINDING_UPGRADE",
+    });
+    assert.deepEqual(await runHistoryCommand(db, "production"), {
+      ok: false,
+      code: "MIGRATION_FAILED",
+    });
+    assert.deepEqual(await historyReceipts(db.migrator), receipts);
+    assert.deepEqual(await read(), spec);
+    assert.deepEqual(await read(startupRevisionId), startupSpec);
+    assert.deepEqual(await read(unverifiedRevision), unverifiedSpec);
+    // Remove the negative fixture from this disposable database before testing a valid upgrade.
+    await db.migrator.query("DELETE FROM occ.agent_revisions WHERE id=$1", [unverifiedRevision]);
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: true,
+      history: "preCredentialDeploymentBindings",
+    });
+    assert.deepEqual(await read(), spec);
+    assert.deepEqual(await read(startupRevisionId), startupSpec);
+    assert.deepEqual(await runHistoryCommand(db, "production"), {
+      ok: true,
+      history: "preCredentialDeploymentBindings",
+    });
+    await assertCompletedHistory(db, receipts);
+    // Both Sources retain their exact requests and headers. The direct binding keeps its Source
+    // identity in sourceRef and drops the duplicate legacy identity from the consumer.
+    const upgradedBindings = [
+      { ...binding, injectionPolicy: { allowedRequests } },
+      { ...githubBinding, consumer: { kind: "credential_source" }, injectionPolicy: githubPolicy },
+    ];
+    assert.deepEqual(await read(), {
+      ...spec,
+      harness_auth: { method: "credential_source", sourceId },
+      credential_deployment: {
+        ...deployment,
+        bindings: upgradedBindings,
+      },
+    });
+    const upgradedStartup = { ...startupSpec, harness_auth: startupAuth };
+    assert.deepEqual(await read(startupRevisionId), upgradedStartup);
+    const { PostgresPlatformState } =
+      await import("../../packages/occ/src/state/postgres-state.ts");
+    await withPool(db.applicationUrl, async (pool) => {
+      const state = new PostgresPlatformState(pool);
+      const restored = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, original.agent_id, revisionId),
+      );
+      assert.equal(restored?.id, revisionId);
+      assert.deepEqual(restored.credentialDeployment?.bindings, upgradedBindings);
+      const restoredStartup = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, original.agent_id, startupRevisionId),
+      );
+      assert.equal(restoredStartup?.id, startupRevisionId);
+      assert.deepEqual(restoredStartup.harnessAuth, startupAuth);
+      assert.deepEqual(restoredStartup.credentialSources, [source]);
+      assert.equal(restoredStartup.credentialDeployment, undefined);
+    });
+    const upgraded = await read();
+    assert.deepEqual(await runHistoryCommand(db, "production"), { ok: true, history: "completed" });
+    assert.deepEqual(await read(), upgraded);
+    assert.deepEqual(await read(startupRevisionId), upgradedStartup);
   },
 );
 
@@ -3792,7 +3999,18 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
-      [152, "preAgentWorkloads"],
+      [152, "preModelProviderDiscovery"],
+      [153, "prePlatformDrivers"],
+      [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
+      [160, "preAgentInteract"],
+      [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
+      [163, "preAgentWorkloads"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3835,6 +4053,187 @@ test(
       );
       subtests.push(subtest);
     }
+    subtests.push(
+      context.test(
+        "Agent chat preserves grants, Owner bindings and scoped denies once",
+        async (child) => {
+          const db = await historyDatabase(child, fixture, "agent_chat", { prefix: 160 });
+          const namespaceId = await seedCanonicalData(db, {
+            computeAdmission: true,
+            harnessSettings: true,
+          });
+          const {
+            rows: [agent],
+          } = await db.app.query("SELECT id FROM occ.agents");
+          const {
+            rows: [installation],
+          } = await db.app.query("SELECT id FROM occ.installation");
+          const operate = { resourceKind: "agent", action: "operate" };
+          const interact = { resourceKind: "agent", action: "interact" };
+          const read = { resourceKind: "agent", action: "read" };
+          const source = { resourceKind: "credential_source", action: "operate" };
+          const role = async (id, namespace, grants) =>
+            db.app.query(
+              "INSERT INTO occ.iam_roles(id, namespace_id, name, permissions) VALUES ($1,$2,$1,$3)",
+              [id, namespace, JSON.stringify(grants)],
+            );
+          await role("role_config_owner", null, [operate, read]);
+          await role("operators", namespaceId, [source, operate]);
+          await role("unbound", namespaceId, [operate]);
+          await role("already_paired", null, [interact, operate]);
+          // The Agent resource and operate action belong to different permissions here.
+          await role("reader", namespaceId, [read, source]);
+          await db.app.query(`
+          INSERT INTO occ.iam_identities(id,kind,issuer,subject)
+            VALUES ('creator','principal','fixture','creator'),('member','principal','fixture','member');
+          INSERT INTO occ.iam_groups(id,name) VALUES ('group_config_ops','Ops');
+          INSERT INTO occ.iam_group_memberships(group_id,principal_id) VALUES ('group_config_ops','member')`);
+          await db.app.query(
+            `INSERT INTO occ.iam_access_bindings(id,namespace_id,identity_subject_id,group_subject_id,role_id,resource_kind,resource_id)
+             VALUES ($1,$2,'creator',NULL,'role_config_owner','agent',$3),
+                    ('ops',$2,NULL,'group_config_ops','operators',NULL,NULL)`,
+            [`binding_owner_${agent.id}`, namespaceId, agent.id],
+          );
+          await db.migrator.query(
+            `INSERT INTO occ.iam_restrictions(id,namespace_id,resource_id,resource_kind,action)
+             VALUES ('global',NULL,NULL,'agent','operate'), ('namespace',$1,NULL,'agent','operate'),
+                    ('exact',$1,$2,'agent','operate'), ('resource',NULL,$2,'agent','operate'),
+                    ('overlap',$1,$2,'agent','operate'), ('source',NULL,NULL,'credential_source','operate')`,
+            [namespaceId, agent.id],
+          );
+          const before = await canonicalData(db);
+          const beforeSchema = await historySnapshot(db);
+          // An imported chat-only grant would silently expand access at cutover.
+          // Reject it and duplicate permissions without modifying the prior policy.
+          for (const invalid of [[operate, operate], [interact]]) {
+            await role("invalid", null, invalid);
+            assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+              ok: false,
+              code: "MIGRATION_AGENT_INTERACT_INVALID",
+            });
+            assert.deepEqual(await runHistoryMigration(db), {
+              ok: false,
+              code: "MIGRATION_FAILED",
+            });
+            await db.migrator.query("DELETE FROM occ.iam_roles WHERE id='invalid'");
+            assert.deepEqual(await historySnapshot(db), beforeSchema);
+            assert.deepEqual(await canonicalData(db), before);
+          }
+
+          // A collision when copying a deny must roll back the preceding grants and DDL.
+          const denyId = (sourceId) =>
+            `restriction_interact_${createHash("sha256").update(sourceId).digest("hex")}`;
+          await db.migrator.query(
+            "INSERT INTO occ.iam_restrictions(id,resource_kind,action) VALUES ($1,'agent','read')",
+            [denyId("exact")],
+          );
+          assert.deepEqual(await runHistoryMigration(db), { ok: false, code: "MIGRATION_FAILED" });
+          await db.migrator.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [
+            denyId("exact"),
+          ]);
+          assert.deepEqual(await historySnapshot(db), beforeSchema);
+          assert.deepEqual(await canonicalData(db), before);
+
+          const pending = { ok: true, history: "preAgentInteract" };
+          assert.deepEqual(
+            await runHistoryCommand(
+              db,
+              "production",
+              "--check-for-installation",
+              undefined,
+              installation.id,
+            ),
+            pending,
+          );
+          assert.deepEqual(
+            await runHistoryCommand(
+              db,
+              "production",
+              "--apply-for-installation",
+              undefined,
+              installation.id,
+            ),
+            pending,
+          );
+          const after = await canonicalData(db);
+          assert.deepEqual(after.iam_access_bindings, before.iam_access_bindings);
+          assert.deepEqual(after.iam_group_memberships, before.iam_group_memberships);
+          assert.deepEqual(
+            Object.fromEntries(after.iam_roles.map(({ value }) => [value.id, value.permissions])),
+            {
+              role_config_owner: [operate, read, interact],
+              operators: [source, operate, interact],
+              unbound: [operate, interact],
+              already_paired: [interact, operate],
+              reader: [read, source],
+            },
+          );
+          const originals = before.iam_restrictions.map(({ value }) => value);
+          const copies = originals
+            .filter(({ resource_kind }) => resource_kind === "agent")
+            .map((deny) => ({ ...deny, id: denyId(deny.id), action: "interact" }));
+          assert.deepEqual(
+            new Set(after.iam_restrictions.map(({ value }) => value)),
+            new Set([...originals, ...copies]),
+          );
+          await assert.rejects(
+            db.migrator.query(
+              "INSERT INTO occ.iam_restrictions(id,resource_kind,action) VALUES ('bad','credential_source','interact')",
+            ),
+            { code: "23514", constraint: "iam_restrictions_action_valid" },
+          );
+
+          // A migrated deny wins for both the direct Owner and the Group. Later edits to
+          // either side of the split must survive a second migration run.
+          const [{ NativeIAMDriver }, { PostgresPlatformState }] = await Promise.all([
+            import("../../packages/iam/src/index.ts"),
+            import("../../packages/occ/src/state/postgres-state.ts"),
+          ]);
+          await withPool(db.applicationUrl, async (pool) => {
+            const iam = new NativeIAMDriver(new PostgresPlatformState(pool));
+            const allowed = async (principalId, action) =>
+              (
+                await iam.authorize({
+                  principalId,
+                  action,
+                  resource: { kind: "agent", namespaceId, id: agent.id },
+                })
+              ).allowed;
+            assert.equal(await allowed("creator", "interact"), false);
+            assert.equal(await allowed("member", "interact"), false);
+            await db.migrator.query("DELETE FROM occ.iam_restrictions WHERE action='interact'");
+            assert.equal(await allowed("creator", "interact"), true);
+            assert.equal(await allowed("member", "interact"), true);
+            assert.equal(await allowed("creator", "operate"), false);
+            assert.equal(
+              (
+                await db.app.query(
+                  "UPDATE occ.installation SET agent_interact_pending=false WHERE agent_interact_pending",
+                )
+              ).rowCount,
+              1,
+            );
+            await db.app.query(
+              "UPDATE occ.iam_roles SET permissions=$1 WHERE id='role_config_owner'",
+              [JSON.stringify([operate, read])],
+            );
+            await role("chat_only", namespaceId, [interact]);
+            assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
+              ok: true,
+              history: "completed",
+            });
+            assert.deepEqual(await runHistoryMigration(db), { ok: true, history: "completed" });
+            assert.equal(await allowed("creator", "interact"), false);
+            assert.equal(await allowed("member", "interact"), true);
+            assert.equal(
+              (await db.app.query("SELECT agent_interact_pending FROM occ.installation")).rows[0]
+                .agent_interact_pending,
+              false,
+            );
+          });
+        },
+      ),
+    );
     subtests.push(
       context.test(
         "Namespace publication upgrades only unmodified administrator Roles",
@@ -3892,11 +4291,13 @@ test(
           assert.deepEqual(roles.get(standardId), [
             ...permissions.filter((item) => item.resourceKind !== "secret"),
             { resourceKind: "namespace", action: "publish_plugins" },
+            { resourceKind: "agent", action: "interact" },
           ]);
-          assert.deepEqual(
-            roles.get(customId),
-            custom.filter((item) => item.resourceKind !== "secret"),
-          );
+          // Unlike the publication grant, the chat split applies to customized Roles too.
+          assert.deepEqual(roles.get(customId), [
+            ...custom.filter((item) => item.resourceKind !== "secret"),
+            { resourceKind: "agent", action: "interact" },
+          ]);
         },
       ),
     );
@@ -4163,6 +4564,16 @@ test(
             [JSON.stringify(legacySelections), namespaceId],
           );
         }
+        const configuredAccess = { defaultProfile: "git-read", repositories: legacySelections };
+        const configuredAgent =
+          history === "preRepositoryTokenSources"
+            ? (
+                await db.app.query(
+                  "UPDATE occ.agents SET repository_access=$1::jsonb WHERE namespace_id=$2 RETURNING id",
+                  [JSON.stringify(configuredAccess), namespaceId],
+                )
+              ).rows[0]
+            : undefined;
         const receipts = await historyReceipts(db.migrator);
         const beforeTemplates = history === "preDirectTemplateCredentialSources";
         const beforeNetwork = history === "preSharedSandboxNetworkPolicy";
@@ -4192,22 +4603,37 @@ test(
               },
             ]);
           }
-          await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
+          const selectedRepositories =
+            prefix === 94 || history === "preRepositoryTokenSources" ? 1 : 0;
+          await assertCompletedHistory(db, receipts, selectedRepositories, policyVersion);
           if (history === "preAgentWorkloads") {
-            // Installing token exchange must not enroll existing Agents or alter their grants.
-            assert.deepEqual(await canonicalData(db), before);
             assert.equal(
               (await db.app.query("SELECT 1 FROM occ.agent_workload_assignments LIMIT 1")).rowCount,
               0,
             );
-          } else if (beforeNetwork) {
-            // 0154 leaves every inactive revision unchanged. Probe the new
-            // runtime filter separately after restoring this multi-revision fixture.
-            assert.deepEqual(await canonicalData(db), before);
-          } else {
-            await assertUpgradedRevisionReadable(db);
-            assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
           }
+          // The network policy fixture contains several historical revisions.
+          // It probes the runtime filter separately after the upgrade.
+          if (!beforeNetwork) {
+            await assertUpgradedRevisionReadable(db);
+          }
+          if (history === "preRepositoryTokenSources") {
+            assert.ok(configuredAgent);
+            // An Agent saved before PAT support must still expose its configured Git selections.
+            const { PostgresPlatformState } =
+              await import("../../packages/occ/src/state/postgres-state.ts");
+            await withPool(db.applicationUrl, async (pool) => {
+              const state = new PostgresPlatformState(pool);
+              const saved = await state.read(({ agents }) =>
+                agents.findAgent(namespaceId, configuredAgent.id),
+              );
+              assert.deepEqual(saved?.repositoryAccess, configuredAccess);
+            });
+          }
+          assert.deepEqual(
+            await canonicalData(db),
+            upgradedCanonicalData(before, { backfillExecution: prefix < 60 }),
+          );
           if (history === "preRuntimeAudit") {
             // Verify that the application can also deny access to the saved message.
             const result = await db.app.query(
@@ -4228,6 +4654,44 @@ test(
         };
         if (history === "preOAuthSourcePublication") {
           await assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade);
+        } else if (
+          history === "preOAuthModelProviders" ||
+          history === "preModelProviderTemplates"
+        ) {
+          // The provider must keep the same Template, and existing keys must stay static.
+          const providerId = `mpr_${randomUUID()}`;
+          const before = await db.app.query(
+            `WITH template AS (
+               INSERT INTO occ.connection_templates
+                 (id,display_name,current_version,created_at,static_key)
+               VALUES ($1,'Inference',1,now(),true) RETURNING id
+             ), version AS (
+               INSERT INTO occ.static_key_template_versions (template_id,version,destinations,created_at)
+               SELECT id,1,'[{"method":"POST","host":"models.example.test","port":443,"path":"/responses"}]',now()
+               FROM template RETURNING template_id
+             )
+             INSERT INTO occ.model_providers (id,display_name,base_url,protocol,models,connection_template_id,discovery)
+             SELECT $2,'Team','https://models.example.test','openai-responses','[]',template_id,'all'
+             FROM version RETURNING *`,
+            [`ctp_${randomUUID()}`, providerId],
+          );
+          await upgrade();
+          const after = await db.app.query(
+            `SELECT p.*, t.connection_template_id, c.mode FROM occ.model_providers p
+             JOIN occ.model_provider_templates t ON t.model_provider_id = p.id
+             JOIN occ.connection_templates c ON c.id = t.connection_template_id
+             WHERE p.id = $1 AND c.current_static_version = 1`,
+            [providerId],
+          );
+          assert.deepEqual(after.rows, [{ ...before.rows[0], mode: "static" }]);
+          // Sharing a destination format must not permit changing how a key is issued.
+          await assert.rejects(
+            db.migrator.query(
+              "UPDATE occ.connection_templates SET mode='gcp-workload-identity' WHERE id=$1",
+              [before.rows[0].connection_template_id],
+            ),
+            { code: "23514" },
+          );
         } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
         }
@@ -4512,49 +4976,6 @@ test(
             code: "23514",
             constraint: "agent_revisions_credential_deployment",
           });
-          // A valid saved repository policy cannot be combined with
-          // a model-only deployment, even when an application-role writer bypasses OCC.
-          const currentPolicy = (
-            await db.app.query("SELECT document FROM occ.sandbox_policies WHERE agent_id=$1", [
-              original.agent_id,
-            ])
-          ).rows[0].document;
-          const savedPolicy = {
-            ...currentPolicy,
-            version: currentPolicy.version + 1,
-            repositoryNetworkPolicy: [],
-          };
-          // Keep this refused write probe from changing the later upgrade's policy fixture.
-          await db.app.query("BEGIN");
-          try {
-            await db.app.query(
-              "UPDATE occ.sandbox_policies SET version=$1,document=$2 WHERE agent_id=$3",
-              [savedPolicy.version, savedPolicy, original.agent_id],
-            );
-            await assert.rejects(
-              insert(
-                {
-                  ...spec,
-                  sandbox_policy: {
-                    version: savedPolicy.version,
-                    driverId: "sandbox",
-                    implementation: "openshell",
-                    defaults: {},
-                    additions: [],
-                    repositoryNetworkPolicy: {
-                      version: 1,
-                      grants: [],
-                      identity: '{"version":1,"grants":[]}',
-                    },
-                  },
-                },
-                4,
-              ),
-              { code: "23514", constraint: "agent_revisions_credential_deployment" },
-            );
-          } finally {
-            await db.app.query("ROLLBACK");
-          }
           await assertDeploymentBinaries(spec, insert);
         }
       });
@@ -4841,9 +5262,10 @@ test(
     });
     const starter = (
       await db.app.query(
-        "SELECT t.id,v.callback_path FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
+        "SELECT t.id,t.mode,v.callback_path FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
       )
     ).rows[0];
+    assert.equal(starter.mode, "oauth");
     assert.equal(starter.callback_path, null);
     const matches = async (version) =>
       (
@@ -6649,7 +7071,18 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
-      [152, "preAgentWorkloads"],
+      [152, "preModelProviderDiscovery"],
+      [153, "prePlatformDrivers"],
+      [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
+      [160, "preAgentInteract"],
+      [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
+      [163, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6896,7 +7329,18 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
-      [152, "preAgentWorkloads"],
+      [152, "preModelProviderDiscovery"],
+      [153, "prePlatformDrivers"],
+      [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
+      [160, "preAgentInteract"],
+      [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
+      [163, "preAgentWorkloads"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7600,7 +8044,8 @@ async function prepareProtectedCleanup(db) {
     const {
       rows: [current, retired],
     } = await db.app.query("SELECT * FROM occ.agent_revisions ORDER BY revision_number");
-    assert.deepEqual(current, original);
+    assert.deepEqual(current, { ...original, platform: [] });
+    assert.deepEqual(retired.platform, []);
     assert.equal(retired.id, id);
     assert.equal(retired.network_proxy_url, null);
     assert.equal(retired.network_proxy_admission, null);
@@ -7745,17 +8190,29 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
-      [152, "preAgentWorkloads"],
+      [152, "preModelProviderDiscovery"],
+      [153, "prePlatformDrivers"],
+      [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
+      [160, "preAgentInteract"],
+      [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
+      [163, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
         if (history === "preOptionalGoogleTemplate") {
           // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
-          // Compare all original columns across the addition of the generated static template ID.
+          // Compare the same Template and active version across the authentication-mode migration.
           const templates = async () =>
             (
               await db.app.query(
-                "SELECT to_jsonb(t) - 'installation_static_template_id' AS value FROM occ.connection_templates t",
+                `SELECT id, namespace_id, display_name, created_at, current_version,
+                        current_oauth_version, current_static_version FROM occ.connection_templates`,
               )
             ).rows;
           const existing = await templates();
@@ -7825,7 +8282,12 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [152, "CREATE TRIGGER"],
+                [163, "CREATE TRIGGER"],
+                [162, "CREATE FUNCTION"],
+                [161, "ALTER TABLE"],
+                [160, "GRANT"],
+                [159, "CREATE FUNCTION"],
+                [157, "ALTER TABLE"],
                 [150, "ALTER TABLE"],
                 [148, "ALTER TABLE"],
                 [147, "GRANT"],
@@ -7917,6 +8379,17 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preRepositoryTokenSources") {
+          // Reject the final guard replacement after the copy table and grants exist.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.guard_sandbox_repository_policy_revision()'::regprocedure
+          ) THEN RETURN; END IF;`;
+        } else if (history === "prePlatformDrivers") {
+          failAt =
+            "IF to_regprocedure('occ.platform_ids_valid(text[])') IS NULL THEN RETURN; END IF;";
         } else if (history === "preAuditOtlpOutbox") {
           // Abort the ledger trigger after creating the queue, grants and approval guards.
           failAt = "IF to_regprocedure('occ.enqueue_audit_otlp()') IS NULL THEN RETURN; END IF;";
@@ -7943,7 +8416,11 @@ test(
         } else if (
           history === "preAgentRevisionDevelopment" ||
           history === "preAdminSelectedMcpRecipients" ||
-          history === "preModelProviderBasePaths"
+          history === "preModelProviderBasePaths" ||
+          history === "preModelProviderDiscovery" ||
+          history === "preRetireSavedRepositoryPolicy" ||
+          history === "preModelProviderTemplates" ||
+          history === "preJwtBearerTemplates"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
@@ -7981,6 +8458,15 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preRepositoryMetadataReads") {
+          rollbackEvent = "ddl_command_end";
+          failAt = "";
+        } else if (history === "preAgentSystemPrompt") {
+          // Abort the revision constraint replacement after the template table and its grants.
+          failAt = "";
+        } else if (history === "preAgentInteract") {
+          // Abort at the new column grant. The deny constraint must roll back too.
+          failAt = "";
         } else if (history === "preSharedSandboxNetworkPolicy") {
           // Abort after replacing the validators. The prior selector format must be restored.
           failAt =
@@ -7993,6 +8479,15 @@ test(
           // Interrupt the revision constraint replacement after the catalog and Agent link exist.
           failAt =
             "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
+        } else if (history === "preGcpWorkloadIdentity") {
+          // Fail after the Source constraint to roll back the Template conversion too.
+          rollbackEvent = "ddl_command_end";
+          failAt =
+            "IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='credential_sources_workload_identity_valid') THEN RETURN; END IF;";
+        } else if (history === "preOAuthModelProviders") {
+          // Fail before the new FK is installed. Rollback must restore the static-only reference.
+          failAt =
+            "IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'occ.connection_templates'::regclass AND attname = 'installation_template_id') THEN RETURN; END IF;";
         } else if (history === "preNamespaceNoKeyUpdateLocks") {
           // Abort after the final function replacement so all five function updates roll back together.
           rollbackEvent = "ddl_command_end";
@@ -8275,7 +8770,7 @@ test(
     await assertCompletedHistory(db, before.receipts);
     const completed = await historySnapshot(db);
     const upgradedData = await canonicalData(db);
-    assert.deepEqual(upgradedData, upgradedCanonicalData(data));
+    assert.deepEqual(upgradedData, upgradedCanonicalData(data, { backfillExecution: true }));
     assert.deepEqual(
       completed.receipts.slice(59).map(({ hash, created_at }) => [hash, Number(created_at)]),
       manifest.entries.slice(59).map(({ sha256, when }) => [sha256, when]),
@@ -8718,10 +9213,11 @@ test(
     const group = `migration-group-${suffix}`;
     const role = `migration-role-${suffix}`;
     await db.app.query("INSERT INTO occ.iam_groups(id,name) VALUES($1,$2)", [group, group]);
-    await db.app.query("INSERT INTO occ.iam_roles(id,name,permissions) VALUES($1,$2,'[]')", [
-      role,
-      role,
-    ]);
+    // Use a valid persisted Role so the upgrade reaches the hardened access-binding trigger.
+    await db.app.query(
+      `INSERT INTO occ.iam_roles(id,name,permissions) VALUES($1,$1,'[{"resourceKind":"agent","action":"read"}]')`,
+      [role],
+    );
     async function exercise(phase, vulnerable) {
       const principal = `migration-principal-${phase}-${suffix}`;
       await db.app.query(
@@ -9668,20 +10164,6 @@ test(
       );
     assert.ok((await read()).length > 0);
     await write(32);
-    // Keep scoped repository grants while increasing ordinary network-rule capacity.
-    await db.app.query(
-      "UPDATE occ.sandbox_policies SET version=version+1, document=jsonb_set(jsonb_set(document,'{version}',to_jsonb(version+1)),'{repositoryNetworkPolicy}',$2::jsonb) WHERE namespace_id=$1",
-      [
-        namespaceId,
-        JSON.stringify([
-          {
-            repository: "example/project",
-            access: "read",
-            apiLimits: { issues: "none", pull_requests: "read" },
-          },
-        ]),
-      ],
-    );
     const retained = await read();
     await assert.rejects(write(33), {
       code: "23514",

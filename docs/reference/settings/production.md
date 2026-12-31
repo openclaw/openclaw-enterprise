@@ -9,17 +9,16 @@ later verification. Pending migrations block rollout.
 
 ## Required production controller environment
 
-The production API is internal-only by default: provision a Kubernetes
-`ClusterIP` Service and a default-deny ingress `NetworkPolicy` allowing only
-approved namespace and Pod selectors. Helm validates peer label maps; the
-cluster must enforce NetworkPolicies. Never expose it via `NodePort`,
+Keep the production API internal. Use a Kubernetes `ClusterIP` Service and
+a default-deny ingress `NetworkPolicy` with approved namespace and Pod selectors.
+Helm validates peer labels. The cluster must enforce NetworkPolicies.
+Never expose the API via `NodePort`,
 `LoadBalancer`, `hostNetwork`, or a public endpoint.
 
-The chart gives API and worker Pods unrestricted egress while restricting
-inbound access via default-deny and approved ingress policies. Initialization,
-Agent, Sandbox, collector, and proxy workloads do not inherit that egress grant;
-initialization receives only configured DNS, database, and Kubernetes API
-access.
+API and worker Pods have unrestricted egress and allow only approved ingress.
+Initialization, Agent, Sandbox, collector, and proxy workloads do not inherit
+this egress grant. Initialization can reach only configured DNS, database, and
+Kubernetes API endpoints.
 
 Chart-managed isolated workloads, including initialization, collector, and proxy
 Pods, use the configured `dns.namespace` and `dns.podLabels` peers on UDP and TCP
@@ -39,6 +38,7 @@ private. Only approved ingress peers can reach the optional
 | `OCC_PORT`                     | Decimal integer from `1` through `65535`.                                                                          | Selects the internal listener port exposed by the operator's Service.                                                        |
 | `OCC_DATABASE_URL`             | Explicit PostgreSQL application-role URL.                                                                          | Must connect to the already migrated controller database. With TLS verification, an IP host must match an IP subjectAltName. |
 | `OCC_CONFIG_PATH`              | Absolute path to trusted Installation startup YAML.                                                                | Selects Configuration, IAM, Compute, and optional account Drivers.                                                           |
+| `OCC_INSTALLATION_CHECKSUM`    | Optional [startup file](../configuration.md#installation-startup-configuration) SHA-256 digest.                    | Rejects mismatched bytes before YAML parsing.                                                                                |
 | `OCC_AUTH_SECRET`              | Mounted high-entropy Better Auth secret, 32 characters minimum.                                                    | Signs sessions and derives the [device-login encryption key](../drivers/kubernetes-compute/codex-oauth-storage.md).          |
 | `OCC_AUTH_BASE_URL`            | HTTPS DNS origin without path, query, fragment or user info; must share a non-public suffix with the Agent domain. | Defines the Better Auth base URL and cookie origin.                                                                          |
 | `OCC_GATEWAY_API_KEY_PATH`     | Optional absolute path to the private gateway service-key file.                                                    | The API reads the key for each operation. The worker uses it for node enrollment.                                            |
@@ -61,11 +61,12 @@ shared cookie domain from it and the HTTPS `OCC_AUTH_BASE_URL`. The removed
 
 Native browser access uses these settings:
 
-| Variable                              | Required value or format                                                                      | Behavior                                                                                                                                  |
-| ------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `OCC_AGENT_NATIVE_ADMIN_ENABLED`      | `true`.                                                                                       | Enables Agent chat and administration through native browser access.                                                                      |
-| `OCC_AGENT_NATIVE_ADMIN_DOMAIN`       | Agent host suffix, such as `agents.oce.example.com`, without scheme, wildcard, port, or path. | Required for shared cookie scope; also derives stable per-Agent browser hosts.                                                            |
-| `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` | `shared-cookie` (default) or `host-only-exchange`.                                            | Host-only exchange requires guarded OIDC and same-site HTTPS; see [native sessions](../agent-native-admin.md#host-only-session-exchange). |
+| Variable                                      | Required value or format                                                                      | Behavior                                                                        |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `OCC_AGENT_NATIVE_ADMIN_ENABLED`              | `true`.                                                                                       | Enables native Agent browser access.                                            |
+| `OCC_AGENT_NATIVE_ADMIN_DOMAIN`               | Agent host suffix, such as `agents.oce.example.com`, without scheme, wildcard, port, or path. | Required for shared cookies; derives per-Agent browser hosts.                   |
+| `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE`         | `shared-cookie` (default) or `host-only-exchange`.                                            | Selects [native sessions](../agent-native-admin.md#host-only-session-exchange). |
+| `OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED` | `true` or `false`; Helm `agentNativeAdmin.gitCoauthor`, default `false`.                      | Adds verified OCE details to new browser Agents.                                |
 
 For changes to startup `logging.level`, follow the
 [log-level procedure](../../guides/observability.md#1-choose-the-log-level).
@@ -288,6 +289,11 @@ projects the inputs, read-only at `/run/openclaw-bootstrap`. Upgrade Jobs do not
 project or require them. No bootstrap PVC is required. Direct initialization uses
 protected local files with the same [input contract](../authentication.md#installation-and-account-ownership).
 Reruns do not read inputs or rotate credentials; see [recovery](../../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap).
+
+## Agent tracing
+
+Set Helm `tracing.caConfigMap` for a private receiver CA. Match the
+[Installation tracing setting](../../guides/observability/agent-tracing.md#enable-tracing).
 
 ## Production operational logging collection
 

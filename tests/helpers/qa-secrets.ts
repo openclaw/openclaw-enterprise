@@ -3,6 +3,7 @@ import { constants, type PathLike } from "node:fs";
 import { open } from "node:fs/promises";
 import { inspect, types } from "node:util";
 import type { CreateIAMAccessBindingBody, CreateIAMRoleBody } from "@openclaw-enterprise/contracts";
+import { isGuid } from "../../packages/utils/src/index.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -397,6 +398,32 @@ export async function protectedText(
   } finally {
     await file.close();
   }
+}
+
+// An explicit Teams run must also fail when the entire credential set is missing.
+export async function readHelmTeamsCredentials(env: NodeJS.ProcessEnv) {
+  const {
+    OCC_TEST_TEAMS_LIVE: selected,
+    OCC_TEST_TEAMS_APP_ID: appId,
+    OCC_TEST_TEAMS_TENANT_ID: tenantId,
+    OCC_TEST_TEAMS_APP_PASSWORD_FILE: passwordFile,
+  } = env;
+  if (
+    selected === undefined &&
+    appId === undefined &&
+    tenantId === undefined &&
+    passwordFile === undefined
+  ) {
+    return undefined;
+  }
+  assert.ok(selected === undefined || selected === "1", "OCC_TEST_TEAMS_LIVE must be 1 if set");
+  assert.ok(isGuid(appId), "OCC_TEST_TEAMS_APP_ID must be a GUID");
+  assert.ok(isGuid(tenantId), "OCC_TEST_TEAMS_TENANT_ID must be a GUID");
+  // A file error can include the password if the operator supplied it instead of a path.
+  const password = await protectedText(passwordFile, "Teams bot password").catch(() => {
+    throw new Error("OCC_TEST_TEAMS_APP_PASSWORD_FILE must name a private, nonempty regular file.");
+  });
+  return { appId, tenantId, password };
 }
 
 type QaIamTransport = {

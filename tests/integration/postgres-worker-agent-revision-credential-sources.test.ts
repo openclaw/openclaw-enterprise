@@ -2176,12 +2176,17 @@ async function enrollTemplateModel(
   namespaceId: string,
   secret: string,
 ) {
-  const route = { method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" };
+  const route = { methods: ["POST"], host: "api.openai.com", port: 443, path: "/v1/responses" };
   const template = await app.inject({
     method: "POST",
     url: "/connection-templates",
     headers,
-    payload: { displayName: "Model", namespaceId, mode: "static", destinations: [route] },
+    payload: {
+      displayName: "Model",
+      namespaceId,
+      mode: "static",
+      destinations: [route],
+    },
   });
   assert.equal(template.statusCode, 201, template.body);
   const connectionTemplateId = template.json<{ data: { id: string } }>().data.id;
@@ -2541,7 +2546,10 @@ cases.revisionTest(
       method: "PATCH",
       url: `/connection-templates/${connectionTemplateId}`,
       headers,
-      payload: { mode: "static", destinations: [{ ...route, path: "/v1/other" }] },
+      payload: {
+        mode: "static",
+        destinations: [{ ...route, path: "/v1/other" }],
+      },
     });
     assert.equal(changed.statusCode, 200, changed.body);
     await fixture.start(compute, {
@@ -3254,7 +3262,7 @@ cases.revisionTest(
         unit.oauthCredentials.recordTokenSchedule(namespaceId, source.id, "due"),
       );
       gateway.setStale(true);
-      const failedRenewal = await tokenService.maintainOAuthSources(4);
+      const failedRenewal = await tokenService.maintainAccessTokenSources(4);
       assert.equal(failedRenewal.deliveryFailed, true);
       assert.equal(receivedNotifications.at(-1)?.recipient, undefined);
       const committed = await resolve(sourceInstance, context.signal);
@@ -3270,11 +3278,11 @@ cases.revisionTest(
       assert.equal(gateway.updates.length, 1);
 
       // The next pass must keep stale delivery due without rewriting the already-current Provider.
-      assert.deepEqual(await tokenService.maintainOAuthSources(4), failedRenewal);
+      assert.deepEqual(await tokenService.maintainAccessTokenSources(4), failedRenewal);
       assert.equal((await schedule())?.due, true);
       assert.equal(gateway.updates.length, 1);
       gateway.observeCurrentEnvironment();
-      assert.equal((await tokenService.maintainOAuthSources(4)).deliveryFailed, false);
+      assert.equal((await tokenService.maintainAccessTokenSources(4)).deliveryFailed, false);
       const observedSchedule = await schedule();
       assert.equal(observedSchedule?.due, false);
       assert.equal(observedSchedule?.scheduledVersion, committed.version);
@@ -3616,7 +3624,7 @@ cases.revisionTest(
       controller.deployAgent(actorId, { namespaceId, agentId: owner.id }, resolveApprovedHarness),
       (error: unknown) =>
         error instanceof ResourceStateConflictError &&
-        /active staged managed-credential revision/.test(error.message),
+        /select Stop Agent in Danger zone/.test(error.message),
     );
     assert.equal((await currentAgent())?.activeRevisionId, revision.id);
     assert.equal(preparations, 1);
@@ -3632,58 +3640,6 @@ cases.revisionTest(
     );
     assert.deepEqual(successorRevisions.rows, []);
     assert.deepEqual(successorWork.rows, []);
-
-    // A new Agent can save repository restrictions before its first deployment, but
-    // staged credential admission cannot claim it can enforce those restrictions.
-    const scopedConfiguration = await controller.createConfiguration(actorId, {
-      namespaceId,
-      kind: "agent",
-      values: createHarnessConfiguration("openclaw", "gpt-4.1"),
-    });
-    const scopedOwner = await controller.createAgent(
-      actorId,
-      {
-        namespaceId,
-        name: `Scoped activation ${randomUUID()}`,
-        configurationId: scopedConfiguration.id,
-        executionMode: "dedicated",
-        harnessAuth: { method: "credential_source", sourceId: source.id },
-        credentialSources: [{ sourceId: source.id }],
-      },
-      resolveApprovedHarness,
-    );
-    await fixture.state.transact(async (unit) => {
-      await unit.namespaces.lockNamespace(namespaceId);
-      await unit.agents.lockAgent(namespaceId, scopedOwner.id);
-      const current = await unit.sandboxPolicies.find(namespaceId, scopedOwner.id);
-      assert.ok(current);
-      assert.ok(
-        await unit.sandboxPolicies.save(
-          { ...current, version: current.version + 1, repositoryNetworkPolicy: [] },
-          current.version,
-        ),
-      );
-    });
-    await assert.rejects(
-      controller.deployAgent(
-        actorId,
-        { namespaceId, agentId: scopedOwner.id },
-        resolveApprovedHarness,
-      ),
-      (error: unknown) =>
-        error instanceof ResourceStateConflictError &&
-        /saved repository network policy/.test(error.message),
-    );
-    const scopedRevisions = await fixture.observerPool.query(
-      "SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2",
-      [namespaceId, scopedOwner.id],
-    );
-    const scopedWork = await fixture.observerPool.query(
-      "SELECT idempotency_key FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2",
-      [namespaceId, scopedOwner.id],
-    );
-    assert.deepEqual(scopedRevisions.rows, []);
-    assert.deepEqual(scopedWork.rows, []);
   },
 );
 

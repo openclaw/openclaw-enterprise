@@ -79,6 +79,13 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 const SANDBOX_FIXTURE_ID = "11111111-1111-4111-8a11-11111111111a";
 
+// The parent parses the marker as soon as it appears. Publish only the complete write.
+const LAUNCH_MARKER_HELPER = `function publishLaunchMarker(marker, data) {
+  const fs = require("node:fs");
+  fs.writeFileSync(marker + ".tmp", data);
+  fs.renameSync(marker + ".tmp", marker);
+}`;
+
 // Captured from the pre-direct launcher. Pin the serialized command, including its
 // wrapper and packed arguments, because the Gateway persists those bytes on creation.
 function assertRetainedCommand(command: unknown, expected: string): void {
@@ -257,7 +264,8 @@ async function stagedModelFixture({
   const revision = graphPath ? (await withMailRead(model, { graphPath })).revision : model;
   if (graphPath) {
     fixture.requirements.command = harnessRuntimeCommand(`(() => {
-require("node:fs").writeFileSync(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
 return;
 ${NATIVE_WORKER_ENTRYPOINT}
 })();`);
@@ -376,14 +384,14 @@ export async function verifyManagedGraphWithdrawal(): Promise<void> {
 }
 
 export async function verifyManagedCodexModelPolicy(): Promise<void> {
-  const configuration = openShellWorkspaceHarnessConfiguration();
+  const configuration = { ...openShellWorkspaceHarnessConfiguration(), providers: ["files-only"] };
   // A fixed Installation rule can share the generated model rules' prefix.
   configuration.policy.networkPolicies.push({
     name: "oce-staged-http-fixed",
     endpoints: [{ host: "example.org", ports: [443] }],
     binaries: [{ path: "/app/bin/model-client" }],
   });
-  const { gateway, driver, binding, revision, context, live, modelTarget, sandbox } =
+  const { gateway, driver, binding, revision, context, live, modelTarget, sandbox, grant } =
     await stagedModelFixture({
       nativeSourceOwner: true,
       harnessId: "codex",
@@ -421,7 +429,13 @@ export async function verifyManagedCodexModelPolicy(): Promise<void> {
   const changed = structuredClone(admitted);
   const rules = changed.network_policies as Record<
     string,
-    { endpoints: { rules: { allow: { path: string } }[] }[] }
+    {
+      endpoints: {
+        ports: number[];
+        provider_credentialed?: boolean;
+        rules: { allow: { path: string } }[];
+      }[];
+    }
   >;
   const model = Object.entries(rules).find(([, rule]) =>
     rule.endpoints.some((endpoint) => "credential_binding" in endpoint),
@@ -438,16 +452,76 @@ export async function verifyManagedCodexModelPolicy(): Promise<void> {
   assert.equal(live.version, version, "a conflicting policy must never be overwritten");
 
   live.policy = admitted;
-  gateway.getSandboxConfig = async (workspace) => ({
-    workspace,
-    policy: live.policy,
-    version: live.version,
-    configuration_admitted: true,
-  });
+  // A live edit must leave port 443 bound to the model, not the ordinary grant.
+  const ports = [...grant.ports, { from: 8443, to: 8443 }];
+  const edit = {
+    snapshot: {
+      ...snapshot,
+      version: snapshot.version + 1,
+      additions: [{ ...grant, ports }],
+      publicOnlyAdditions: [{ id: grant.id, ports }],
+    },
+    expectedProviderVersion: active.resourceVersion,
+    operationId: crypto.randomUUID(),
+  };
+  await driver.applyNetworkPolicy(context, edit);
+  const networks = live.policy.network_policies as typeof rules;
+  assert.deepEqual(networks[model[0]], (admitted.network_policies as typeof rules)[model[0]]);
+  const ordinary = Object.entries(networks).find(([name]) => name.startsWith("oce-staged-extra-"));
+  assert.ok(ordinary);
+  assert.ok(ordinary[0].endsWith(".public"));
+  assert.deepEqual(
+    ordinary[1].endpoints.map(({ ports }) => ports),
+    [[8443]],
+  );
+  const runtime = driver.gitRuntimeProviderName(revision);
+  assert.ok(idleProviders.includes(runtime));
+  assert.ok(idleProviders.includes("files-only"));
+  const inert = Object.fromEntries(
+    idleProviders.map((provider) => {
+      const name = "_provider_" + provider.replaceAll("-", "_");
+      return [name, { name }];
+    }),
+  );
+  let marked = false;
+  gateway.getSandboxConfig = async (workspace) => {
+    const effective = structuredClone(live.policy.network_policies as typeof rules);
+    if (marked && effective[model[0]]) {
+      effective[model[0]]!.endpoints[0]!.provider_credentialed = true;
+    }
+    return {
+      workspace,
+      policy: { ...live.policy, network_policies: { ...effective, ...inert } },
+      version: live.version,
+      policy_source: 1,
+      policy_validation_failure_mode: "fail_closed",
+      configuration_admitted: true,
+    };
+  };
+  await assert.rejects(
+    driver.observeNetworkPolicy(context, edit.snapshot),
+    /effective Sandbox policy differs/,
+  );
+  marked = true;
+  assert.equal((await driver.observeNetworkPolicy(context, edit.snapshot)).matches, true);
+
+  // Simulate loss of the confirmation before OCC commits it. Withdraw using the
+  // original revision and never reinstall the route while the Provider detaches.
   await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
-  assert.deepEqual(live.policy, idle);
+  const reduced = {
+    ...idle,
+    network_policies: {
+      ...(idle.network_policies as Record<string, unknown>),
+      [ordinary[0]]: ordinary[1],
+    },
+  };
+  assert.deepEqual(live.policy, reduced);
+  await assert.rejects(
+    driver.applyNetworkPolicy(context, edit),
+    /running credential routes have changed/,
+  );
   await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
-  assert.deepEqual(live.policy, idle);
+  assert.deepEqual(live.policy, reduced);
 }
 
 export async function verifyStagedModelPolicyObservation(
@@ -689,7 +763,8 @@ export async function verifyStagedModelPolicyObservation(
       image: gatewayImage,
       ...{
         command: harnessRuntimeCommand(`(() => {
-require("node:fs").writeFileSync(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
 return;
 ${NATIVE_WORKER_ENTRYPOINT}
 })();`),
@@ -950,7 +1025,8 @@ async function verifyCodexAccountLaunch(
   const handle = `s${"a".repeat(64)}_${key}`;
   // Run the actual Codex JWT prelude. An observer stands in for the final Harness process.
   const launch = sandboxCommand(
-    harnessRuntimeCommand(`require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
+    harnessRuntimeCommand(`${LAUNCH_MARKER_HELPER}
+    publishLaunchMarker(process.env.MARKER, JSON.stringify({
       token: process.env.CODEX_ACCESS_TOKEN,
       account: JSON.parse(process.env.OCE_CODEX_CHATGPT_ACCOUNT),
       workerExecutionPresent: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION")
@@ -1038,7 +1114,8 @@ export async function verifyStagedNativeSourceProjection(t: TestContext): Promis
     process.execPath,
     "-e",
     `${MANAGED_PLUGIN_CREDENTIAL_HELPER}
-require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(${JSON.stringify(marker)}, JSON.stringify({
   model: process.env.OPENAI_API_KEY,
   plugin: process.env.GMAIL_MCP_TOKEN,
   inheritedWorkerExecution: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION"),
@@ -1804,7 +1881,8 @@ export async function verifyStagedHarnessActivation(
   // Keep the real native worker program in the rendered launch command. The controlled
   // entrypoint records activation first, instead of requiring a complete OpenClaw runtime.
   fixture.requirements.command = harnessRuntimeCommand(`(() => {
-require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(process.env.MARKER, JSON.stringify({
   credential: process.env.OPENAI_API_KEY,
   pluginCredential: process.env.GMAIL_MCP_TOKEN,
   workerExecution: JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "null"),
@@ -1853,8 +1931,26 @@ ${NATIVE_WORKER_ENTRYPOINT}
   } = await withMailRead(
     {
       ...base,
+      // The connected model account uses the same placeholder as a static key,
+      // without the ChatGPT account metadata required for Codex device login.
+      harness: {
+        ...base.harness,
+        modelProviderId: "mpr_00000000-0000-4000-8000-000000000001",
+        configuration: {
+          modelProvider: {
+            protocol: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            supportsStandaloneWebSearch: false,
+          },
+        },
+      },
       credentialSources: [
-        { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId: "tokens" },
+        {
+          sourceId: modelSourceId,
+          sourceType: nativeSourceOwner ? "static" : "oauth2-refresh-token",
+          tokenServiceInstanceId: "tokens",
+          connectionTemplate: { id: "ctp_00000000-0000-4000-8000-000000000002", version: 1 },
+        },
       ],
       sandboxPolicy: driver.admitNetworkPolicy([grant], 1),
       credentialDeployment: {
@@ -2344,11 +2440,22 @@ ${NATIVE_WORKER_ENTRYPOINT}
     activeVersion: policyVersion,
     state: "POLICY_STATUS_LOADED",
   });
+  let modelReady = true;
   gateway.getSandboxConfig = async (workspace) => {
     const effective = structuredClone(policyRevision);
     // OpenShell marks the retained model endpoint when composing effective withdrawal evidence.
-    effective.network_policies["oce-agent-model"]!.endpoints[0]!.provider_credentialed = true;
-    return { workspace, policy: effective, version: policyVersion, configuration_admitted: true };
+    const model = effective.network_policies["oce-agent-model"];
+    if (model && modelReady) {
+      model.endpoints[0]!.provider_credentialed = true;
+    }
+    return {
+      workspace,
+      policy: effective,
+      version: policyVersion,
+      configuration_admitted: true,
+      policy_source: 1,
+      policy_validation_failure_mode: "fail_closed",
+    };
   };
   assert.equal(
     (await driver.observeNetworkPolicy(context, revision.sandboxPolicy!)).matches,
@@ -2539,6 +2646,61 @@ ${NATIVE_WORKER_ENTRYPOINT}
   });
   assert.deepEqual(policyRevision.network_policies, retainedNetworks);
   await driver.prepareStagedHarness(context, [projections[0]!]);
+
+  const deployed = revision.sandboxPolicy!;
+  async function applyEdit(snapshot: typeof deployed) {
+    await driver.applyNetworkPolicy(context, {
+      snapshot,
+      expectedProviderVersion: "3",
+      operationId: crypto.randomUUID(),
+    });
+    assert.equal((await driver.observeNetworkPolicy(context, snapshot)).matches, true);
+    assert.deepEqual(
+      policyRevision.network_policies["oce-agent-model"],
+      retainedNetworks["oce-agent-model"],
+    );
+  }
+
+  // A changed ceiling can narrow a saved grant on reapply without a version bump.
+  await applyEdit({ ...deployed, publicOnlyAdditions: [{ id: grant.id, ports: grant.ports }] });
+  assert.ok(
+    Object.keys(policyRevision.network_policies).some(
+      (name) => name.startsWith("oce-staged-extra-") && name.endsWith(".public"),
+    ),
+  );
+
+  // Restoring exact ceiling coverage returns to the original version and scope.
+  // The Worker must still wait for the effective policy's credential marker.
+  await applyEdit({ ...deployed });
+  modelReady = false;
+  await assert.rejects(
+    driver.observeNetworkPolicy(context, { ...deployed }),
+    /effective Sandbox policy differs/,
+  );
+  modelReady = true;
+
+  // Removing the grant must drop its residual port without changing the model.
+  await applyEdit({ ...deployed, version: deployed.version + 1, additions: [] });
+  assert.equal(
+    Object.values(policyRevision.network_policies).some(({ endpoints }) =>
+      endpoints.some(({ ports }) => Array.isArray(ports) && ports.includes(8443)),
+    ),
+    false,
+  );
+
+  // Reusing the ID must not overwrite the model or strand it on withdrawal.
+  await applyEdit({
+    ...deployed,
+    version: deployed.version + 2,
+    additions: [{ ...grant, ports: [{ from: 8444, to: 8444 }] }],
+  });
+  await driver.withdrawStagedCredentialRoute(context, target.sandboxId, binding.bindingRef);
+  assert.equal(policyRevision.network_policies["oce-agent-model"], undefined);
+  assert.ok(
+    Object.values(policyRevision.network_policies).some(({ endpoints }) =>
+      endpoints.some(({ ports }) => Array.isArray(ports) && ports.includes(8444)),
+    ),
+  );
 
   // An absent required model blocks policy application even when optional Plugins were removed.
   gateway.sandboxes.set(sandbox.name, {

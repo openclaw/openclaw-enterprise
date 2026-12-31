@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { oidcEnrollmentPolicy } from "../../apps/controller/src/auth/oidc-enrollment.ts";
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { temporaryDirectorySync } from "../helpers/temporary-directory.ts";
 import { baseInput, codexInput, externalSignInInput } from "./profile-renderer-inputs.ts";
 import {
-  repository,
+  checkoutWithoutDependencies,
   helmSkip,
   loadYaml,
   helmTemplate,
@@ -21,32 +20,6 @@ import {
   propertyAt,
   objectAt,
 } from "./profile-renderer-fixture.ts";
-
-// A plain checkout must emit preflight diagnostics when shared-session validation
-// dependencies are missing. Copy the renderer sources without node_modules outside
-// the repository.
-function checkoutWithoutDependencies() {
-  const root = mkdtempSync(join(tmpdir(), "oce-profile-checkout-"));
-  const sources = [
-    "package.json",
-    "scripts/render-installation-profile.ts",
-    "scripts/lib/prepared-repository-installation.ts",
-    "deploy/profiles",
-    "apps/controller/package.json",
-    "apps/controller/src",
-    ...readdirSync(join(repository, "packages"))
-      // Skip leftovers of a branch switch, such as a directory holding only node_modules.
-      .filter((name) => existsSync(join(repository, "packages", name, "package.json")))
-      .flatMap((name) => [`packages/${name}/package.json`, `packages/${name}/src`]),
-  ];
-  for (const source of sources) {
-    cpSync(join(repository, source), join(root, source), {
-      recursive: true,
-      filter: (path) => !path.split(sep).includes("node_modules"),
-    });
-  }
-  return root;
-}
 
 const oidcEndpoints = {
   issuer: "https://tenant.idp.example.test/",

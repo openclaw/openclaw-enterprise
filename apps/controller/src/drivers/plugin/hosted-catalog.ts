@@ -28,6 +28,12 @@ function invalid(): never {
   throw new PluginDiscoveryError("invalid_response");
 }
 
+class OversizedResponse extends PluginDiscoveryError {
+  constructor() {
+    super("invalid_response");
+  }
+}
+
 function record(value: unknown): Record<string, unknown> {
   return asRecord(value) ?? invalid();
 }
@@ -53,11 +59,11 @@ async function readResponse(response: Response): Promise<Record<string, unknown>
   }
   if (Number(response.headers.get("content-length")) > MAX_RESPONSE_BYTES) {
     await response.body?.cancel().catch(() => {});
-    invalid();
+    throw new OversizedResponse();
   }
   const contents = await readCappedBody(response.body, MAX_RESPONSE_BYTES);
   if (contents === undefined) {
-    invalid();
+    throw new OversizedResponse();
   }
   try {
     return record(JSON.parse(contents.toString("utf8")));
@@ -239,22 +245,29 @@ export async function discoverHostedPlugins(
     if (input.cursor !== undefined) {
       query.set("pageToken", text(input.cursor));
     }
-    const response = await request(`plugins/${search ? "search" : "list"}?${query}`);
+    // Large releases can overflow a page. Keep the cursor, byte limit and
+    // original deadline. Never skip an entry or retry a provider refusal.
+    let limit = PAGE_SIZE;
+    let response;
+    for (;;) {
+      try {
+        response = await request(`plugins/${search ? "search" : "list"}?${query}`);
+        break;
+      } catch (error) {
+        if (!(error instanceof OversizedResponse) || limit === 1) {
+          throw error;
+        }
+        limit = limit === PAGE_SIZE ? 4 : 1;
+        query.set("limit", String(limit));
+      }
+    }
     const next = record(response.pagination).next_page_token;
     const nextCursor = next === null ? null : text(next);
     if (nextCursor !== null && nextCursor === input.cursor) {
       invalid();
     }
-    const plugins = array(response.plugins, PAGE_SIZE).map(catalogEntry);
-    const seenIds = new Set<string>();
-    for (const plugin of plugins) {
-      if (seenIds.has(plugin.id)) {
-        invalid();
-      }
-      seenIds.add(plugin.id);
-    }
     return {
-      plugins,
+      plugins: array(response.plugins, limit).map(catalogEntry),
       nextCursor,
       setup: {
         message:

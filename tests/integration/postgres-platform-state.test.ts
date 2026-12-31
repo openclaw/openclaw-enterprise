@@ -18,8 +18,8 @@ import { verifyPostgresStateConformance } from "./postgres-state-conformance-cas
 import { persistGuardedDeployment } from "./postgres-state-guarded-deployment-case.ts";
 import { persistPluginState } from "./postgres-state-plugin-case.ts";
 import {
-  persistRepositoryNetworkPolicy,
-  verifyMemoryRepositoryPolicyPersistence,
+  persistSandboxPolicyAndRevisionHistory,
+  verifyMemorySandboxPolicy,
 } from "./postgres-state-repository-network-policy-case.ts";
 import {
   checkpointProvisioning,
@@ -65,13 +65,13 @@ test(
   persistPluginState,
 );
 test(
-  "memory State enforces repository policy scope on new revisions",
-  verifyMemoryRepositoryPolicyPersistence,
+  "memory State rejects repository grants in network edits and live applications",
+  verifyMemorySandboxPolicy,
 );
 test(
-  "PostgreSQL persists repository policy scope on current and historical revisions",
+  "PostgreSQL isolates live network applications and preserves retired revision history",
   requiresPostgres,
-  persistRepositoryNetworkPolicy,
+  persistSandboxPolicyAndRevisionHistory,
 );
 test(
   "PostgreSQL browsing isolates unreadable saved Agent and revision configuration",

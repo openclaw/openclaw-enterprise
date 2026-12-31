@@ -1,11 +1,13 @@
 import {
   githubIssueCreationRequest,
+  githubRepositoryMetadataRequests,
   githubRepositoryGitRequests,
   githubRepositoryMetadataRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
   githubRepositoryWriteRequests,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { metadataAllowed, metadataDenied } from "../fixtures/github-metadata.ts";
 import {
   MIXED_WRITE_ADMITTED,
   MIXED_WRITE_REFUSED,
@@ -938,83 +940,159 @@ test("stock AMD64 grants the x86-64 library directory and the receiver stays ARM
   }
 });
 
-test("stock seccomp generator validates reviewed ARM64 and AMD64 baselines and architectures", () => {
+test("stock seccomp generator validates reviewed ARM64 and AMD64 baselines and architectures", async () => {
+  // Ordered syscall names shared by the reviewed containerd CRI profiles (drop ALL, kernel >= 4.8).
+  // See containerd/containerd contrib/seccomp/seccomp_default.go at v2.2.7, v2.2.10 and v2.3.8.
+  const names = (await readFile("tests/fixtures/strands-box-runtime-default-syscalls.txt", "utf8"))
+    .trim()
+    .split(/\s+/u);
+  const allow = (names: string[]) => ({ action: "SCMP_ACT_ALLOW", names });
+  const when = (name: string, index: number, value: number, op = "SCMP_CMP_EQ") => ({
+    ...allow([name]),
+    args: [{ index, op, value }],
+  });
+  // These filters compare the raw first argument to socket(2). Both exclude 38 and 40.
+  // The older rule accepts every value above 40, including values with high bits set.
+  const low = [when("socket", 0, 38, "SCMP_CMP_LT"), when("socket", 0, 39)];
+  const current = [...low, ...[41, 42, 43, 44, 45].map((n) => when("socket", 0, n))];
+  const linux = (arch: "arm64" | "amd64", sockets: typeof current) => ({
+    maskedPaths: [
+      "/proc/asound",
+      "/proc/acpi",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/sys/firmware",
+      "/sys/devices/virtual/powercap",
+    ],
+    readonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+    seccomp: {
+      architectures:
+        arch === "arm64"
+          ? ["SCMP_ARCH_ARM", "SCMP_ARCH_AARCH64"]
+          : ["SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"],
+      defaultAction: "SCMP_ACT_ERRNO",
+      syscalls: [
+        allow(names),
+        ...sockets,
+        ...[0, 8, 131072, 131080, 4294967295].map((n) => when("personality", 0, n)),
+        allow(["process_vm_readv", "process_vm_writev", "ptrace"]),
+        allow(
+          arch === "arm64"
+            ? [
+                "arm_fadvise64_64",
+                "arm_sync_file_range",
+                "sync_file_range2",
+                "breakpoint",
+                "cacheflush",
+                "set_tls",
+              ]
+            : ["arch_prctl", "modify_ldt"],
+        ),
+        when("clone", 0, 0x7e020000, "SCMP_CMP_MASKED_EQ"),
+        { action: "SCMP_ACT_ERRNO", errnoRet: 38, names: ["clone3"] },
+      ],
+    },
+  });
+  const run = (input: ReturnType<typeof linux>) =>
+    spawnSync("python3", ["deploy/runtime/strands-box/profiles/seccomp.py"], {
+      input: JSON.stringify(input),
+      encoding: "utf8",
+    });
+  const additions = [
+    ...[0x10000000, 0x4c020000, 0x20000000].map((n) => when("unshare", 0, n)),
+    ...[0x44000, 0x5000, 0x1000, 0x7, 0xe, 0xf, 0x102a, 0x102f, 0x1027, 0x102e, 0x1026].map((n) =>
+      when("mount", 3, n),
+    ),
+    allow(["pivot_root"]),
+    when("umount2", 1, 2),
+  ];
+  const amd = linux("amd64", current);
+  const arm = linux("arm64", current);
+  const older = linux("amd64", [...low, when("socket", 0, 40, "SCMP_CMP_GT")]);
+  const expectedProfile = (input: ReturnType<typeof linux>) => ({
+    ...input.seccomp,
+    syscalls: [...input.seccomp.syscalls, ...additions],
+  });
+  for (const input of [arm, older, amd]) {
+    const result = run(input);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), expectedProfile(input));
+  }
+  const refuse = (input: ReturnType<typeof linux>, error: RegExp) => {
+    const result = run(input);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, error);
+  };
+  const unknown = structuredClone(amd);
+  unknown.seccomp.architectures.push("SCMP_ARCH_PPC64LE");
+  refuse(unknown, /unreviewed RuntimeDefault/u);
+  const tampered = structuredClone(amd);
+  tampered.seccomp.syscalls.push(allow(["mount"]));
+  refuse(tampered, /unreviewed RuntimeDefault/u);
+  for (const family of [38, 40, 46]) {
+    refuse(linux("amd64", [...current, when("socket", 0, family)]), /unreviewed RuntimeDefault/u);
+  }
+  // The earlier Ubuntu rule accepts every raw socket(2) domain argument except 40.
+  // Only this exact baseline can be tightened to the full reviewed amd64 policy.
+  const vendor = linux("amd64", [when("socket", 0, 40, "SCMP_CMP_NE")]);
+  const tightened = run(vendor);
+  assert.equal(tightened.status, 0, tightened.stderr);
+  assert.deepEqual(JSON.parse(tightened.stdout), expectedProfile(amd));
+  // Exact CLI bytes generated from the reviewed, canonically ordered 2.3.8 input.
+  assert.equal(
+    createHash("sha256").update(tightened.stdout).digest("hex"),
+    "c17f0485805df93eab98416785fbd574a5e5e7d9c4d1ff464b54c532270ca1b9",
+  );
+  // These would survive a loose match or be silently erased by an unconditional replacement.
+  refuse(linux("amd64", [when("socket", 0, 39, "SCMP_CMP_NE")]), /unreviewed RuntimeDefault/u);
+  const duplicate = structuredClone(vendor);
+  duplicate.seccomp.syscalls.push(allow(["socket"]));
+  refuse(duplicate, /unreviewed RuntimeDefault/u);
+  // Ubuntu normalization must not admit the same socket rule on another architecture.
+  const wrongArchitecture = structuredClone(vendor);
+  wrongArchitecture.seccomp.architectures = ["SCMP_ARCH_ARM", "SCMP_ARCH_AARCH64"];
+  refuse(wrongArchitecture, /unreviewed RuntimeDefault/u);
+  for (const key of ["maskedPaths", "readonlyPaths"] as const) {
+    const missing = structuredClone(amd);
+    missing[key].pop();
+    refuse(missing, /unreviewed containerd kernel paths/u);
+  }
+
+  // A mismatched architecture descriptor is only reachable with a misconfigured digest table.
   const script = `
-import hashlib, json, sys
+import copy, hashlib, json, sys
 sys.path.insert(0, "deploy/runtime/strands-box/profiles")
 import seccomp
 
-arm64_digest = "e3ac895975aa081e0425db9a5144c6f04d916eecd29c24b2eef5af0b5fd01b12"
-amd64_digest = "78ff78a367b4eb58d9520e1e742bed04daf6ca9cd05260162b6e4d4393c99114"
-assert arm64_digest in seccomp.BASELINES
-assert amd64_digest in seccomp.BASELINES
-assert seccomp.BASELINES[arm64_digest]["native"] == "SCMP_ARCH_AARCH64"
-assert seccomp.BASELINES[amd64_digest]["native"] == "SCMP_ARCH_X86_64"
+def digest(linux):
+    return hashlib.sha256(json.dumps(linux["seccomp"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-def make_linux(arches):
-    return {
-        "maskedPaths": sorted(seccomp.MASKED),
-        "readonlyPaths": sorted(seccomp.READONLY),
-        "seccomp": {
-            "defaultAction": "SCMP_ACT_ERRNO",
-            "architectures": arches,
-            "syscalls": [{"names": ["read"], "action": "SCMP_ACT_ALLOW"}],
-        },
-    }
-
-def digest_of(profile):
-    return hashlib.sha256(json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-for arches, baseline_key in [
-    (["SCMP_ARCH_AARCH64", "SCMP_ARCH_ARM"], arm64_digest),
-    (["SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"], amd64_digest),
-]:
-    linux = make_linux(arches)
+arm, older, amd = json.load(sys.stdin)
+assert digest(arm) == "e3ac895975aa081e0425db9a5144c6f04d916eecd29c24b2eef5af0b5fd01b12"
+assert digest(older) == "78ff78a367b4eb58d9520e1e742bed04daf6ca9cd05260162b6e4d4393c99114"
+assert digest(amd) == "8df67ae0ca210c03eb7b1229d80dfa78b97827fd7412302bed8c3ac713a2eaba"
+for linux, wrong, native in [(arm, amd, "SCMP_ARCH_AARCH64"), (older, arm, "SCMP_ARCH_X86_64"), (amd, arm, "SCMP_ARCH_X86_64")]:
+    assert seccomp.BASELINES[digest(linux)]["native"] == native
+    original = copy.deepcopy(linux)
+    seccomp.generate(linux)
+    assert linux == original
     try:
-        seccomp.generate(linux)
-        raise AssertionError("expected unreviewed baseline failure")
-    except ValueError as err:
-        assert str(err) == "unreviewed RuntimeDefault"
-
-    custom = {digest_of(linux["seccomp"]): seccomp.BASELINES[baseline_key]}
-    generated = seccomp.generate(linux, baselines=custom)
-    assert generated["architectures"] == arches
-    assert generated["defaultAction"] == "SCMP_ACT_ERRNO"
-    added = generated["syscalls"][1:]
-    names = {name for rule in added for name in rule["names"]}
-    assert names == {"unshare", "mount", "pivot_root", "umount2"}
-    # Only the reviewed flag combinations may be granted, including CLONE_NEWPID
-    # (0x20000000) for isolation and the writable, executable tool remount (0x1026).
-    for name, index, expected_flags in [
-        ("unshare", 0, {0x10000000, 0x4C020000, 0x20000000}),
-        ("mount", 3, {0x7, 0xE, 0xF, 0x1000, 0x1026, 0x1027, 0x102A, 0x102E, 0x102F, 0x5000, 0x44000}),
-    ]:
-        flags = set()
-        for rule in generated["syscalls"]:
-            if name in rule["names"]:
-                assert rule["action"] == "SCMP_ACT_ALLOW" and len(rule.get("args", [])) == 1, rule
-                arg = rule["args"][0]
-                assert arg["index"] == index and arg["op"] == "SCMP_CMP_EQ", rule
-                flags.add(arg["value"])
-        assert flags == expected_flags, (arches, name, flags ^ expected_flags)
-    assert len(linux["seccomp"]["syscalls"]) == 1
-
-    wrong_key = amd64_digest if baseline_key == arm64_digest else arm64_digest
-    try:
-        seccomp.generate(linux, baselines={digest_of(linux["seccomp"]): seccomp.BASELINES[wrong_key]})
+        seccomp.generate(linux, baselines={digest(linux): seccomp.BASELINES[digest(wrong)]})
         raise AssertionError("expected architecture mismatch failure")
     except ValueError as err:
         assert str(err) == "unexpected RuntimeDefault architectures"
-
-    bad_paths = make_linux(arches)
-    bad_paths["maskedPaths"].pop()
-    try:
-        seccomp.generate(bad_paths, baselines=custom)
-        raise AssertionError("expected path check failure")
-    except ValueError as err:
-        assert str(err) == "unreviewed containerd kernel paths"
 `;
-  const result = spawnSync("python3", ["-c", script], { encoding: "utf8" });
+  const result = spawnSync("python3", ["-B", "-c", script], {
+    input: JSON.stringify([arm, older, amd]),
+    encoding: "utf8",
+  });
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
@@ -2055,6 +2133,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   let denials: readonly (string | null)[] = [];
   let changeAdmitted: ((pod: V1Pod) => void) | undefined;
   const identities: [string | undefined, string | undefined][] = [];
+  const submittedPods: V1Pod[] = [];
   let statusChange: { code?: number; details?: { causes: readonly { message: string }[] } } = {};
   let requests = 0;
   const auditId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -2111,6 +2190,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     assert.ok(!Array.isArray(user) && !Array.isArray(uid));
     identities.push([user, uid]);
     const pod = JSON.parse(await text(req)) as V1Pod;
+    submittedPods.push(structuredClone(pod));
     if (requests === 1 || denials[requests - 2] === null) {
       if (requests === 1) {
         assert.deepEqual([user, uid], [admissionCreator, admissionPins.creatorUid]);
@@ -2155,6 +2235,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   async function runProbe(input = deployment, pins: object = admissionPins) {
     requests = 0;
     identities.length = 0;
+    submittedPods.length = 0;
     const child = spawn(process.execPath, [script, admissionCreator], {
       env: { ...env, OCE_STOCK_ADMISSION_PINS: JSON.stringify(pins) },
       timeout: 10000,
@@ -2198,6 +2279,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   const { staged, stagedOptions } = await stagedStockFixture();
   const held = render(staged, stagedOptions).deployment;
   held.metadata!.namespace = admissionTenant.namespaceName;
+  const staticModel = structuredClone(held);
   const spec = held.spec!.template.spec!;
   // Model the optional refresh projection used by rotating staged credentials.
   spec.volumes!.push({
@@ -2470,6 +2552,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /wrong creator UID denied/u);
   const lines = result.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, 35);
   assert.equal(lines.length, denials.length + 1);
   for (const [i, line] of lines.entries()) {
     assert.ok(line.endsWith(` Audit-ID=${auditId(i + 1)}`), line);
@@ -2504,6 +2587,58 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     assert.doesNotMatch(refused.stderr, /private-header/u);
     assert.equal(requests, invalid.request);
     assert.deepEqual(refused.stdout.split("\n"), [...lines.slice(0, invalid.request - 1), ""]);
+  }
+
+  // The managed model has no refresh volume. The checker must still probe a sibling mount.
+  fault = undefined;
+  const stagedCases = [
+    "material on sibling",
+    "Box state on sibling",
+    "aliased material",
+    "foreign release",
+    "refresh on sibling",
+  ];
+  const stagedRule = vap("Staged Box requires private revision material and release projections");
+  denials = [...denials.slice(0, 7), ...stagedCases.map(() => stagedRule), ...denials.slice(7)];
+  const managed = await runProbe(staticModel);
+  assert.equal(managed.code, 0, managed.stderr);
+  assert.equal(requests, 40);
+  // Inspect the actual dry-run payloads before the canned response is applied.
+  // Model-only startup has no renewable Source, so the negative probe must add
+  // both the projection and a mount on the sibling instead of reusing a baseline mount.
+  const baseline = submittedPods[0]!.spec!;
+  assert.equal(
+    baseline.volumes?.some((volume) => volume.name === "stock-refresh"),
+    false,
+  );
+  for (const container of [...baseline.containers, ...(baseline.initContainers ?? [])]) {
+    assert.ok(!container.volumeMounts?.some((mount) => mount.name === "stock-refresh"));
+  }
+  const probe = submittedPods[7 + stagedCases.indexOf("refresh on sibling") + 1]!.spec!;
+  const inputs = baseline.volumes!.find((volume) => volume.name === "inputs")!.configMap!.name!;
+  assert.deepEqual(
+    probe.volumes!.find((volume) => volume.name === "stock-refresh"),
+    {
+      name: "stock-refresh",
+      secret: {
+        secretName: `${inputs}-refresh`,
+        optional: true,
+        defaultMode: 0o440,
+        items: [{ key: "tokens.json", path: "tokens.json" }],
+      },
+    },
+  );
+  assert.deepEqual(
+    probe.containers[0]!.volumeMounts!.find((mount) => mount.name === "stock-refresh"),
+    {
+      name: "stock-refresh",
+      mountPath: "/run/strands-refresh",
+      readOnly: true,
+    },
+  );
+  assert.notEqual(probe.containers[0]!.name, "box-workload");
+  for (const name of stagedCases) {
+    assert.ok(managed.stdout.includes(`${name} denied (HTTP 422, Invalid, ${stagedRule})`));
   }
 });
 
@@ -3740,7 +3875,7 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
   }
 });
 
-test("Strands Box renders Write as guarded issue and pull request write subtrees", () => {
+test("Strands Box restricts metadata GETs and issue and pull request writes to approved paths", () => {
   const rule = (match: DeploymentRequestMatch): CredentialInjectionRule => ({
     ...match,
     presentation: { header: "authorization" },
@@ -3842,6 +3977,16 @@ test("Strands Box renders Write as guarded issue and pull request write subtrees
       assert.equal(evaluate(method, path), false, `refuse ${method} ${path}`);
     }
   };
+  const metadata = makePolicy(
+    [{ repository: "acme/app", access: "read" }],
+    githubRepositoryMetadataRequests(["acme/app"]),
+  );
+  expectCases(metadata, metadataAllowed, [
+    ...metadataDenied,
+    ["GET", "/repos/acme/app/comments/"],
+    ["GET", "/repos/acme/app/comments/%2F"],
+    ["GET", "/repos/acme/app/comments/.."],
+  ]);
   // The escape guard keeps plain and encoded traversal inside each write family.
   expectCases(uniform, UNIFORM_WRITE_ADMITTED, [
     ...UNIFORM_WRITE_REFUSED,

@@ -35,21 +35,23 @@ or Agent configuration.
 
 ## Installation startup configuration
 
-Set `OCC_CONFIG_PATH` to the absolute path of trusted YAML.
-Production requires it. Both processes must read the same file.
-The [production Kubernetes deployment guide](../guides/deploy/production-installation.md#configure-the-installation)
-owns the complete bundled-Driver Installation example, including immutable
-images, workload isolation, and projected ServiceAccount credentials. The
-[Driver package installation guide](drivers/selection.md#select-the-installed-driver)
-owns the installed IAM, Compute, and Configuration selection contract. The
-[Backend reference](backends.md) defines the optional `backend` array and its
-required related Driver membership. Backend configuration never enters native
-Agent Configuration documents. The optional `presets.includeDefaults` boolean
-adds bundled Agent Presets to Namespaces; it defaults to `false`. A
-`presets.files` entry named like a bundled default replaces that default with a
-startup warning. See
-[Preset initialization](presets.md#installation-defaults) for permissions,
-restart behavior, and preservation of existing copies.
+Production requires `OCC_CONFIG_PATH`, an absolute path to the same trusted YAML
+for API and worker. Optional `OCC_INSTALLATION_CHECKSUM` must match the lowercase
+SHA-256 hex digest of the exact bytes, including any final newline.
+Helm passes `controlPlane.installationChecksum` when set. A mismatch stops startup
+before parsing.
+
+See the [production example](../guides/deploy/production-installation.md#configure-the-installation)
+for immutable images, workload isolation and projected ServiceAccount credentials,
+[Driver selection](drivers/selection.md#select-the-installed-driver)
+for IAM, Compute and Configuration, and [Backends](backends.md) for the optional
+`backend` array and required Driver membership. Backend settings stay outside
+native Agent Configurations.
+
+`presets.includeDefaults` adds bundled Agent Presets to Namespaces (default
+`false`). A matching `presets.files` name replaces a default with a startup
+warning. See [Preset initialization](presets.md#installation-defaults) for
+permissions, restarts and existing copies.
 
 OCC resolves its persisted singleton Installation internally; Configuration and
 Secret Driver operations do not include Installation management. Installed
@@ -86,10 +88,10 @@ or a backslash before the query is refused the same way; a backslash in the quer
 stays. A DNS name is unchanged. Unknown fields
 fail startup. The API exposes the URL only after an
 Installation `administer` check; the console hides the link when unset or
-unauthorized. The destination handles its own authentication. This setting does
-not select an OpenTelemetry exporter or embed a dashboard. Compose development
-can use this block alone with its default Drivers; mount the same file into API
-and worker containers.
+unauthorized. The destination handles authentication. In Compose development,
+mount the same YAML into API and worker containers to use the link with default
+Drivers. Use [`observability.tracing`](../guides/observability/agent-tracing.md)
+to enable Gateway export on Kubernetes.
 
 The optional `runtime` block declares a custom runtime image with dedicated
 native OpenClaw support:

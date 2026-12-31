@@ -35,8 +35,11 @@ Agent workflow.
 ### Discover and save
 
 Hosted discovery reads GLOBAL pages of up to 20 entries and fetches tool details
-on demand. Queries use hosted search. Requests have a 15-second deadline and a
-4 MiB response limit. Discovery does not install packages, read the operator's
+on demand. If a page exceeds 4 MiB, the Driver retries at the same cursor with
+up to four entries, then one. All attempts share the 15-second deadline.
+OCC rejects a list or search page with duplicate selection IDs.
+
+Discovery does not install packages, read the operator's
 Codex home, return download URLs, or verify external app connections. The Console
 preloads and reuses the first page, waits 300 ms after the last search keystroke,
 and cancels pending discovery when the picker closes or its credential changes.
@@ -69,7 +72,9 @@ All paths start with `/backend-api/ps/` on `chatgpt.com:443`.
 | POST   | `mcp`                         | Discover and invoke hosted tools.                                |
 
 Before OCC grants these requests, the Driver searches the live catalog with the
-Agent's OAuth or PAT Source. Each saved name must match one plugin exactly.
+Agent's OAuth or PAT Source. Each saved name must match exactly one plugin
+across all search pages. Duplicate names outside the selection grant no access
+and do not block deployment.
 If a match is missing or ambiguous, or the account cannot use an enabled plugin,
 check the selection with the same account and retry deployment.
 

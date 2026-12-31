@@ -27,26 +27,26 @@ Fresh native-IAM bootstrap provisions the human administrator and one
 Installation-scoped non-Agent ServicePrincipal. Separate unfiltered bindings
 grant both the same administrator Role.
 
-| Resource kind                                | Actions                                                                                  |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `installation`                               | `administer`, `read`                                                                     |
-| `namespace`                                  | `create`, `read`, `delete`, `publish_plugins`                                            |
-| `configuration`, `preset`, `service_account` | `create`, `read`, `update`, `delete`                                                     |
-| `credential_source`                          | `create`, `read`, `update`, `delete`, `operate`                                          |
-| `agent`                                      | `create`, `read`, `update`, `delete`, `deploy`, `operate`, `administer`, `manage_policy` |
-| `agent_revision`                             | `read`                                                                                   |
-| `sandbox_policy`                             | `read`, `update`                                                                         |
+| Resource kind                                | Actions                                                                                              |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `installation`                               | `administer`, `read`                                                                                 |
+| `namespace`                                  | `create`, `read`, `delete`, `publish_plugins`                                                        |
+| `configuration`, `preset`, `service_account` | `create`, `read`, `update`, `delete`                                                                 |
+| `credential_source`                          | `create`, `read`, `update`, `delete`, `operate`                                                      |
+| `agent`                                      | `create`, `read`, `update`, `delete`, `deploy`, `operate`, `interact`, `administer`, `manage_policy` |
+| `agent_revision`                             | `read`                                                                                               |
+| `sandbox_policy`                             | `read`, `update`                                                                                     |
 
-These grants cover existing and future Namespaces in this Installation, subject
-to exact authorization and matching Restrictions. They confer no Kubernetes or
-provider authority. Rerunning bootstrap leaves stored grants unchanged. Upgrades
-can extend an unchanged built-in administrator Role with credential source,
-Preset, sandbox policy, and plugin publication permissions. Check the stored
-Role after upgrading. These upgrades leave custom Roles unchanged. See
-[Preset upgrade eligibility](presets.md#crud-and-permissions). Removing the original human account does not
-remove the service identity. See
-[bootstrap authentication](authentication.md#installation-and-account-ownership)
-for credential delivery and lifecycle.
+The grants cover existing and future Namespaces, subject to exact checks and
+Restrictions. They confer no Kubernetes or provider authority. Rerunning bootstrap
+preserves stored grants. Removing the original [human administrator](authentication.md#installation-and-account-ownership) leaves the service identity.
+
+Earlier upgrades extended only unchanged administrator Roles for Credential Sources,
+[Presets](presets.md#crud-and-permissions), sandbox policy and plugin publication.
+The [chat upgrade](../guides/deploy/one-off-upgrades.md#agent-chat-permissions)
+copies each Native IAM Agent `operate` grant and deny to `interact` once,
+including grants in custom Roles. Later changes are
+independent. Check stored Roles after upgrading.
 
 Administrators can provision additional local authentication accounts with a
 binding to an existing Role, as defined in

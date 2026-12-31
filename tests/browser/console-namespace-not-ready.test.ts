@@ -12,7 +12,7 @@ import type { AccessBinding, Role } from "../../packages/contracts/src/index.ts"
 import type { Preset } from "../../packages/contracts/src/presets.ts";
 
 import { SshComputeDriver } from "../../apps/controller/src/drivers/compute/ssh/index.ts";
-import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
+import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { CONSOLE_NAMESPACE_NOT_READY } from "../helpers/refusal-text.mjs";
@@ -41,7 +41,7 @@ import {
   directModelOptions,
   routeInstallationProvisioning,
 } from "./console-agents-test-support.ts";
-import { refocus } from "./console-refocus-helpers.ts";
+import { refocus, refocusHeld, waitForFocusedLabel } from "./console-refocus-helpers.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 
 // On a first run the only Namespace is still provisioning. The Agents page and Create Agent never
@@ -55,11 +55,11 @@ assert.ok("escape" in RegExp && typeof RegExp.escape === "function");
 const NOT_READY = new RegExp(RegExp.escape(CONSOLE_NAMESPACE_NOT_READY));
 const NOT_READY_PREFIX =
   /This Namespace is not ready yet\. Check its status on the Namespaces page/;
-const DRAFTS =
-  "Until then, Agents can be saved as drafts that need no new Credential Source or sign-in, but none can be deployed.";
+const PROVISIONING = "Namespace provisioning";
+const READY = "Namespace ready";
+const PROVISIONING_HELP = "About Namespace provisioning";
 const INVITATION = "Create an Agent in this Namespace using an editable Configuration template.";
-const DRAFT_INVITATION =
-  "You can save an Agent draft here now. It can be deployed once this Namespace is ready.";
+const DRAFT_INVITATION = "Save drafts now. Deploy after setup.";
 
 // The note is a warning status block (UX plan C1), still a polite status: it is there on load,
 // not the answer to an action (finding 1990).
@@ -129,18 +129,24 @@ test("a first run's provisioning Namespace names its status and still offers dra
   await login(page, fixture, "/console/");
   const view = page.locator(settledView);
   await view.getByRole("heading", { name: "No Agents yet", exact: true }).waitFor();
-  const noteBlock = view.getByRole("status").filter({ hasText: NOT_READY });
-  const note = await noteBlock.textContent();
-  assert.ok(note);
-  assert.match(note, /^Namespace status: Provisioning\. /);
-  assert.ok(note.endsWith(` ${DRAFTS}`), note);
+  const noteBlock = view.getByRole("status").filter({ hasText: PROVISIONING });
+  await noteBlock.getByText(DRAFT_INVITATION, { exact: true }).waitFor();
   assert.deepEqual(await statusTone(noteBlock), WARNING);
-  // Create Agent still saves drafts (#2867); it points at the note, and the empty state says
-  // what will happen instead of the plain invitation (finding 1990).
+  const info = view.getByRole("button", { name: PROVISIONING_HELP });
+  const details = view.getByText(
+    "You can save drafts that need no new Credential Source or sign-in.",
+  );
+  assert.equal(await details.isVisible(), false);
+  await info.focus();
+  await info.press("Enter");
+  await details.waitFor();
+  await info.press("Escape");
+  await details.waitFor({ state: "hidden" });
+  assert.equal(await hasFocus(info), true);
+  // Create Agent still saves drafts (#2867) and points at the note (finding 1990).
   const create = view.getByRole("button", { name: "Create Agent" });
   await waitForEnabled(create);
   assert.equal(await create.getAttribute("aria-describedby"), "namespace-not-ready");
-  await view.getByText(DRAFT_INVITATION).waitFor();
   assert.equal(await view.getByText(INVITATION).count(), 0);
 });
 
@@ -243,7 +249,7 @@ test("a provisioning Namespace saves an Agent draft from a seeded runtime-auth P
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
   const view = page.locator(settledView);
-  await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
+  await view.getByRole("status").filter({ hasText: PROVISIONING }).waitFor();
   await view.getByRole("button", { name: "Create Agent" }).click();
   await page.getByLabel("Preset", { exact: true }).selectOption(seededPreset.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
@@ -278,15 +284,13 @@ test("a Namespace that takes no new Agent disables Create Agent with its reason"
   await login(page, fixture, "/console/");
   const view = page.locator(settledView);
   await view.getByRole("heading", { name: "No Agents yet", exact: true }).waitFor();
-  const note = await view.getByRole("status").filter({ hasText: NOT_READY }).textContent();
-  assert.ok(note);
-  assert.match(note, /^Namespace status: Provisioning\. /);
-  assert.ok(!note.includes(DRAFTS), note);
+  const note = view.getByRole("status").filter({ hasText: PROVISIONING });
+  await note.getByText("Create Agents after setup finishes.", { exact: true }).waitFor();
+  assert.equal(await view.getByText(DRAFT_INVITATION).count(), 0);
   const create = view.getByRole("button", { name: "Create Agent" });
   assert.equal(await create.isDisabled(), true);
   assert.equal(await create.getAttribute("aria-describedby"), "namespace-not-ready");
   assert.equal(await view.getByText(INVITATION).count(), 0);
-  await view.getByText("You can create Agents here once this Namespace is ready.").waitFor();
 
   await page.goto(
     new URL(`/console/agents/new?namespace=${namespaceNamed("default").id}`, fixture.origin).href,
@@ -368,7 +372,7 @@ test("a return to the Agents list and Create Agent shows a Namespace that became
     .locator(".content .page-header")
     .getByRole("link", { name: "← Agents", exact: true })
     .click();
-  await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
+  await view.getByRole("status").filter({ hasText: PROVISIONING }).waitFor();
   assert.equal(await view.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
 
   patches.delete(namespace.id);
@@ -393,23 +397,20 @@ test("a return to the Agents list and Create Agent shows a Namespace that became
 // Namespace at Create Agent's cadence while the note waits, updates it in place so the search
 // text and focus stay, reads nothing while the tab is hidden, and stops once it is ready.
 test("the Agents list sees its Namespace become ready without a Refresh", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "team");
+  const { fixture, namespaceNamed } = await firstRun(t, ["team"]);
+  const namespace = namespaceNamed("team");
   const { page } = await newPage(t, fixture, { browser });
   await page.clock.install({ time: new Date("2026-10-20T12:00:00Z") });
-  const patches = new Map<string, NamespacePatch>([[namespace.id, { status: "provisioning" }]]);
-  await reportNamespaces(page, patches);
-  await routeInstallationProvisioning(page, fixture);
   const view = page.locator(settledView);
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
-  await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
-  await view.getByText(DRAFT_INVITATION).waitFor();
+  await view.getByRole("status").filter({ hasText: PROVISIONING }).waitFor();
   // Reads started: exact once a tick returns, answered or not.
   const reads = () => startedFetches(page, "/namespaces");
   // One check: its read must arrive, so its answer, not the absence of one, keeps the note.
   const poll = () => runPollTick(page, "/namespaces", 10_000);
   await poll();
-  await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
+  await view.getByRole("status").filter({ hasText: PROVISIONING }).waitFor();
   // A hidden tab reads nothing. Only the property changes, so the page's own visibility
   // recheck stays out of this.
   const hidden = (value: boolean) =>
@@ -427,14 +428,19 @@ test("the Agents list sees its Namespace become ready without a Refresh", async 
   // The reader is typing a search when the Namespace turns ready.
   const search = view.getByRole("searchbox", { name: "Search Agents" });
   await search.fill("Probe");
-  release();
+  // Complete the lifecycle attempt so the browser's next authorized read sees the saved status.
+  assert.ok(fixture.controller instanceof OpenClawController);
+  const updated = await fixture.controller.handleNamespaceLifecycle(
+    fixture.principal.id,
+    namespace.id,
+    "ready",
+  );
+  assert.equal(updated?.status, "ready");
   await poll();
-  const readyNote = view
-    .getByRole("status")
-    .filter({ hasText: "Namespace status: Ready. Agents created here can be deployed now." });
+  const readyNote = view.getByRole("status").filter({ hasText: READY });
   await readyNote.waitFor();
   assert.deepEqual(await statusTone(readyNote), { ...WARNING, tone: "success" });
-  assert.equal(await view.getByText(NOT_READY_PREFIX).count(), 0);
+  assert.equal(await view.getByRole("button", { name: PROVISIONING_HELP }).count(), 0);
   const create = view.getByRole("button", { name: "Create Agent" });
   await waitForEnabled(create);
   assert.equal(await create.getAttribute("aria-describedby"), null);
@@ -446,10 +452,37 @@ test("the Agents list sees its Namespace become ready without a Refresh", async 
   const settled = await reads();
   await page.clock.runFor(30_000);
   assert.equal(await reads(), settled);
+});
 
-  function release() {
-    patches.delete(namespace.id);
-  }
+test("a foreground rebuild returns focus from Namespace help to the matching control", async (t) => {
+  const { fixture, namespaceNamed } = await firstRun(t, ["team"]);
+  const namespace = namespaceNamed("team");
+  const { page } = await newPage(t, fixture, { browser });
+  await page.clock.install();
+  await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
+  const view = page.locator(settledView);
+  const help = view.getByRole("button", { name: PROVISIONING_HELP });
+  await help.focus();
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(now + 1000));
+
+  // Another operator saves a draft. The foreground read must rebuild the still-provisioning list.
+  await fixture.createAgent(namespace.id, "New draft", nativeValues("new-draft"));
+  await refocusHeld(t, page);
+  await view.getByRole("link", { name: "New draft", exact: true }).waitFor();
+  await waitForFocusedLabel(page, PROVISIONING_HELP);
+
+  // Once setup completes, the rebuilt list has no help control and must focus Search Agents.
+  assert.ok(fixture.controller instanceof OpenClawController);
+  const ready = await fixture.controller.handleNamespaceLifecycle(
+    fixture.principal.id,
+    namespace.id,
+    "ready",
+  );
+  assert.equal(ready?.status, "ready");
+  await refocusHeld(t, page);
+  await help.waitFor({ state: "hidden" });
+  await waitForFocusedLabel(page, "Search Agents");
 });
 
 // The Agents list waiting on a provisioning Namespace, with the page clock held: `poll()` runs one
@@ -465,7 +498,7 @@ async function waitingList(t: TestContext) {
   const view = page.locator(settledView);
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
-  await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
+  await view.getByRole("status").filter({ hasText: PROVISIONING }).waitFor();
   await view.getByText(DRAFT_INVITATION).waitFor();
   const reads: number[] = [];
   page.on("response", (response) => {
@@ -534,7 +567,7 @@ test("the Agents list names a Namespace that left the list while it waited", asy
   });
   await note.waitFor();
   assert.deepEqual(await statusTone(note), WARNING);
-  assert.equal(await view.getByText(NOT_READY_PREFIX).count(), 0);
+  assert.equal(await view.getByText(PROVISIONING, { exact: true }).count(), 0);
   assert.equal(await create.isDisabled(), true);
   assert.equal(await create.getAttribute("aria-describedby"), "namespace-not-ready");
   assert.equal(await view.getByRole("heading", { name: /No .*Agents/ }).count(), 0);
@@ -546,7 +579,7 @@ test("the Agents list names a Namespace that left the list while it waited", asy
 test("the Agents list keeps checking its Namespace after a failed read", async (t) => {
   const { page, view, reads, poll, create, set } = await waitingList(t);
   // An unchanged answer leaves the note as it is: the same node, not announced again.
-  const note = view.getByRole("status").filter({ hasText: NOT_READY });
+  const note = view.getByRole("status").filter({ hasText: PROVISIONING });
   await note.evaluate((node: HTMLElement) => {
     node.dataset.kept = "";
   });
@@ -559,13 +592,17 @@ test("the Agents list keeps checking its Namespace after a failed read", async (
   );
   await poll("injected 503 read");
   assert.deepEqual(reads, [200, 503]);
-  await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
+  const info = view.getByRole("button", { name: PROVISIONING_HELP });
+  await info.click();
+  const details = view.getByText(
+    "You can save drafts that need no new Credential Source or sign-in.",
+  );
+  await details.waitFor();
   set({ status: "ready" });
   await poll("ready recovery after the 503");
-  await view
-    .getByRole("status")
-    .filter({ hasText: "Namespace status: Ready. Agents created here can be deployed now." })
-    .waitFor();
+  await view.getByRole("status").filter({ hasText: READY }).waitFor();
+  await details.waitFor({ state: "hidden" });
+  assert.equal(await hasFocus(view.getByRole("searchbox", { name: "Search Agents" })), true);
   await waitForEnabled(create);
 });
 
@@ -577,13 +614,10 @@ test("a return to a kept Agents list mid-wait keeps checking its Namespace", asy
   await page.getByRole("list", { name: "Namespaces" }).waitFor();
   await page.clock.runFor(10_000);
   await page.getByRole("link", { name: "Agents", exact: true }).click();
-  await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
+  await view.getByRole("status").filter({ hasText: PROVISIONING }).waitFor();
   set({ status: "ready" });
   await poll();
-  await view
-    .getByRole("status")
-    .filter({ hasText: "Namespace status: Ready. Agents created here can be deployed now." })
-    .waitFor();
+  await view.getByRole("status").filter({ hasText: READY }).waitFor();
   await waitForEnabled(create);
 });
 

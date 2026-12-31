@@ -219,7 +219,7 @@ async function smoke() {
         images.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE || images.OCC_KUBERNETES_RUNTIME_IMAGE,
         {
           credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
-          slackStandIn: true,
+          channelStandIn: true,
         },
       ),
     );
@@ -478,7 +478,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } else if (command === "images" || command === "prepared-git-images") {
       await buildImages(step, { preparedGit: command === "prepared-git-images" });
     } else if (command === "run") {
-      await smoke();
+      const { runQaTest } = await import("./direct-tests.ts");
+      await runQaTest("first-agent-smoke", smoke);
       assert.deepEqual(
         completed,
         new Set(Object.values(scenarios)),

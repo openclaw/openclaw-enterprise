@@ -25,6 +25,31 @@ upstream credentials managed by [Service accounts](../service-accounts.md).
   keys, and run the examples from the repository root. CLI examples assume the
   [`occ` executable](../../guides/cli.md) is installed and on `PATH`.
 
+## Manage keys in the Console
+
+Open **Settings → Service API keys** and choose a Namespace by name. The
+Console selects its ServicePrincipal if the Namespace lists just one. If it
+lists several, search by ID or the names of IAM roles bound directly to the
+identity, then select one. Select **Installation** for an Installation
+ServicePrincipal and enter its ID. Use **Enter a Namespace ID** if the
+Namespace is missing from the list. You can also enter a ServicePrincipal ID
+when the Console cannot list identities in that Namespace.
+
+Select **Load keys** to see each stored key's name, ID, and expiration. OCC
+checks your Installation `administer` grant and your coverage of the
+ServicePrincipal's grants before returning the list. Select **Load more keys**
+if more entries are available.
+
+Select **Issue service API key** and enter a name and a lifetime in days.
+Select **Download key file** before closing the confirmation. Point
+`OCC_SERVICE_KEY_FILE` to the downloaded JSON file. Move it to private storage
+and make it readable only by its owner. You can revoke a key from the list.
+Clients that use it lose access on their next request.
+
+If issuance could not be confirmed, load the list again. If OCC saved the key,
+revoke the unusable entry before issuing a replacement. OCC returns the
+credential only in the issuance response.
+
 ## Issue a service key
 
 If you do not have a human session cookie, [sign in](#sign-in-as-a-human-administrator)
@@ -220,9 +245,12 @@ restore grants. Editing the source Secret is not rotation. See
 
 If you retained the key and principal IDs, sign in as a human administrator,
 revoke the old key, then [issue a replacement](#issue-a-service-key). Otherwise,
-have an authorized administrator inspect only non-secret key metadata and IAM
-bindings to identify the key; OCC has no public key-list endpoint. Do not
-export key values, password hashes, sessions, or full table dumps.
+load the ServicePrincipal's key list in the Console or through
+`GET /api/auth/service-keys`. The list contains only metadata. If the response
+includes `nextCursor`, pass it as `cursor` with the same `servicePrincipalId`
+and `namespaceId` to get the next page. If you also lost the ServicePrincipal
+ID, ask an administrator to identify it from IAM bindings and issuance audit
+events.
 
 ## Issuance
 

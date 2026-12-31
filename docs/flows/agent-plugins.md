@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: "2026-12-15"
-last_updated_session: "authoring-run/a075746a-72dd-488f-a764-4deb0b43e237"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc"
 ---
 
 # Agent Plugin Deployment Flow
@@ -93,11 +93,11 @@ The [directory](../../apps/controller/src/console/plugin-directory.mts) lists pu
 
 [Discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create` or saved `read` and `update`. [`withSavedPluginTarget`](../../packages/occ/src/plugin-discovery.ts) reads Configuration once, then rechecks grants and generation after I/O.
 
-[Hosted Codex](../reference/drivers/plugin-bundled.md#selection-and-catalogs) rejects redirects and credential echoes. [`discoveryAccount`](../../apps/controller/src/drivers/plugin/index.ts) rejects model keys. After TokenService resolution, OCC checks cancellation and rechecks grants, catalog, Source and owner before dispatch.
+[Hosted Codex](../reference/drivers/codex-plugin.md#discover-and-save) rejects redirects, credential echoes and [model keys](../../apps/controller/src/drivers/plugin/index.ts). After TokenService resolution, OCC checks cancellation, grants, catalog, Source and owner before dispatch.
 
 Enabling a release pins `releaseSha256`. Disconnecting preserves that pin.
 
-Discovery and saved connections share `sourceId`. Null means [anonymous access](../../apps/controller/src/connections/mcp-tool-discovery.ts), including `tools/list`. Omit disconnected servers. Managed access requires Source `operate` or delegation (release, slot, Source, Template, Agent grant). OCC verifies ownership and rejects duplicate IDs (`503 PLUGIN_DISCOVERY_INVALID_RESPONSE`). Changing access clears tools. Bundles and imports share `managedMcp.approval`.
+Discovery and saved connections share `sourceId`. Null means [anonymous access](../../apps/controller/src/connections/mcp-tool-discovery.ts), including `tools/list`. Omit disconnected servers. Managed access requires Source `operate` or delegation (release, slot, Source, Template, Agent grant). OCC verifies ownership and rejects public pages with duplicate IDs (`503 PLUGIN_DISCOVERY_INVALID_RESPONSE`). Changing access clears tools. Bundles and imports share `managedMcp.approval`.
 
 [OCC](../../packages/occ/src/oauth-template.ts) offers manual OAuth Templates permitting at least one [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) request.
 
@@ -140,7 +140,7 @@ The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) omits 
 - **Shared MCP.** [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) groups tools and assigns placeholders per server, even with one [Google Workspace](../../apps/controller/plugins/oce-google-workspace/README.md) Source.
 - **Skills and MCP.** OpenClaw loads Gateway skills with [native precedence](../reference/namespace-plugin-releases.md#skill-selection). The [Codex adapter](../../apps/controller/src/drivers/compute/kubernetes/codex-local-marketplace.ts) packages bundled and imported releases. [Startup](../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts) verifies skills and tools. Public `notLoggedIn` requires matching origin and tools.
 - **OpenClaw MCP.** Worker advertises selected tools. Gateway checks server, tool and policy. Hooks and cross-node calls return Code Mode results or denials. Managed servers get placeholders. OpenShell enforces tool names. OCC rejects public routes that could receive credentials.
-- **Hosted Codex.** [`prepareHostedAccountRequests`](../../packages/occ/src/plugin-discovery.ts) resolves [exact paths](../reference/drivers/codex-plugin.md#hosted-plugin-requests) via OAuth or PAT. OCC rechecks Driver, selections and Source under lock. OpenShell denies `HEAD`. Codex verifies installations.
+- **Hosted Codex.** [`prepareHostedAccountRequests`](../../packages/occ/src/plugin-discovery.ts) resolves [exact paths](../reference/drivers/codex-plugin.md#hosted-plugin-requests) for unique matches across pages. OCC rechecks Driver, selections and Source under lock. OpenShell denies `HEAD`. Codex verifies installations.
 
 [Withdrawal](../reference/credential-sources/withdrawal.md) removes injection for that binding alone.
 

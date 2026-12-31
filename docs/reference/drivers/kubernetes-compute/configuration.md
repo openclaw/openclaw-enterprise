@@ -92,7 +92,7 @@ for label constraints, egress rules, and source-address verification.
 | `network.dns`                          | peer         | Required    | Cluster DNS namespace and Pod labels.                                                                                                      |
 | `network.gatewayPort`                  | integer      | Required    | `1`–`65535`; cannot use runtime-status port `18791`. Sandbox routing also reserves the next port.                                          |
 | `network.gatewayTrustedProxyCidrs`     | string array | Required    | Nonempty proxy socket-source CIDRs; all-source ranges are rejected.                                                                        |
-| `network.excludedCidrs`                | string array | Optional    | Protected cluster ranges for the bundled Strands Box and OpenShell Sandboxes. See requirements below.                                      |
+| `network.excludedCidrs`                | string array | Optional    | Protected cluster ranges, required with the bundled Strands Box or OpenShell Sandbox. See the requirements and OpenShell fallback below.   |
 | `network.gatewayClients`               | peer array   | Optional    | Nonempty without `gatewayRouting`; must be omitted with private routing.                                                                   |
 | `network.pluginStatusProxySourceCidrs` | string array | Optional    | API-server Pod-proxy sources, preferably `/32` or `/128`. Omission adds no diagnostics ingress.                                            |
 | `network.repositoryCredentials`        | object       | Optional    | Broker peer plus `port` (`1`–`65535`). Omission adds no broker peer rule.                                                                  |
@@ -107,6 +107,7 @@ Omit `/0` ranges and use IPv4 notation for IPv4 addresses. Compute does not
 discover these ranges. When [managed channel egress](channel-egress.md#configuration)
 is enabled, both settings must contain the same CIDRs. OpenShell uses
 `runtime.channelEgress.excludedCidrs` if `network.excludedCidrs` is absent.
+Earlier controllers refuse this key: [add it during the image upgrade](../../../guides/deploy/one-off-upgrades.md#openshell-cluster-exclusions).
 
 Compute saves a digest of the sorted exclusions at deployment admission.
 The Worker refuses first launch and recovery under different exclusions.
@@ -230,9 +231,9 @@ cluster authentication. Use the canonical managed Namespace name and the live
 UID. Select the same name in the Sandbox Driver's
 `kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
 routing. Adopted and preprovisioned Namespaces are ineligible. Keep
-Installation-private Secrets in a separate Namespace. Use a dedicated API key
-and omit the Strands Box Credential Proxy. Startup rejects managed delivery
-with this guarded tenant binding.
+Installation-private Secrets in a separate Namespace. `stockTenantAdmission`
+supports dedicated keys or the paired Strands Box Proxy and `occ` TokenService.
+Managed routes and renewal follow per-revision grants.
 
 ```yaml
 stockTenantAdmission:
@@ -274,10 +275,10 @@ Keep the guard and writer restrictions active throughout the Baseline
 interval. Restricted audit and warn only report violations. Repeat qualification
 after a Kubernetes or policy version change.
 
-Compute checks policy and ownership before preparing
-the tenant, and leaves the Namespace metadata to the operator. A missing,
-replaced, or changed Namespace blocks access. Other managed Namespaces use
-Restricted enforcement.
+Compute checks ownership and leaves Namespace metadata to the operator.
+Sandbox and Proxy recheck its pinned identity, Gateway membership and Pod
+Security before provisioning, listener, material, release and refresh writes.
+Drift blocks access. Other managed Namespaces keep Restricted.
 
 To remove the binding, stop the tenant's workloads and remove their material
 while the guard is active. Stop the API and workers, restore Restricted on the

@@ -8,6 +8,7 @@ import re
 import stat
 import sys
 import tempfile
+from copy import deepcopy
 
 
 REQUIRED = (
@@ -22,8 +23,33 @@ REQUIRED = (
 OPTIONAL = (
     "before-candidate-installation-secret.json", "installation-changed",
     "installation-checksum", "agent-continuity.json", "controller-compatibility-results.json",
-    "migration-secret-identities.json",
+    "migration-secret-identities.json", "agent-interact-cutover",
 )
+
+
+def agent_chat_policy(before, candidate):
+    """Classify only the reviewed IAM delta. The migration Job determines when it is legal."""
+    original = {"iam": before["iam"]} if "iam" in before else {}
+    proposed = {"iam": candidate["iam"]} if "iam" in candidate else {}
+    expected = deepcopy(original)
+    iam = expected.get("iam")
+    roles = iam.get("roles") if isinstance(iam, dict) else None
+    needs_conversion = False
+    for role in roles if isinstance(roles, list) else []:
+        permissions = role.get("permissions") if isinstance(role, dict) else None
+        if (isinstance(permissions, list) and "agent:operate" in permissions
+                and "agent:interact" not in permissions):
+            permissions.append("agent:interact")
+            needs_conversion = True
+
+    # Compare object keys independently of order, but keep array order and JSON types.
+    proposal = json.dumps(proposed, sort_keys=True, allow_nan=False)
+    if proposal == json.dumps(original, sort_keys=True, allow_nan=False):
+        return "omitted" if needs_conversion else "unchanged"
+    if needs_conversion and proposal == json.dumps(expected, sort_keys=True, allow_nan=False):
+        return "converted"
+    raise ValueError("candidate Installation changes a protected setting. Only append agent:interact "
+                     "once to every Role that grants agent:operate.")
 
 
 def digest(directory, name, optional=False):
@@ -233,6 +259,15 @@ def recovery_history(arguments):
 
 
 def main():
+    if sys.argv[1:] == ["agent-chat-policy"]:
+        before, candidate = json.load(sys.stdin)
+        if len(before) == len(candidate) == 1:
+            print(agent_chat_policy(before[0], candidate[0]))
+        elif any("iam" in document for document in before + candidate):
+            sys.exit("The IAM conversion requires one mapping in each Installation file.")
+        else:
+            print("unchanged")
+        return
     if sys.argv[1:2] == ["recovery-history"]:
         recovery_history(sys.argv[2:])
         return

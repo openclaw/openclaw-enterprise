@@ -9,9 +9,11 @@ import {
   button,
   dismissOnBackdrop,
   element,
+  field,
   revealStatus,
   setHidden,
   setStatusTone,
+  setText,
   setUnavailable,
   statusBlock,
   validateOnSubmit,
@@ -39,10 +41,6 @@ function principalIdProblem(value: string) {
     ? "Enter the person’s Principal ID (it starts with prn_), not an email address. Sharing does not look up accounts by email."
     : "Enter a Principal ID that starts with prn_, exactly as returned when the person was provisioned.";
 }
-const agentPermissions = [
-  { action: "read", resourceKind: "agent" },
-  { action: "administer", resourceKind: "agent" },
-] satisfies Permission[];
 
 type PolicyBinding = ReturnType<typeof policyBinding>;
 type PolicyRole = ReturnType<typeof policyRole>;
@@ -93,13 +91,10 @@ function bindingCapabilities(
   for (const { action } of permissions) {
     if (action === "read") {
       labels.add(viewAgentLabel);
+    } else if (action === "interact") {
+      labels.add("Chat access");
     } else if (action === "operate") {
-      if (isPrincipal) {
-        labels.add("Chat access");
-        labels.add("Stop Agent");
-      } else {
-        labels.add("Operate Agent");
-      }
+      labels.add(isPrincipal ? "Stop Agent" : "Operate Agent");
     } else if (action === "administer") {
       labels.add("Administer Agent");
     } else if (action === "update") {
@@ -118,13 +113,13 @@ function directGrantLabel(grants: readonly DirectGrant[]) {
         (permission) => permission.resourceKind === "agent" && permission.action === action,
       ),
     );
-  // The native launcher checks administer before operate. These labels describe only the grants
+  // The native launcher checks administer before interact. These labels describe only the grants
   // in this list, not the result of a browser admission check for this Principal.
   if (has("administer")) {
     return "Open Agent UI · administer";
   }
-  if (has("operate")) {
-    return "Chat access · operate";
+  if (has("interact")) {
+    return "Chat access · interact";
   }
   if (grants.some(({ role }) => role === undefined)) {
     return "Browser grant unknown";
@@ -165,7 +160,34 @@ export function renderAgentAccess(
     autocomplete: "off",
     "aria-describedby": "share-principal-help",
   });
-  const acknowledge = element("input", { type: "checkbox", required: true });
+  const access = element(
+    "select",
+    { id: "share-access-level" },
+    element("option", { value: "interact" }, "Chat"),
+    element("option", { value: "administer" }, "Native administration"),
+  );
+  const explanation = element("span", { "aria-live": "polite" });
+  const acknowledge = element("input", { type: "checkbox" });
+  const consent = element(
+    "label",
+    { className: "agent-access-consent" },
+    acknowledge,
+    "I understand this grants full native administration of this Agent. Removing the Agent grant leaves the Namespace discovery grant in place.",
+  );
+  function describeAccess() {
+    const admin = access.value === "administer";
+    acknowledge.checked = false;
+    acknowledge.required = admin;
+    setHidden(consent, !admin);
+    setText(
+      explanation,
+      admin
+        ? "Recipients can administer native conversations, settings, tools and accessible credentials."
+        : "Recipients can chat in the browser and over HTTP. They can see shared conversation history. Chat can use the Agent’s tools to change files or schedule jobs.",
+    );
+  }
+  access.addEventListener("change", describeAccess);
+  describeAccess();
   // The Agent page's one primary action is its next deployment step, not sharing.
   const share = element("button", { type: "submit" }, "Share Agent");
   const retry = button("Retry", () => void load({ reread: true }), {
@@ -187,12 +209,8 @@ export function renderAgentAccess(
       { id: "share-principal-help", className: "hint" },
       "Use the Principal ID returned when the person was provisioned in this Installation. This does not create an account.",
     ),
-    element(
-      "label",
-      { className: "agent-access-consent" },
-      acknowledge,
-      "I understand this grants full native administration of this Agent. Removing the Agent grant leaves the Namespace discovery grant in place.",
-    ),
+    field({ label: "Access level", control: access, help: explanation }),
+    consent,
     element("div", { className: "form-actions" }, share),
   );
   // The console checks the Principal ID and the acknowledgement, not the browser (UX plan C3).
@@ -220,14 +238,9 @@ export function renderAgentAccess(
       statusBlock(
         "info",
         "What sharing grants",
-        "Recipients can access and administer this Agent’s native conversations, settings, tools and accessible credentials. This is not restricted chat and does not give each chat an automatic personal identity.",
+        "Both options grant Namespace discovery and read access to this Agent, including permitted workspace files. Sharing keeps existing grants.",
         [],
         { role: null },
-      ),
-      element(
-        "p",
-        { className: "muted" },
-        "Sharing creates or reuses a Namespace read grant for discovery and a separate grant for read access and native administration of this Agent. It does not grant access to other Agents, OCE configuration, deployment or secrets.",
       ),
       feedback,
       form,
@@ -281,7 +294,7 @@ export function renderAgentAccess(
     // A refusal keeps the controls reachable so it can explain why they are unavailable.
     // While sharing, keep focus on the submit button and block repeat activation.
     const reason = state.needsRefresh ? refusal : null;
-    for (const control of [principal, acknowledge, share]) {
+    for (const control of [principal, access, acknowledge, share]) {
       const canKeepFocus = reason !== null || (sharing && control === share);
       setUnavailable(control, blocked && canKeepFocus, reason);
       if (blocked && !canKeepFocus) {
@@ -793,13 +806,15 @@ export function renderAgentAccess(
       role = createdPolicyRole(created, namespaceId, permissions);
       state.roles.push(role);
     }
+    const matchesTarget = (binding: PolicyBinding) =>
+      binding.namespaceId === namespaceId &&
+      binding.subjectKind === "identity" &&
+      binding.subjectId === subjectId &&
+      binding.resourceKind === resourceKind &&
+      binding.resourceId === resourceId;
     const existing = state.bindings.find(
       (binding) =>
-        binding.namespaceId === namespaceId &&
-        binding.subjectKind === "identity" &&
-        binding.subjectId === subjectId &&
-        binding.resourceKind === resourceKind &&
-        binding.resourceId === resourceId &&
+        matchesTarget(binding) &&
         state.roles.some(
           (candidate) =>
             candidate.id === binding.roleId && matchesRole(candidate, namespaceId, permissions),
@@ -815,7 +830,11 @@ export function renderAgentAccess(
     if (!context.isCurrent()) {
       throw new DOMException("View closed", "AbortError");
     }
-    state.bindings.push(policyBinding(binding));
+    const saved = policyBinding(binding);
+    if (saved.roleId !== role.id || !matchesTarget(saved)) {
+      throw new Error("The API did not confirm the requested access binding.");
+    }
+    state.bindings.push(saved);
   }
 
   async function mutate(work: () => Promise<void>, sharing = false) {
@@ -871,7 +890,8 @@ export function renderAgentAccess(
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const subjectId = principal.value.trim();
-    if (!subjectId || !acknowledge.checked) {
+    const admin = access.value === "administer";
+    if (!subjectId || (admin && !acknowledge.checked)) {
       return;
     }
     const problem = principalIdProblem(subjectId);
@@ -896,8 +916,11 @@ export function renderAgentAccess(
         subjectId,
         "agent",
         agent.id,
-        agentPermissions,
-        "Agent native administration",
+        [
+          { action: "read", resourceKind: "agent" },
+          { action: admin ? "administer" : "interact", resourceKind: "agent" },
+        ],
+        admin ? "Agent native administration" : "Agent chat",
       );
       state.progress.push(
         "Agent access is shared. Effective access remains subject to current IAM policy.",

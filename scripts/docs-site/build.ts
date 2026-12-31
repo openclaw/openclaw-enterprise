@@ -1,3 +1,4 @@
+import { buildSync } from "esbuild";
 import fs from "node:fs";
 import type { Dirent } from "node:fs";
 import GithubSlugger from "github-slugger";
@@ -450,15 +451,8 @@ const docsCopies = ["assets", "snippets"]
   }))
   .filter(({ source }) => fs.existsSync(source));
 const fonts: AssetCopy = { destination: "assets/fonts", source: path.join(assets, "fonts") };
-const mermaid: AssetCopy = {
-  destination: "assets/mermaid",
-  // In check mode, only a route under this destination needs the installed package.
-  get source() {
-    return path.dirname(fileURLToPath(import.meta.resolve("mermaid")));
-  },
-  filter: (source) => !source.endsWith(".map"),
-};
-const assetCopies = [...docsCopies, fonts, mermaid];
+const mermaidDirectory = "assets/mermaid";
+const assetCopies = [...docsCopies, fonts];
 
 function copyAssets({ source, destination, filter }: AssetCopy) {
   fs.cpSync(source, path.join(output, destination), { recursive: true, filter });
@@ -468,6 +462,11 @@ function checkRouteOutput(route: string, owner: string) {
   if (route.startsWith("/pagefind/")) {
     throw new Error(
       `Output collision at /pagefind/: Pagefind generates the search bundle there after the site build. Give ${owner} a route outside /pagefind/.`,
+    );
+  }
+  if (route.startsWith("/" + mermaidDirectory + "/")) {
+    throw new Error(
+      `Output collision at /${mermaidDirectory}/: Mermaid generates browser assets there. Give ${owner} a different route.`,
     );
   }
   const index = routeIndex(route);
@@ -804,7 +803,16 @@ if (apiExplorer) {
     path.join(output, openApiFile),
   );
 }
-copyAssets(mermaid);
+buildSync({
+  entryPoints: { mermaid: fileURLToPath(import.meta.resolve("mermaid")) },
+  outdir: path.join(output, mermaidDirectory),
+  outExtension: { ".js": ".mjs" },
+  bundle: true,
+  format: "esm",
+  splitting: true,
+  minify: true,
+  legalComments: "eof",
+});
 
 function renderSidebarPages(entries: (NavigationGroup | Page)[], page: Page): string {
   return (

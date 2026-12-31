@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+updated: 2026-12-17
+last_updated_session: authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3
 ---
 
 # Agent Presets flow
@@ -60,10 +60,7 @@ graph TD
   F -->|Invalid variable| E
   I -->|Confirmed refusal| K["Keep Configuration ID for safe retry"]
   I -->|Unknown| X
-  J -->|Legacy review required| GHR["Review saved GitHub access"]
-  GHR -->|Confirmed| L["Credential preparation and version admission"]
-  GHR -->|Failed or unconfirmed| Blocked["Block deployment"]
-  J -->|Review not required| L
+  J --> L["Credential preparation and version admission"]
 ```
 
 ## Execution Trace
@@ -258,10 +255,7 @@ before creating anything else. See
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
 The Agent has its own ID and no Preset reference or variable map. Console opens
-the saved draft after any required grant checks. A first legacy GitHub draft with
-saved grants requires **Review saved GitHub access** before deployment. Failed or
-unconfirmed review blocks deployment until review succeeds or the saved draft is
-reloaded and checked. Automatic GitHub App access skips only this legacy review.
+the saved draft after any required grant checks.
 See [Agent creation](platform-console/agent-creation.md#5-delegate-credential-access-and-edit-authentication).
 [Version admission](configuration-driver/persistence-and-revisions.md) reads the
 Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
@@ -299,6 +293,7 @@ Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 
 ## Changelog
 
+- 2026-12-17 23:40: Show direct handoff from the saved draft to deployment. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-06 15:10: Trace Preset choice before token storage. (authoring-run/39c43220-0259-4a69-a4dc-46ebca196479 - e55715e7642463a2a4016b53477c81640d4d34f4)

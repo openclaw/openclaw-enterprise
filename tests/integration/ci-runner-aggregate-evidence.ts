@@ -48,6 +48,7 @@ interface AggregateEvidence {
 
 export function runAggregate(root: string, target: string, ...args: string[]) {
   return runRunnerSync([...aggregateArgs(root, target), ...args], {
+    GITHUB_EVENT_NAME: "push",
     NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE ?? join(root, "node-compile-cache"),
   });
 }

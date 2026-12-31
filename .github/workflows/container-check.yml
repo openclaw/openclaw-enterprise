@@ -9,6 +9,9 @@ on:
         type: string
   workflow_call:
     inputs:
+      patch_base:
+        description: Approved main SHA for a patch release
+        type: string
       source_sha:
         required: true
         type: string
@@ -47,6 +50,7 @@ permissions:
   contents: read
 
 env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
   SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
   CI_RUN_ID: ${{ inputs.ci_run_id }}
   CI_ATTEMPT: ${{ inputs.ci_attempt }}
@@ -336,6 +340,7 @@ jobs:
     uses: ./.github/workflows/release-chart-prepare.yml
     with:
       source_sha: ${{ inputs.source_sha }}
+      patch_base: ${{ inputs.patch_base }}
       ci_run_id: ${{ inputs.ci_run_id }}
       ci_attempt: ${{ inputs.ci_attempt }}
       node_base_image: ${{ inputs.node_base_image }}

@@ -7,6 +7,33 @@ Check these release-specific transitions before the
 For flat Gateway settings alone, follow [Gateway conversion](gateway-routing-upgrade.md).
 If you also need the Slack proxy transition, use [Envoy channel egress](#envoy-channel-egress).
 
+## Agent chat permissions
+
+Migration `0163_agent_interact` separates [chat](../../reference/agent-http-chat.md)
+from operations. Grant `agent:interact` explicitly on fresh Installations.
+
+1. Finish any [channel transition](#envoy-channel-egress). Install a controller
+   compatible with converted policies. [Qualify both images](../../testing/postgresql.md#released-controller-compatibility)
+   and supply `--controller-compatibility-results FILE` even without `iam`.
+2. Back up the database and startup inputs. Compare configured Roles with live policy.
+   In [candidate settings](production-upgrade.md#include-reviewed-settings)
+   and source templates, append `agent:interact` once, last, to every
+   `iam.roles[].permissions` list containing `agent:operate`, including unused
+   and Owner Roles. Preserve other settings. External IAM providers
+   must migrate grants and denies before reopening.
+3. Freeze writes and [upgrade](production-upgrade.md). If upgrading manually,
+   compare files, stop old writers, verify history and set each new
+   process's `OCC_INSTALLATION_CHECKSUM` to the reviewed file's SHA-256 digest.
+4. Verify unchanged bindings, matching chat grants and equally scoped denies.
+   Copied deny IDs use `restriction_interact_` plus the original UTF-8 ID's
+   SHA-256 hex digest. If startup rejects policy, correct the file and
+   resume with recorded evidence. Never repeat conversion after
+   independent policy changes.
+5. Before reopening, verify owner and peer access, denials and both chat
+   paths after restart. Native administrators retain browser chat. Older controllers
+   cannot enforce chat revocation. Recover with a compatible controller or
+   restore matching backups while writes remain frozen.
+
 ## Required audit receipts
 
 Earlier audited releases required a committed access record for each Agent
@@ -34,6 +61,34 @@ settings change and can complete these checks.
    directory selected by the operator profile if applicable. Preserve upgrade evidence.
 4. Verify the setting and a successful receipt on every serving API replica
    before reopening reads. A rendered chart alone cannot establish enforcement.
+
+## OpenShell cluster exclusions
+
+The first controller that accepts
+[`network.excludedCidrs`](../../reference/drivers/kubernetes-compute/configuration.md#network)
+also requires it for the bundled OpenShell Sandbox. The installed controller
+refuses the key, so a [separate Installation change](production-installation-changes.md)
+cannot add it first. Without the key, preflight stops with `REQUIRED` on
+`/drivers/compute/configuration/network/excludedCidrs` while both writers serve.
+
+1. Copy the Installation as in [Include reviewed settings](production-upgrade.md#include-reviewed-settings).
+2. In the copy, set `drivers.compute.configuration.network.excludedCidrs` to
+   the Pod, Service and node ranges of the cluster.
+3. Pass the copy with `--candidate-installation` to plan, preflight and apply.
+
+The upgrade accepts the new key together with the other supported candidate
+changes. It refuses the candidate when the baseline has `network.excludedCidrs`
+or `runtime.channelEgress.excludedCidrs`. OpenShell uses the channel list, so
+that upgrade needs no candidate. To change existing exclusions, follow the
+[reference](../../reference/drivers/kubernetes-compute/configuration.md#network).
+
+After apply replaces the Installation Secret data, the installed controller
+cannot start with it. Before an [image-only return](production-upgrade-recovery.md#reconcile-helm-and-migration)
+to that controller, restore the Secret key from `before-live-installation.yaml`
+in the evidence directory and the `--installation` file from `before-installation.yaml`.
+
+This candidate does not carry a Strands Box Installation, which must also
+replace `policy.network` with reviewed `policy.networkPolicies`.
 
 ## Envoy channel egress
 

@@ -116,7 +116,13 @@ The Sandbox and runtime Provider names derive from the Agent ID. Stop and
 revision retirement retain the Sandbox and its storage. Replacement updates
 runtime material, policy and workload while stopped. Each update checks the
 resource version and verifies the result. OCE starts the Sandbox after readback
-matches and reports it ready after OpenShell loads the latest policy.
+matches and waits for OpenShell to load the latest policy. If the supervisor
+changes during a [credential readiness check](../../flows/credential-source-lifecycle.md#3-prepare-credential-delivery),
+activation waits for a fresh check. A Provider that still identifies a different
+process fails deployment. If a credential renewal changes a Provider or the
+Provider environment during the check, OCE checks again and a running Agent
+keeps its runtime. A failure that OpenShell reports for the new Provider
+environment still fails deployment.
 Final Agent deletion removes the Sandbox and runtime Provider.
 
 After a Sandbox Driver or OpenShell Backend configuration change, Stop,

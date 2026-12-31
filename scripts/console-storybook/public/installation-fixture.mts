@@ -23,6 +23,7 @@ type InstallationScenario = {
   sandboxDriverUnavailable?: boolean;
   deviceAuthorization?: true;
   dedicatedModelDelivery?: "direct" | "interceptor" | "proxy" | null;
+  savedModelProviders?: boolean;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: NonNullable<
@@ -279,6 +280,9 @@ export function installationFixture(
           }),
       ...(scenario.deviceAuthorization ? { deviceAuthorization: true } : {}),
       ...(dedicatedModelDelivery ? { dedicatedModelDelivery } : {}),
+      ...(dedicatedModelDelivery === "proxy" && scenario.savedModelProviders !== false
+        ? { savedModelProviders: true }
+        : {}),
       ...(modelCredentialSourcePresets ? { modelCredentialSourcePresets } : {}),
       pluginCatalogs: scenario.pluginCatalogs ?? installationPluginCatalogs(scenario),
     },

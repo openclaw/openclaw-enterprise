@@ -1,4 +1,5 @@
 import type {
+  DiscoverAgentModelsBody,
   DiscoverAgentPluginDetailsBody,
   DiscoverAgentPluginsBody,
   DiscoverSavedAgentPluginDetailsBody,
@@ -12,6 +13,7 @@ import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
 import { ResourceStateConflictError, type OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { listMcpToolNames } from "../connections/mcp-tool-discovery.ts";
+import { listProviderModels } from "../connections/model-discovery.ts";
 import type { createPluginMarketplace } from "../plugin-marketplace.ts";
 import { jsonPointer } from "./error-details.ts";
 import { cappedPath, failure } from "./errors.ts";
@@ -255,11 +257,12 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
     namespaceId,
   }: DiscoveryHandlerInput): Promise<boolean> {
     if (operation.operationId === "discoverAgentModels") {
-      const models = await controller.discoverAgentModels(context.actorId, namespaceId, {
-        provider: body?.provider as string,
-        authMethod: body?.authMethod as "api_key" | "codex_pat",
-        apiKey: body?.apiKey as string,
-      });
+      const models = await controller.discoverAgentModels(
+        context.actorId,
+        namespaceId,
+        request.body as DiscoverAgentModelsBody,
+        listProviderModels,
+      );
       reply.header("cache-control", "no-store");
       reply.send({ data: models, meta: { requestId: request.id } });
       return true;

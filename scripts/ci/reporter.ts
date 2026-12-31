@@ -788,7 +788,7 @@ function location(
 export default async function* jsonLinesReporter(
   source: AsyncIterable<ReporterEvent> | Iterable<ReporterEvent>,
 ): AsyncGenerator<string> {
-  const recordCoverage = recordsCoverage(process.env.GITHUB_WORKFLOW);
+  const recordCoverage = recordsCoverage(process.env);
   const output = outputTail();
   const root = process.cwd();
   let upstreamEntry = join(root, upstreamOutageCase.entry);

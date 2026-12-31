@@ -102,9 +102,8 @@ async function getAgentCallerPermissions({
       update,
       deploy,
       operate,
+      interact,
       remove,
-      // Native admin UI access authorizes Agent administer on the exact Agent, so the console
-      // skips its audited probe for a caller without it.
       administer,
       configurationUpdate,
       configurationRead,
@@ -116,6 +115,7 @@ async function getAgentCallerPermissions({
       callerMay(actorId, "update", target),
       callerMay(actorId, "deploy", target),
       callerMay(actorId, "operate", target),
+      callerMay(actorId, "interact", target),
       callerMay(actorId, "delete", target),
       callerMay(actorId, "administer", target),
       callerMay(actorId, "update", configuration),
@@ -190,6 +190,7 @@ async function getAgentCallerPermissions({
     update,
     deploy,
     operate,
+    interact,
     delete: remove,
     administer,
     configurationUpdate,

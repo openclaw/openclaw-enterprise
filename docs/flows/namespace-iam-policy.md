@@ -1,7 +1,7 @@
 ---
 created: "2026-09-20"
-updated: "2026-12-14"
-last_updated_session: "authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed"
+updated: "2026-12-22 21:59"
+last_updated_session: "authoring-run/13277f5d-79f7-4d5e-b0aa-59beb0b07557"
 ---
 
 # Namespace IAM Policy Flow
@@ -43,9 +43,10 @@ graph TD
   D --> H["API returns policy metadata"]
   G -->|COMMIT validates held session| H
   G -->|held session expired| X
-  M["Startup applies the iam configuration"] --> P["IAM Driver writes configured Roles, Groups, and Group bindings"]
+  M["Startup checks configured policy"] -->|accepted| P["IAM Driver writes Roles, Groups and bindings"]
+  M -->|migration mismatch| MH["Roll back and stop startup"]
   N["Caller creates a resource in an existing Namespace or deploys an Agent"] --> AC["OCC authorizes the exact operation under the Namespace lock"]
-  AC --> O["OCC writes the Owner binding or missing Agent operate grants"]
+  AC --> O["OCC writes the Owner binding<br/>or missing Source grants"]
   P --> Q["Commit policy before delivering audit events"]
   O --> Q
 ```
@@ -188,16 +189,20 @@ selected account, session, and policy writers join the same protocol.
 
 See [Default users](../reference/authorization/default-users.md).
 
-- **Configured policy.** At startup and after bootstrap, `applyIAMConfiguration`
-  takes the exclusive IAM lock. `configuredPolicy` derives `role_config_`,
-  `group_config_`, and `binding_config_` rows from `iam`. The Driver compares
-  them with `listConfiguredPolicy`. It creates missing rows, updates Roles and
-  removes unlisted rows unless a binding still uses a Role. `createNamespace`
-  fills gaps for its Namespace. `auditConfiguredPolicy` records each change.
-- **Membership.** The `createAuthAccount` route adds
-  `controller.defaultUserGroupIds` to the account seed and its audit event as
-  `groupIds`. `insertNativeIAMPrincipal` takes the IAM configuration lock shared
-  and inserts each membership with the account.
+- **Configured policy.** `applyIAMConfiguration` locks IAM exclusively at
+  startup and after bootstrap. Clearing `installation.agent_interact_pending`
+  with `consumeAgentInteractCheck` requires `configuredPolicy` to match the
+  migrated `listConfiguredPolicy`. A mismatch rolls back the transaction,
+  including the flag. Later startups can revoke `interact` independently.
+  The Driver inserts missing `iam` rows, updates Roles and removes unlisted
+  rows. A binding that still uses an unlisted Role or local Group blocks
+  startup. [SCIM-owned Groups](./scim-provisioning.md) keep their rosters
+  after revocation. `createNamespace` fills gaps. `auditConfiguredPolicy`
+  records changes.
+- **Membership.** `createAuthAccount` records `controller.defaultUserGroupIds`
+  as `groupIds` in the account seed and audit event. `insertNativeIAMPrincipal`
+  inserts these memberships with the account under a shared IAM configuration
+  lock.
 - **Authority fence.** `performFenced` runs each session request inside
   `controller.withAuthorityFence`. The four Namespace Role and AccessBinding
   mutations, the create paths below, and `deployAgentWithAuthorization` call
@@ -226,8 +231,8 @@ See [Default users](../reference/authorization/default-users.md).
   `createServiceAccount` call `bindCreator` in the insert transaction.
   With `ownerRole`, Driver support for `createOwnerBinding`, and no `authorize`
   override, `createOCCBinding` writes `binding_owner_<resource-id>`.
-  `auditBinding` records `reason: "creator"`. Namespace ownership precedes
-  and authorizes default Preset creation.
+  The Role determines chat access. `auditBinding` records `reason: "creator"`.
+  Namespace ownership authorizes default Preset creation.
 - **Guided provisioning.** `apps/controller/src/worker.ts` passes Installation IAM settings.
   In `packages/occ/src/agent-provisioning-worker.ts`, `processAgentProvisioningConfiguration`
   calls `bindCreator` for the requester's Agent and Configuration. `auditAgentOperateGrant`
@@ -288,6 +293,8 @@ See [Default users](../reference/authorization/default-users.md).
 
 ## Changelog
 
+- 2026-12-22 21:59: Trace SCIM grant revocation. (authoring-run/13277f5d-79f7-4d5e-b0aa-59beb0b07557 - abb2c254be772cd07fdfdd248cbd2bc01a771f40)
+- 2026-12-16 15:07: Trace the first startup check and Owner chat grants. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
 - 2026-12-14 18:49: Trace provisioning grant audits. (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 2045b64290ef1b771bd5530ed88b718d414086b0)
 - 2026-12-14 23:41: Trace filtered AccessBinding and Role lists. (authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98 - f4ba5878a0c0fa407e3a2e3a8121f9e51833e489)
 - 2026-12-07 17:57: Trace guided provisioning ownership. (authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727 - f9e56ddfbc479f0226ec50f346a19062371cff90)

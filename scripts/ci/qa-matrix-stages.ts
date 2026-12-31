@@ -61,6 +61,15 @@ export function matrixStages(podman: boolean) {
       "vault-gateway-startup-credentials",
       [{ stage: gateway, path: selectors["vault-gateway-startup-credentials"].scenario }],
     ],
+    [
+      "teams",
+      [
+        {
+          stage: "Teams credential refusal preserves the serving Agent",
+          path: selectors.teams.scenario,
+        },
+      ],
+    ],
   ]);
   return { features, chat, gateway };
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import type { V1Pod } from "@kubernetes/client-node";
+import type { V1Pod } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
 import { createQaAgent } from "./qa-installation.mjs";
 import { protectedText } from "./qa-secrets.ts";

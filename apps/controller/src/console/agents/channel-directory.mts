@@ -8,24 +8,48 @@ import { createRequestTurns, type RequestInTurn } from "../request-turns.mjs";
 import { notIncluded } from "./access-reasons.mjs";
 import { namedRefusal, namespacePath } from "./list.mjs";
 
-const USER_ID = /^[UW][A-Z0-9]{1,31}$/;
-const CHANNEL_ID = /^[CG][A-Z0-9]{1,31}$/;
 const PAGE_SIZE = 5;
-type DirectoryKind = ChannelDirectoryLookupInput["kind"];
+export type DirectoryKind = ChannelDirectoryLookupInput["kind"];
 type Candidate = ChannelDirectoryResult["candidates"][number];
 type Workspace = { workspaceId: string; workspaceName?: string | undefined };
+/** The exact ID a value names, and the workspace it is qualified with, if any. */
+export type DirectoryTarget = { id: string; teamId?: string };
+/** The Credential Source a lookup reads, with the provider's nonsecret lookup fields. */
+export type DirectoryLookup = { sourceId: string; context?: Readonly<Record<string, string>> };
 
-export interface SlackDirectoryContext {
+export interface ChannelDirectoryContext {
   namespaceId: string;
   request(path: string, options?: RequestOptions & { readOnly?: true }): Promise<unknown>;
   isCurrent(): boolean;
   onExpired(): void;
 }
 
+/** What differs between channel providers; the field and its lookups are shared. */
+export interface ChannelDirectoryProvider {
+  id: "slack" | "msteams";
+  name: string;
+  /** The Credential Source a lookup reads, as a denial names it. */
+  source: string;
+  /** What to provide before name search can run. */
+  setupHint: string;
+  /** The settings a refused (INVALID_REQUEST) lookup names. */
+  lookupInputs: string;
+  /** Wording for the API's CHANNEL_DIRECTORY_* codes. */
+  reasons: Readonly<Record<string, string>>;
+  /** The exact ID a selected value names for name lookup, or null. */
+  target(value: string, kind: DirectoryKind): DirectoryTarget | null;
+  /** Whether typed text can be selected as an exact ID. */
+  isExactId(value: string, kind: DirectoryKind): boolean;
+  /** A typed exact ID to look up by ID instead of by name. */
+  exactQuery?(query: string, kind: DirectoryKind): DirectoryTarget | null;
+  describe(candidate: Candidate, kind: DirectoryKind): { title: string; handle?: string };
+}
+
 interface DirectoryOptions {
-  context: SlackDirectoryContext;
+  context: ChannelDirectoryContext;
+  provider: ChannelDirectoryProvider;
   kind: DirectoryKind;
-  getSourceId(): string | null | undefined;
+  lookupInput(): DirectoryLookup | null;
   agentId?: string | undefined;
   configurationId?: string | undefined;
 }
@@ -40,23 +64,26 @@ interface NameState {
   error?: string;
 }
 
-const nameLookupCache = new WeakMap<
-  SlackDirectoryContext,
-  Map<string, Promise<ChannelDirectoryResult>>
->();
+const scopeOf = (lookup: DirectoryLookup | null) => JSON.stringify(lookup);
 
 // Both search and name resolution are reads, including when the view tracks POST as a mutation.
 function lookup(
-  context: SlackDirectoryContext,
-  body: { sourceId: string; kind: DirectoryKind; agentId?: string; configurationId?: string } & (
-    { ids: string[] } | { query?: string; cursor?: string }
-  ),
+  { context, provider, kind, agentId, configurationId }: DirectoryOptions,
+  input: DirectoryLookup,
+  selection: { ids: string[] } | { query?: string; cursor?: string },
   signal?: AbortSignal,
 ) {
   return context.request(`${namespacePath(context.namespaceId)}/channel-directory/lookup`, {
     method: "POST",
     readOnly: true,
-    body: { ...body, provider: "slack" },
+    body: {
+      ...input,
+      provider: provider.id,
+      kind,
+      ...selection,
+      ...(agentId ? { agentId } : {}),
+      ...(configurationId ? { configurationId } : {}),
+    },
     ...(signal ? { signal } : {}),
   }) as Promise<ChannelDirectoryResult>;
 }
@@ -65,136 +92,93 @@ function lookup(
 // produce an audited denial for every field. Once it succeeds, the other lookups can run together;
 // a refusal answers waiting lookups for that Source without sending them. A later lookup retries
 // once none are pending, and a lookup from a stale view is never sent.
-interface NameLookupTurns {
+interface NameLookups {
   inTurn: RequestInTurn;
   refusals: Map<string, unknown>;
+  // Shares one request between fields showing the same IDs; cleared once it settles.
+  pending: Map<string, Promise<ChannelDirectoryResult>>;
 }
-const nameLookupTurns = new WeakMap<SlackDirectoryContext, NameLookupTurns>();
-function nameLookupInTurn(
-  context: SlackDirectoryContext,
-  scope: string,
-  send: () => Promise<ChannelDirectoryResult>,
-) {
-  let turns = nameLookupTurns.get(context);
-  if (!turns) {
+const nameLookups = new WeakMap<ChannelDirectoryContext, NameLookups>();
+function lookupNames(options: DirectoryOptions, input: DirectoryLookup, ids: string[]) {
+  const { context, kind, agentId, configurationId } = options;
+  let lookups = nameLookups.get(context);
+  if (!lookups) {
     const refusals = new Map<string, unknown>();
-    turns = { inTurn: createRequestTurns(() => refusals.clear()), refusals };
-    nameLookupTurns.set(context, turns);
+    lookups = { inTurn: createRequestTurns(() => refusals.clear()), refusals, pending: new Map() };
+    nameLookups.set(context, lookups);
   }
-  const { refusals } = turns;
-  return turns.inTurn(() => {
-    if (refusals.has(scope)) {
-      return Promise.reject(refusals.get(scope));
+  const { inTurn, refusals, pending } = lookups;
+  const owner = [agentId ?? null, configurationId ?? null];
+  const key = JSON.stringify([input, kind, ...owner, [...ids].sort()]);
+  const shared = pending.get(key);
+  if (shared) {
+    return shared;
+  }
+  const refusal = JSON.stringify([input.sourceId, ...owner]);
+  const request = inTurn(() => {
+    if (refusals.has(refusal)) {
+      return Promise.reject(refusals.get(refusal));
     }
     if (!context.isCurrent()) {
       return Promise.reject(new Error("The view is no longer shown."));
     }
-    return send().catch((cause: unknown) => {
+    return lookup(options, input, { ids }).catch((cause: unknown) => {
       if (requestFailure(cause).status === 403) {
-        refusals.set(scope, cause);
+        refusals.set(refusal, cause);
       }
       throw cause;
     });
   });
+  pending.set(key, request);
+  const clear = () => pending.delete(key);
+  request.then(clear, clear);
+  return request;
 }
 
-export function isSlackId(value: string, kind: DirectoryKind) {
-  return (kind === "users" ? USER_ID : CHANNEL_ID).test(value);
-}
-
-export function isSlackConfigTarget(value: string, kind: DirectoryKind) {
-  const qualified = /^team:(T[A-Z0-9]+):(user|channel):([A-Z][A-Z0-9]+)$/.exec(value);
-  if (qualified) {
-    return (
-      qualified[2] === (kind === "users" ? "user" : "channel") &&
-      (kind === "users" ? /^[BUW][A-Z0-9]+$/ : /^[CDG][A-Z0-9]+$/).test(qualified[3]!)
-    );
-  }
-  return kind === "users"
-    ? /^(?:(?:user|slack):)?[BUW][A-Z0-9]+$/.test(value) || /^<@[BUW][A-Z0-9]+>$/.test(value)
-    : /^(?:channel:)?[CDG][A-Z0-9]+$/.test(value);
-}
-
-function directoryTarget(
-  value: string,
-  kind: DirectoryKind,
-): { id: string; teamId?: string } | null {
-  const qualified = /^team:(T[A-Z0-9]+):(user|channel):([A-Z][A-Z0-9]+)$/i.exec(value);
-  if (qualified) {
-    const id = qualified[3]!.toUpperCase();
-    return qualified[2]!.toLowerCase() === (kind === "users" ? "user" : "channel") &&
-      isSlackId(id, kind)
-      ? { id, teamId: qualified[1]!.toUpperCase() }
-      : null;
-  }
-  const unqualified =
-    kind === "users"
-      ? (/^(?:(?:user|slack):)?([UW][A-Z0-9]+)$/i.exec(value) ??
-        /^<@([UW][A-Z0-9]+)>$/i.exec(value))
-      : /^(?:channel:)?([CG][A-Z0-9]+)$/i.exec(value);
-  const id = unqualified?.[1]?.toUpperCase();
-  return id && isSlackId(id, kind) ? { id } : null;
-}
-
-function searchTarget(value: string, kind: DirectoryKind) {
-  // Bare Slack IDs are canonical uppercase; native saved targets may use older casings.
-  if (value.length >= 8 && isSlackId(value, kind)) {
-    return directoryTarget(value, kind);
-  }
-  return /^(?:team:|user:|slack:|channel:|<@)/i.test(value) ? directoryTarget(value, kind) : null;
-}
-
-export function matchesSlackDirectoryCandidate(
-  value: string,
-  kind: DirectoryKind,
-  candidate: Pick<Candidate, "id"> & Workspace,
-) {
-  const target = directoryTarget(value, kind);
-  return target?.id === candidate.id && (!target.teamId || target.teamId === candidate.workspaceId);
-}
-
-function lookupError(error: ReturnType<typeof requestFailure>, cause: unknown) {
-  const reasons: Record<string, string> = {
-    CHANNEL_DIRECTORY_CREDENTIALS_REJECTED:
-      "The selected Credential Source is not a usable Slack bot token. Check the selected Credential Source.",
-    CHANNEL_DIRECTORY_MISSING_SCOPE:
-      "The Slack bot token needs users:read for people and channel read scopes for channels.",
-    CHANNEL_DIRECTORY_RATE_LIMITED: "Slack rate limited the directory. Try again shortly.",
-    CHANNEL_DIRECTORY_UNAVAILABLE: "Slack directory is unavailable. Try again shortly.",
-    CHANNEL_DIRECTORY_INVALID_RESPONSE: "Slack returned an unexpected directory response.",
-  };
-  const reason = error.code ? reasons[error.code] : undefined;
+/** One message for each lookup failure; providers supply only their CHANNEL_DIRECTORY_* wording. */
+function lookupError(provider: ChannelDirectoryProvider, cause: unknown) {
+  const error = requestFailure(cause);
   if (error.status === 403) {
     // The API checks Source operate and the target Agent or Configuration grant, so show its
     // exact named denial when available.
     return (
-      namedRefusal("Slack lookup", cause) ??
+      namedRefusal(`${provider.name} lookup`, cause) ??
       notIncluded(
-        "looking up Slack people and channels with the selected Slack bot Credential Source",
+        `looking up ${provider.name} people and channels with the selected ${provider.source}`,
         "Credential Source operate on it",
       )
     );
   }
+  // OCC has no Channel Driver for this provider.
   if (error.status === 501) {
-    return "Slack directory lookup is unavailable. Ask your operator to configure the API channel directory proxy, or enter exact IDs.";
+    return `${provider.name} directory lookup is not enabled for this installation. Enter exact IDs.`;
   }
   if ((error.status === 404 || error.status === 409) && error.serverMessage) {
     return error.serverMessage;
   }
+  if (error.code === "INVALID_REQUEST") {
+    return `Check the ${provider.lookupInputs}, then search again.`;
+  }
+  const reason = error.code ? provider.reasons[error.code] : undefined;
   return (
-    reason ?? (cause instanceof Error ? cause.message : "Slack directory could not be loaded.")
+    reason ??
+    (cause instanceof Error ? cause.message : `${provider.name} directory could not be loaded.`)
   );
 }
 
+function matchesCandidate(
+  provider: ChannelDirectoryProvider,
+  value: string,
+  kind: DirectoryKind,
+  candidate: Pick<Candidate, "id"> & Workspace,
+) {
+  const target = provider.target(value, kind);
+  return target?.id === candidate.id && (!target.teamId || target.teamId === candidate.workspaceId);
+}
+
 // Names are a transient view of exact IDs; the selected Credential Source remains the authority for lookup.
-export function createSlackNameResolver({
-  context,
-  kind,
-  getSourceId,
-  agentId,
-  configurationId,
-  onUpdate,
-}: DirectoryOptions & { onUpdate(state: NameState): void }) {
+function createNameResolver(options: DirectoryOptions & { onUpdate(state: NameState): void }) {
+  const { context, lookupInput, onUpdate } = options;
   let generation = 0;
   const invalidate = () => {
     generation += 1;
@@ -202,55 +186,21 @@ export function createSlackNameResolver({
   };
   const refresh = async (ids: readonly string[]) => {
     const active = ++generation;
-    const sourceId = getSourceId();
-    const uniqueIds = [...new Set(ids.filter((id) => isSlackId(id, kind)))];
+    const input = lookupInput();
+    const uniqueIds = [...new Set(ids)];
     const requestedIds = uniqueIds.slice(0, 20);
     const truncated = uniqueIds.length > requestedIds.length;
-    onUpdate({ names: new Map(), truncated, loading: Boolean(sourceId && requestedIds.length) });
-    if (!sourceId || requestedIds.length === 0) {
+    onUpdate({ names: new Map(), truncated, loading: Boolean(input && requestedIds.length) });
+    if (!input || requestedIds.length === 0) {
       return;
     }
     try {
-      let cache = nameLookupCache.get(context);
-      if (!cache) {
-        cache = new Map();
-        nameLookupCache.set(context, cache);
-      }
-      const key = JSON.stringify([
-        sourceId,
-        kind,
-        agentId ?? null,
-        configurationId ?? null,
-        [...requestedIds].sort(),
-      ]);
-      let request = cache.get(key);
-      if (!request) {
-        if (cache.size >= 100) {
-          cache.delete(cache.keys().next().value!);
-        }
-        request = nameLookupInTurn(
-          context,
-          JSON.stringify([sourceId, agentId ?? null, configurationId ?? null]),
-          () =>
-            lookup(context, {
-              sourceId,
-              kind,
-              ids: requestedIds,
-              ...(agentId ? { agentId } : {}),
-              ...(configurationId ? { configurationId } : {}),
-            }),
-        );
-        cache.set(key, request);
-        // Share simultaneous fields, then reread the Source for later views of the same ID.
-        const clear = () => {
-          if (cache.get(key) === request) {
-            cache.delete(key);
-          }
-        };
-        request.then(clear, clear);
-      }
-      const page = await request;
-      if (!context.isCurrent() || active !== generation || getSourceId() !== sourceId) {
+      const page = await lookupNames(options, input, requestedIds);
+      if (
+        !context.isCurrent() ||
+        active !== generation ||
+        scopeOf(lookupInput()) !== scopeOf(input)
+      ) {
         return;
       }
       const names = new Map(
@@ -269,36 +219,40 @@ export function createSlackNameResolver({
       if (!context.isCurrent() || active !== generation) {
         return;
       }
-      const error = requestFailure(cause);
-      if (error.status === 401) {
+      if (requestFailure(cause).status === 401) {
         context.onExpired();
         return;
       }
-      onUpdate({ names: new Map(), truncated, error: lookupError(error, cause) });
+      onUpdate({ names: new Map(), truncated, error: lookupError(options.provider, cause) });
     }
   };
   return { refresh, invalidate };
 }
 
+export type ChannelDirectoryField = ReturnType<typeof createChannelDirectoryField>;
+
 // The committed control holds IDs; search text never becomes configuration by itself.
-export function createSlackDirectoryField({
-  context,
-  kind,
-  getSourceId,
-  agentId,
-  configurationId,
-  control,
-  label,
-  qualifyUsers = false,
-  lazyNames = false,
-  onWorkspace,
-}: DirectoryOptions & {
-  control: HTMLInputElement;
-  label: string;
-  qualifyUsers?: boolean;
-  lazyNames?: boolean;
-  onWorkspace?(page: Workspace | null): void;
-}) {
+export function createChannelDirectoryField(
+  options: DirectoryOptions & {
+    control: HTMLInputElement;
+    label: string;
+    /** Slack approvers: save workspace-qualified user selectors and show names only. */
+    qualifyUsers?: boolean;
+    lazyNames?: boolean;
+    onWorkspace?(page: Workspace | null): void;
+  },
+) {
+  const {
+    context,
+    provider,
+    kind,
+    lookupInput,
+    control,
+    label,
+    qualifyUsers = false,
+    lazyNames = false,
+    onWorkspace,
+  } = options;
   control.type = "hidden";
   const search = element("input", {
     id: `${control.id}-search`,
@@ -315,14 +269,14 @@ export function createSlackDirectoryField({
         ? "Search channels or paste IDs…"
         : "Search people or paste IDs…",
   });
-  const chips = element("div", { className: "slack-directory-chips" });
+  const chips = element("div", { className: "channel-directory-chips" });
   const nameStatus = element("p", { className: "hint", role: "status" });
-  const workspace = element("p", { className: "hint slack-directory-workspace" });
+  const workspace = element("p", { className: "hint channel-directory-workspace" });
   const status = element("p", { className: "hint", role: "status" });
   const errorText = statusBlock("danger", null, null);
   const results = element("div", {
     id: `${control.id}-results`,
-    className: "slack-directory-results",
+    className: "channel-directory-results",
     role: "listbox",
     "aria-label": `${label} results`,
     "aria-multiselectable": "true",
@@ -349,13 +303,13 @@ export function createSlackDirectoryField({
   const next = button("Next page", () => changePage(pageIndex + 1));
   const pagination = element(
     "div",
-    { className: "slack-directory-pagination", hidden: true },
+    { className: "channel-directory-pagination", hidden: true },
     previous,
     next,
   );
   const panel = element(
     "div",
-    { className: "slack-directory-panel", hidden: true },
+    { className: "channel-directory-panel", hidden: true },
     addExact,
     status,
     errorText,
@@ -365,17 +319,17 @@ export function createSlackDirectoryField({
   const searchLabel = element("label", { for: search.id }, label);
   const field = element(
     "div",
-    { className: "slack-directory-field" },
+    { className: "channel-directory-field" },
     searchLabel,
     control,
-    element("div", { className: "slack-directory-input" }, chips, search),
+    element("div", { className: "channel-directory-input" }, chips, search),
     panel,
     workspace,
     nameStatus,
   );
   let nameState: NameState = { names: new Map() };
   let namesActive = !lazyNames;
-  let boundSourceId = getSourceId();
+  let boundScope = scopeOf(lookupInput());
   let workspaceIdentity: string | null = null;
   let renderedIds: readonly string[] = [];
   let generation = 0;
@@ -403,9 +357,16 @@ export function createSlackDirectoryField({
   const validManual = (id: string) =>
     qualifyUsers
       ? /^(?:[UW][A-Z0-9]{1,31}|team:T[A-Z0-9]{1,31}:user:[UW][A-Z0-9]{1,31})$/.test(id)
-      : isSlackConfigTarget(id, kind);
-  const current = (active: number, sourceId: string) =>
-    !panel.hidden && context.isCurrent() && active === generation && getSourceId() === sourceId;
+      : provider.isExactId(id, kind);
+  const current = (active: number, scope: string) =>
+    !panel.hidden &&
+    context.isCurrent() &&
+    active === generation &&
+    scopeOf(lookupInput()) === scope;
+  const chipName = (candidate: Candidate) => {
+    const { title, handle } = provider.describe(candidate, kind);
+    return handle ? `${title} (${handle})` : title;
+  };
 
   function updateWorkspace(page: Workspace) {
     if (workspaceIdentity && workspaceIdentity !== page.workspaceId) {
@@ -453,19 +414,14 @@ export function createSlackDirectoryField({
     renderChips(
       ids,
       ids.map((id, index) => {
-        const target = directoryTarget(id, kind);
+        const target = provider.target(id, kind);
         const candidate =
           target && (!target.teamId || target.teamId === nameState.workspaceId)
             ? nameState.names.get(target.id)
             : null;
         let name = id;
         if (candidate) {
-          name =
-            kind === "channels"
-              ? `#${candidate.name}`
-              : candidate.displayName
-                ? `${candidate.displayName} (@${candidate.name})`
-                : `@${candidate.name}`;
+          name = chipName(candidate);
         } else {
           resolvingNames ||= nameState.loading === true;
           if (qualifyUsers) {
@@ -480,7 +436,7 @@ export function createSlackDirectoryField({
         return element(
           "span",
           {
-            className: "slack-directory-chip",
+            className: "channel-directory-chip",
             "data-value": id,
             ...(qualifyUsers ? {} : { title: id }),
           },
@@ -497,7 +453,7 @@ export function createSlackDirectoryField({
       close();
     }
     const mismatched = ids.some((id) => {
-      const target = directoryTarget(id, kind);
+      const target = provider.target(id, kind);
       return target?.teamId && nameState.workspaceId && target.teamId !== nameState.workspaceId;
     });
     nameStatus.textContent = nameState.error
@@ -506,19 +462,15 @@ export function createSlackDirectoryField({
         ? "Resolving saved names…"
         : mismatched
           ? "Some saved selections belong to another workspace."
-          : !getSourceId()
-            ? "Select a Slack bot token Credential Source to search by name. You can still paste exact IDs."
+          : !lookupInput()
+            ? provider.setupHint
             : "";
     if (nameState.truncated) {
       nameStatus.textContent += " Name lookup includes the first 20 selections.";
     }
   }
-  const resolver = createSlackNameResolver({
-    context,
-    kind,
-    getSourceId,
-    agentId,
-    configurationId,
+  const resolver = createNameResolver({
+    ...options,
     onUpdate: (state) => {
       // A limited lookup cannot update names it did not request. Never carry names across workspaces.
       if (
@@ -543,9 +495,12 @@ export function createSlackDirectoryField({
       renderValues();
     },
   });
+  // Rereads names for the current IDs; a changed Source or lookup context also drops what the
+  // previous one showed.
   function refresh() {
-    if (boundSourceId !== getSourceId()) {
-      boundSourceId = getSourceId();
+    const scope = scopeOf(lookupInput());
+    if (boundScope !== scope) {
+      boundScope = scope;
       renderedIds = [];
       nameState = { names: new Map() };
       workspaceIdentity = null;
@@ -557,7 +512,7 @@ export function createSlackDirectoryField({
     if (namesActive) {
       void resolver.refresh(
         values()
-          .map((id) => directoryTarget(id, kind)?.id)
+          .map((id) => provider.target(id, kind)?.id)
           .filter((id) => id !== undefined),
       );
     }
@@ -574,15 +529,15 @@ export function createSlackDirectoryField({
     if (!ids.length || !ids.every(validManual)) {
       errorText.textContent = qualifyUsers
         ? "Enter Slack user IDs such as U123 or full selectors such as team:T123:user:U456."
-        : "Choose a search result or paste exact Slack IDs, separated by commas or spaces.";
+        : `Choose a search result or paste exact ${provider.name} IDs, separated by commas or spaces.`;
       return;
     }
     if (
       qualifyUsers &&
-      boundSourceId === getSourceId() &&
+      boundScope === scopeOf(lookupInput()) &&
       workspaceIdentity &&
       ids.some((id) => {
-        const teamId = directoryTarget(id, kind)?.teamId;
+        const teamId = provider.target(id, kind)?.teamId;
         return teamId && teamId !== workspaceIdentity;
       })
     ) {
@@ -608,7 +563,7 @@ export function createSlackDirectoryField({
     }
     search.focus();
     commit(
-      selected.some((value) => matchesSlackDirectoryCandidate(value, kind, candidate))
+      selected.some((value) => matchesCandidate(provider, value, kind, candidate))
         ? selected
         : [...selected, id],
     );
@@ -627,9 +582,9 @@ export function createSlackDirectoryField({
     addExact.hidden = !ids.length || !ids.every(validManual);
     addExact.textContent =
       ids.length > 1 ? `Add ${ids.length} exact IDs` : `Add ${ids[0] || "exact ID"}`;
-    status.textContent = getSourceId()
-      ? "Searching Slack directory…"
-      : "Select a Slack bot token Credential Source to search by name. You can still paste exact IDs.";
+    status.textContent = lookupInput()
+      ? `Searching ${provider.name} directory…`
+      : provider.setupHint;
     query = search.value.trim();
     pages = [];
     pageIndex = 0;
@@ -649,13 +604,14 @@ export function createSlackDirectoryField({
     active.scrollIntoView({ block: "nearest" });
   }
   async function load(index: number, activateFirst = false): Promise<void> {
-    const sourceId = getSourceId();
-    if (!sourceId || (index >= pages.length && pages.length > 0 && !nextCursor)) {
+    const input = lookupInput();
+    if (!input || (index >= pages.length && pages.length > 0 && !nextCursor)) {
       return;
     }
     cancelSearch();
+    const scope = scopeOf(input);
     const searchWorkspace = workspaceIdentity;
-    const exactTarget = searchAsName ? null : searchTarget(query, kind);
+    const exactTarget = searchAsName ? null : (provider.exactQuery?.(query, kind) ?? null);
     const active = generation;
     activeOption = -1;
     search.removeAttribute("aria-activedescendant");
@@ -663,7 +619,7 @@ export function createSlackDirectoryField({
     next.disabled = true;
     results.replaceChildren();
     pagination.hidden = true;
-    status.textContent = "Searching Slack directory…";
+    status.textContent = `Searching ${provider.name} directory…`;
     errorText.textContent = "";
     try {
       let page = pages[index];
@@ -671,41 +627,26 @@ export function createSlackDirectoryField({
         requestController = new AbortController();
         const signal = requestController.signal;
         const requestPage = (selection: { ids: string[] } | { query?: string; cursor?: string }) =>
-          lookup(
-            context,
-            {
-              sourceId,
-              kind,
-              ...selection,
-              ...(agentId ? { agentId } : {}),
-              ...(configurationId ? { configurationId } : {}),
-            },
-            signal,
-          );
+          lookup(options, input, selection, signal);
         let searchedAsName = exactTarget === null;
         page = await requestPage(
           exactTarget
             ? { ids: [exactTarget.id] }
             : { ...(query ? { query } : {}), ...(nextCursor ? { cursor: nextCursor } : {}) },
         );
-        if (
-          exactTarget &&
-          query.length >= 8 &&
-          isSlackId(query, kind) &&
-          page.candidates.length === 0 &&
-          current(active, sourceId)
-        ) {
+        // A bare ID can also be a name: search by name when no candidate has that ID.
+        if (exactTarget?.id === query && page.candidates.length === 0 && current(active, scope)) {
           const exactWorkspaceId = page.workspaceId;
           page = await requestPage({ query });
           if (page.workspaceId !== exactWorkspaceId) {
-            if (current(active, sourceId)) {
-              status.textContent = "The Slack bot workspace changed. Search again.";
+            if (current(active, scope)) {
+              status.textContent = `The ${provider.name} workspace changed. Search again.`;
             }
             return;
           }
           searchedAsName = true;
         }
-        if (!current(active, sourceId)) {
+        if (!current(active, scope)) {
           return;
         }
         if (
@@ -717,12 +658,14 @@ export function createSlackDirectoryField({
           return startSearch(activateFirst);
         }
         if (index > 0 && workspaceIdentity && workspaceIdentity !== page.workspaceId) {
-          status.textContent = "The Slack bot workspace changed. Search again.";
+          status.textContent = `The ${provider.name} workspace changed. Search again.`;
           return;
         }
         searchAsName = searchedAsName;
         nextCursor = page.nextCursor ?? null;
-        const candidates = page.candidates.filter((candidate) => isSlackId(candidate.id, kind));
+        const candidates = page.candidates.filter(
+          (candidate) => provider.target(candidate.id, kind)?.id === candidate.id,
+        );
         // Keep every match from the provider batch before following its continuation cursor.
         // An empty batch still gets a page so a sparse search can continue explicitly.
         for (let offset = 0; offset < Math.max(candidates.length, 1); offset += PAGE_SIZE) {
@@ -738,25 +681,15 @@ export function createSlackDirectoryField({
       results.replaceChildren(
         ...candidates.map((candidate, index) => {
           const selected = values().some((id) =>
-            matchesSlackDirectoryCandidate(id, kind, {
-              ...candidate,
-              workspaceId: page.workspaceId,
-            }),
+            matchesCandidate(provider, id, kind, { ...candidate, workspaceId: page.workspaceId }),
           );
+          const { title, handle } = provider.describe(candidate, kind);
           return button(
             element(
               "span",
               {},
-              element(
-                "strong",
-                {},
-                kind === "channels"
-                  ? `#${candidate.name}`
-                  : candidate.displayName || candidate.name,
-              ),
-              kind === "users"
-                ? element("span", { className: "hint" }, `@${candidate.name}`)
-                : null,
+              element("strong", {}, title),
+              handle ? element("span", { className: "hint" }, handle) : null,
               qualifyUsers ? null : element("code", {}, candidate.id),
               selected ? element("span", {}, "Selected") : null,
             ),
@@ -766,7 +699,7 @@ export function createSlackDirectoryField({
               role: "option",
               "aria-selected": String(selected),
               tabindex: "-1",
-              className: "slack-directory-result",
+              className: "channel-directory-result",
             },
           );
         }),
@@ -785,18 +718,21 @@ export function createSlackDirectoryField({
       previous.disabled = index === 0;
       next.disabled = !hasNext;
     } catch (cause) {
-      if (!current(active, sourceId)) {
+      if (!current(active, scope)) {
         return;
       }
-      const error = requestFailure(cause);
-      if (error.status === 401) {
+      if (requestFailure(cause).status === 401) {
         context.onExpired();
         return;
       }
-      errorText.textContent = lookupError(error, cause);
+      errorText.textContent = lookupError(provider, cause);
       status.textContent = "You can still add an exact ID above.";
     }
   }
+  // Focus stays in the search box, which names the active option. A pointer press in the panel
+  // would otherwise move focus, and Safari, which does not focus clicked buttons, would close the
+  // panel before the click lands.
+  panel.addEventListener("mousedown", (event) => event.preventDefault());
   search.addEventListener("focus", () => {
     if (panel.hidden) {
       void startSearch();
@@ -878,7 +814,7 @@ export function createSlackDirectoryField({
   control.addEventListener("change", refresh);
   refresh();
   return Object.assign(field, {
-    isCurrent: () => context.isCurrent() && boundSourceId === getSourceId(),
+    isCurrent: () => context.isCurrent() && boundScope === scopeOf(lookupInput()),
     setLabel(value: string) {
       searchLabel.textContent = value;
       search.setAttribute("aria-label", value);

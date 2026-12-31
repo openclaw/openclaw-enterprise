@@ -25,6 +25,16 @@ export function openClawRuntime(
   return { manifest };
 }
 
+export function extensionListing(...ids: string[]) {
+  const plugins = ids.map((id) => ({
+    id,
+    origin: "config",
+    rootDir: "/runtime-state/extensions/" + id,
+    source: "/runtime-state/extensions/" + id + "/index.mjs",
+  }));
+  return { status: 0, stdout: JSON.stringify({ plugins }), stderr: "" };
+}
+
 export function installedPluginResponses(): SpawnResponse[] {
   return [
     { status: 0, stdout: "", stderr: "" },

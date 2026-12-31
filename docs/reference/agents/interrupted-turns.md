@@ -129,12 +129,13 @@ Agent's state and find out what ran.
 ## Native enforcement and limits
 
 Native OpenClaw checks session identity, the original requester's current
-permissions, and explicit cancellation before it continues a turn. A graceful
-Gateway shutdown saves the requester's sign-in for this check. If the Gateway
-process dies before it can save that information for a direct Codex chat,
-OpenClaw refuses to resume the turn. The chat explains that it could not check
-the requester's permissions. Check the workspace and any external effects
-before you send a new message. A remote command can still finish.
+permissions, and explicit cancellation before it continues a turn. The Gateway
+can save the requester's sign-in when it accepts eligible task and dashboard
+messages or during graceful shutdown. If a direct Codex chat has no saved
+requester after a crash, OpenClaw refuses to resume the turn. The chat explains
+that OpenClaw could not check the requester's permissions. Check the workspace
+and any external effects before you send a new message. A remote command can
+still finish.
 
 OCE leaves the optional restart scope unset. OpenClaw applies its normal
 recovery rules to new work.

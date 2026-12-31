@@ -4,7 +4,7 @@ rfc: index.md
 
 # Bootstrap and use the first Agent
 
-[Decision](index.md) · [Migration plan](../../plans/20261130-integration-test-strategy.md) · [Other prepared cases](routing.md)
+[Decision](index.md) · [Migration plan](../../plans/20261130-integration-test-strategy/index.md) · [Other prepared cases](routing.md)
 
 Select the four new paths only for an approved release, an explicit regression
 check or a manual request. Keep existing [`full-integ` cases](merge.md#selection-tags)

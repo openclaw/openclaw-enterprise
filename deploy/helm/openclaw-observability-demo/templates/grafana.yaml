@@ -19,6 +19,14 @@ data:
         access: proxy
         url: http://{{ include "demo.serviceName" (dict "root" . "component" "loki") }}:3100
         editable: false
+      {{- if .Values.tracing.enabled }}
+      - name: OCE Agent traces
+        uid: oce-tempo
+        type: tempo
+        access: proxy
+        url: http://{{ include "demo.serviceName" (dict "root" . "component" "tempo") }}:3200
+        editable: false
+      {{- end }}
   dashboards.yaml: |
     apiVersion: 1
     providers:
@@ -34,7 +42,12 @@ metadata:
   name: {{ .Release.Name }}-dashboards
 data:
   overview.json: |
-    {{- .Files.Get "files/overview-dashboard.json" | nindent 4 }}
+    {{- $overview := .Files.Get "files/overview-dashboard.json" | fromJson }}
+    {{- if .Values.tracing.enabled }}
+    {{- $options := (index $overview.panels 0).options }}
+    {{- $_ := set $options "content" (printf "%s\n- [Agent traces](./explore) — choose **OCE Agent traces** to inspect a turn." $options.content) }}
+    {{- end }}
+    {{- $overview | toPrettyJson | nindent 4 }}
   metrics.json: |
     {{- .Files.Get "files/dashboard.json" | nindent 4 }}
   logs.json: |

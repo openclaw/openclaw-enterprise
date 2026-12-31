@@ -11,7 +11,7 @@ import { VaultSecretDriver } from "../../apps/controller/src/drivers/secret/vaul
 import { readTestVaultConfiguration } from "../helpers/vault-configuration.ts";
 import { withIndependentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 
@@ -164,7 +164,7 @@ test(
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         store,
         controller.resolveConnectionClient.bind(controller),
@@ -181,10 +181,7 @@ test(
           };
         },
         undefined,
-        "api",
-        false,
-        undefined,
-        withIndependentComputeAbortSignal,
+        { runRenewal: withIndependentComputeAbortSignal },
       ),
     );
     controller.registerDriver(owner);

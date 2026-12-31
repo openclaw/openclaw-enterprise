@@ -135,8 +135,15 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
           ),
         );
         const eligible = new Map<string, CredentialSourceReference>();
-        for (const { sourceRef } of deployment?.bindings ?? []) {
-          if (sourceRef.namespaceId === namespace.id && !withdrawn.has(sourceRef.id)) {
+        for (const { sourceRef, consumer } of deployment?.bindings ?? []) {
+          const usesRepositoryLoan =
+            consumer.kind === "repository" &&
+            revisionCredentialSourceSnapshot(revision, sourceRef.id)?.sourceType === "static";
+          if (
+            !usesRepositoryLoan &&
+            sourceRef.namespaceId === namespace.id &&
+            !withdrawn.has(sourceRef.id)
+          ) {
             eligible.set(sourceRef.id, sourceRef);
           }
         }

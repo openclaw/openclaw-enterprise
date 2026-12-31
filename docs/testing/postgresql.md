@@ -296,18 +296,14 @@ control, use the candidate image in both roles.
 This proves the source metadata remains readable. The test stores credentials
 in memory and cannot establish credential recovery, renewal or provider access.
 
-A second case tests configured IAM policy activation independently of saved
-connections. It keeps the same administrator session reading the same Namespace
-before migration and after SQL completes, then starts the candidate with the
-[Default users policy](../reference/authorization.md). The candidate writes its
-configured Installation Group binding through the startup controller method,
-before serving requests.
-Both versions must still authorize the administrator, and a newly provisioned
-member must read the configured Namespace and be denied in another Namespace.
-The released controller must also restart and authorize the same read. The case
-records each phase and reports `qualified: true` only after every assertion and
-controller cleanup succeeds. A refused old read or startup is a compatibility
-failure, not an acceptable outcome. Run only this case with
+The configured IAM case exercises the same administrator session before SQL,
+after SQL, after [Default users](../reference/authorization.md) activation and
+after restart. For [migration 0163](../guides/deploy/one-off-upgrades.md#agent-chat-permissions),
+start with the old Owner Role and a scoped deny. Verify both administrator and
+Owner grants, the copied deny and worker activity. Check member access in one
+Namespace and denial in another. The old restart skips reconciliation. Test
+stale startup files separately with `postgres-production-wireup.test.ts`.
+All checks and cleanup must pass for `qualified: true`. Select this case with
 `--test-name-pattern='Released controller remains usable after configured IAM activation'`.
 
 This is database/API compatibility proof with passive Compute and Secret test

@@ -29,6 +29,14 @@ type NamespaceRule = { path: "/namespaces" } & (
     }
   | {
       method: "POST";
+      delayMs: number;
+      status?: never;
+      code?: never;
+      hold?: never;
+      data?: never;
+    }
+  | {
+      method: "POST";
       hold: true;
       status?: never;
       code?: never;
@@ -86,8 +94,8 @@ export const namespacesScenarios = {
     namespaceRechecks: ["ready"],
     description: "Find a readable Namespace in a long list and return to it from Agents.",
     steps: [
-      "Enter TEAM 22 in Search Namespaces. Check that only Team 22 is visible. Clear search, then paste an ID from a row to find it.",
-      "Enter a name that has no match. Check the no-match message, then use Clear search to show all rows.",
+      "Enter TEAM 22 in Search Namespaces. Check that only Team 22 is visible. Select Clear search inside the field, then paste an ID from a row to find it.",
+      "Enter a name that has no match. Check the no-match message, then select Clear search. The readable rows return and Search Namespaces has focus.",
       "Focus Team 22 and press Enter. Go Back and check that Team 22 is focused and visible.",
       "At phone width, repeat the search and use Clear search. Scroll to check the Ready and Provisioning badges.",
     ],
@@ -173,7 +181,7 @@ export const namespacesScenarios = {
       { click: "Delete Namespace" },
     ],
     description:
-      "The pending write blocks dismissal and navigation. Its timeout requires a status read before another attempt.",
+      "The spinner appears beside Deleting… while the request blocks dismissal and navigation. The dialog closes when the simulated response confirms that cleanup started.",
   },
   namespaceDeleteUnknown: {
     group: "Pages/Namespaces",
@@ -301,6 +309,18 @@ export const namespacesScenarios = {
       "A name-only dialog uses the shared field and modal patterns. No credentials or infrastructure configuration are required in this form.",
     steps: [
       "Enter a unique name and create. Inspect the provisioning explanation, then select Done to see the new Namespace or Open Agents to use it.",
+    ],
+  },
+  namespaceCreateWithProgress: {
+    group: "Pages/Namespaces",
+    name: "Namespace creation progress",
+    path: "/console/namespaces",
+    rules: [{ path: "/namespaces", method: "POST", delayMs: 4_500 }],
+    description:
+      "Create a Namespace to see the spinner while the request runs. The response confirms that setup started.",
+    steps: [
+      "Select Create Namespace, enter Support, and submit. Check the spinner beside Creating… on the disabled button.",
+      "Wait for the success dialog and select Done. The new row shows Provisioning with a spinner. Ready rows have no spinner.",
     ],
   },
   namespaceCreateMobile: {

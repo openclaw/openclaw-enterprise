@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 
-import { createReadyComputeDriver } from "../helpers/development.ts";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import type { ModelDiscoveryFixture } from "./secret-api.test.ts";
 
@@ -14,18 +12,8 @@ export function registerModelDiscoveryCases({
   responseError,
   grantRole,
 }: ModelDiscoveryFixture) {
-  function createModelDiscoveryFixture() {
-    const native = createTestKubernetesComputeDriver("compute-model-discovery");
-    return createFixture({
-      computeDriver: {
-        ...createReadyComputeDriver("compute-secret-api"),
-        discoverHarnessModels: native.discoverHarnessModels,
-      },
-    });
-  }
-
   test("Agent model discovery uses native provider APIs without creating platform resources", async (t) => {
-    const fixture = await createModelDiscoveryFixture();
+    const fixture = await createFixture();
     const create = t.mock.method(fixture.secretDriver, "create");
     const namespace = await bootstrapNamespace(fixture);
     const apiKey = `model-discovery-key-${randomUUID()}`;
@@ -145,7 +133,7 @@ export function registerModelDiscoveryCases({
 
   test("OpenAI API-key model discovery excludes models whose shutdown date has arrived", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2030-04-15T23:59:59Z") });
-    const fixture = await createModelDiscoveryFixture();
+    const fixture = await createFixture();
     const namespace = await bootstrapNamespace(fixture);
     // OpenAI's optional shutdown_date is a calendar date, independent of model age or ID.
     t.mock.method(globalThis, "fetch", async () =>
@@ -175,7 +163,7 @@ export function registerModelDiscoveryCases({
   });
 
   test("Codex service-account discovery returns visible models when the catalog omits priority", async (t) => {
-    const fixture = await createModelDiscoveryFixture();
+    const fixture = await createFixture();
     const namespace = await bootstrapNamespace(fixture);
     // The operator catalog command lists visibility "list" and does not read priority.
     // A hidden row is not part of that list. The shipped models API is the entry.
@@ -221,7 +209,7 @@ export function registerModelDiscoveryCases({
   });
 
   test("Service account token discovery rejects invalid identity without falling through to the API-key endpoint", async (t) => {
-    const fixture = await createModelDiscoveryFixture();
+    const fixture = await createFixture();
     const namespace = await bootstrapNamespace(fixture);
     for (const [response, expectedCode] of [
       [
@@ -258,7 +246,7 @@ export function registerModelDiscoveryCases({
   });
 
   test("Agent model discovery requires namespace Agent-create permission before provider I/O", async (t) => {
-    const fixture = await createModelDiscoveryFixture();
+    const fixture = await createFixture();
     const namespace = await bootstrapNamespace(fixture);
     const { principal: reader, app: readerApp } = await fixture.createPrincipal("model-reader");
     grantRole(fixture.state, reader.id, {
@@ -297,28 +285,8 @@ export function registerModelDiscoveryCases({
     assert.equal(transport.mock.callCount(), 1);
   });
 
-  test("Agent model discovery reports unsupported Compute Drivers without contacting a provider", async (t) => {
-    const fixture = await createFixture();
-    const namespace = await bootstrapNamespace(fixture);
-    const transport = t.mock.method(globalThis, "fetch", async () => Response.json({ data: [] }));
-    const result = await request(fixture.app, "POST", `/namespaces/${namespace.id}/agents/models`, {
-      body: {
-        provider: "openai",
-        authMethod: "api_key",
-        apiKey: `unsupported-key-${randomUUID()}`,
-      },
-    });
-    assert.equal(result.status, 501);
-    assert.equal(responseError(result).code, "NOT_IMPLEMENTED");
-    assert.equal(
-      responseError(result).message,
-      "Model discovery is unavailable. Enter a model ID manually.",
-    );
-    assert.equal(transport.mock.callCount(), 0);
-  });
-
   test("Agent model discovery bounds and redacts provider failures", async (t) => {
-    const fixture = await createModelDiscoveryFixture();
+    const fixture = await createFixture();
     const namespace = await bootstrapNamespace(fixture);
     const apiKey = `private-discovery-key-${randomUUID()}`;
     const upstreamDetail = `private-upstream-detail-${randomUUID()}`;

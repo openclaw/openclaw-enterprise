@@ -134,12 +134,42 @@ export function createAuthRouteSchemas() {
 
   function serviceKey(operation: AuthOperation, namespaceIdPattern: string) {
     const creating = operation.method === "POST";
-    const issuedKey = closedObject(["id", "servicePrincipalId", "name", "expiresAt", "key"], {
+    const key = closedObject(["id", "servicePrincipalId", "name", "expiresAt"], {
       id: { type: "string" },
       servicePrincipalId: { type: "string" },
       namespaceId: { type: "string" },
       name: { type: "string" },
       expiresAt: { type: "string", format: "date-time" },
+    });
+    const target = {
+      servicePrincipalId: boundedIdentifier(),
+      namespaceId: { type: "string", pattern: namespaceIdPattern },
+    };
+    if (operation.method === "GET") {
+      return {
+        ...installationAdminMetadata(
+          operation,
+          "Requires a session or Installation-scoped service key with administer on the Installation. With no query, reports whether the selected IAM Driver supports service key management. To list stored key metadata, name an existing non-Agent ServicePrincipal and its exact Namespace, if scoped. The caller must hold every IAM grant of that ServicePrincipal. Each page returns up to 50 records with no credential values. Pass nextCursor as cursor with the same ServicePrincipal and Namespace to continue.",
+          "session_or_service_key",
+        ),
+        querystring: closedObject([], {
+          ...target,
+          cursor: boundedIdentifier(),
+        }),
+        response: {
+          ...responses(
+            closedObject(["available", "keys"], {
+              available: { type: "boolean" },
+              keys: { type: "array", items: key },
+              nextCursor: boundedIdentifier(),
+            }),
+          ),
+          ...resourceErrors(),
+        },
+      };
+    }
+    const issuedKey = closedObject([...key.required, "key"], {
+      ...key.properties,
       key: { type: "string" },
     });
     return {
@@ -153,8 +183,7 @@ export function createAuthRouteSchemas() {
       ...(creating
         ? {
             body: closedObject(["servicePrincipalId", "name"], {
-              servicePrincipalId: boundedIdentifier(),
-              namespaceId: { type: "string", pattern: namespaceIdPattern },
+              ...target,
               name: {
                 type: "string",
                 minLength: 1,

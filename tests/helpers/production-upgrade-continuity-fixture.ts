@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -651,6 +652,112 @@ export function registerUpgradeContinuityTests({
       ],
     };
   }
+
+  test("Agent chat grants change only during a qualified migration and its recorded resume", async (t) => {
+    const profile = (permissions: string[]) => ({
+      ownerRole: "owner",
+      roles: [{ id: "owner", permissions }],
+    });
+    const migration = (pending: boolean) => ({
+      migration: {
+        phase: "Succeeded",
+        log:
+          JSON.stringify({
+            event: "migration.checked",
+            history: pending ? "preAgentInteract" : "completed",
+            ...(pending && { agentInteractPending: true }),
+          }) + "\n",
+      },
+    });
+    const prepare = async (context: TestContext, pending: boolean) => {
+      const f = await fixture(context, { controllerOnly: true });
+      const baseline = join(f.directory, "installation.json");
+      const original = asRecord(JSON.parse(await readFile(baseline, "utf8")));
+      assert.ok(original);
+      const installed = JSON.stringify({ ...original, iam: profile(["agent:operate"]) });
+      const candidate = join(f.directory, "reviewed.json");
+      const converted = JSON.stringify({
+        ...original,
+        iam: profile(["agent:operate", "agent:interact"]),
+      });
+      const receipt = join(f.directory, "reader-compatibility.json");
+      await writeFile(baseline, installed);
+      await writeFile(candidate, converted, { mode: 0o600 });
+      await writeFile(receipt, JSON.stringify(controllerCompatibilityResults()), { mode: 0o600 });
+      const stateFile = join(f.directory, "state.json");
+      // Select the same baseline for the operator and the installed Secret.
+      const state = await f.state();
+      const secret = asRecord(asRecord(state.secret)?.data);
+      assert.ok(secret);
+      secret["installation.yaml"] = Buffer.from(installed).toString("base64");
+      state.preflightResults = migration(pending);
+      await writeFile(stateFile, JSON.stringify(state));
+      const review = ["--controller-compatibility-results", receipt];
+      const input = ["--candidate-installation", candidate];
+      return { f, review, input, stateFile, baseline, converted, installed };
+    };
+
+    await t.test("bind the mounted bytes when only stored Roles need conversion", async (t) => {
+      const f = await fixture(t, { controllerOnly: true });
+      const path = join(f.directory, "installation.json");
+      const mounted = await readFile(path, "utf8");
+      await writeFile(path, mounted + "\n");
+      const receipt = join(f.directory, "compatibility.json");
+      await writeFile(receipt, JSON.stringify(controllerCompatibilityResults()));
+      const state = await f.state();
+      state.preflightResults = migration(true);
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+      await f.run("--controller-compatibility-results", receipt);
+      assert.equal((await f.state()).checksum, createHash("sha256").update(mounted).digest("hex"));
+      assert.equal(await f.readEvidence("candidate-installation.yaml"), mounted);
+      assert.ok(!(await f.events()).includes("secret-replaced"));
+    });
+
+    await t.test("preserve an operations-only Role after a later revocation", async (t) => {
+      const { f, baseline, installed } = await prepare(t, false);
+      await f.run();
+      assert.equal(await readFile(baseline, "utf8"), installed);
+    });
+    for (const [name, pending, includeReview, includeCandidate, message] of [
+      ["missing reader proof", true, false, true, /--controller-compatibility-results/],
+      ["missing Owner permission", true, true, false, /agent:interact/],
+      ["repeat conversion after revocation", false, true, true, /migration is not pending/],
+    ] as const) {
+      await t.test(name, async (t) => {
+        const { f, review, input, baseline, installed } = await prepare(t, pending);
+        await assert.rejects(
+          f.run(...(includeReview ? review : []), ...(includeCandidate ? input : [])),
+          message,
+        );
+        assert.equal((await f.state()).api, 1);
+        assert.equal((await f.state()).worker, 1);
+        assert.equal(await readFile(baseline, "utf8"), installed);
+        assert.equal(existsSync(join(f.evidence, "prepared")), false);
+      });
+    }
+
+    await t.test("resume the reviewed cutover when SQL has already committed", async (t) => {
+      const { f, review, input, baseline, stateFile, converted } = await prepare(t, true);
+      await f.failNext("reject-helm-submission");
+      await assert.rejects(f.run(...review, ...input), injectedFault);
+      assert.equal(await readFile(baseline, "utf8"), converted);
+      const after = await f.state();
+      after.preflightResults = migration(false);
+      await writeFile(stateFile, JSON.stringify(after));
+      const resume = [...review, ...input, "--resume", "--migration-history-checked"];
+      // A finished SQL check can only resume with the original, intact cutover evidence.
+      const marker = join(f.evidence, "agent-interact-cutover");
+      const saved = await readFile(marker);
+      await rm(marker);
+      await assert.rejects(f.run(...resume), /prepared upgrade evidence changed/);
+      await writeFile(marker, saved, { mode: 0o600 });
+      await f.run(...resume);
+      assert.equal(await readFile(baseline, "utf8"), converted);
+      assert.equal((await f.state()).api, 1);
+      assert.equal((await f.state()).worker, 1);
+      assert.equal((await f.events()).filter((event) => event === "migration").length, 1);
+    });
+  });
 
   test("controller compatibility warns about unsupported released migration history during preflight", async (t) => {
     const f = await fixture(t, { controllerOnly: true });

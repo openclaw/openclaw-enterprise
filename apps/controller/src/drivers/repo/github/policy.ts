@@ -209,6 +209,7 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
         ...(selected &&
           selectedGrants && {
             requiresNetworkPolicy: selected.requiresNetworkPolicy,
+            ...(selected.credentialSource && { credentialSourceId: selected.credentialSource }),
             selectedRepositoryNetworkGrants: selectedGrants,
             ...(selected.nativeGit && {
               nativeGit: selected.nativeGit,

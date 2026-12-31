@@ -16,10 +16,16 @@ Enter to open. Use the keyboard, not the mouse.
    and focus moves to it.
 5. Press End, then Tab and Shift+Tab. Focus returns to the selected tab, not
    the one the arrows last reached.
-6. Narrow the frame to phone width. The strip scrolls sideways. Its right edge
-   fades while more tabs are past it, and after scrolling to the end only the
-   left edge fades. Press End: the focused tab scrolls into view clear of the
-   fade, and stays in view if you resize again.
+6. Narrow the frame to phone width. The strip scrolls sideways. Both edges can
+   show a scroll cue while tabs remain past each side. After scrolling to the
+   end only the left edge shows a cue; after scrolling to the start only the
+   right edge shows a cue. Press End: the focused tab scrolls into view clear
+   of the cue, and stays in view if you resize again.
+
+Open **Pages / Agent detail / Phone tab overflow**. The selected **Logs** tab
+starts near the end. Both cues can be visible on entry while **Access** remains
+clipped on the right. Scroll both ways and check that each cue disappears at
+its edge.
 
 ## Keep Refresh in view when deployment fails
 

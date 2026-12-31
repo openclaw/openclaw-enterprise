@@ -29,10 +29,11 @@ identities containing `@`, so such variants would share one grant.
 >   `identityScopes`. Review the Configuration and redeploy each affected running
 >   Agent with the change. Identity grants can also authorize linked channel identities.
 > - For [OCC browser access](#occ-browser-delegation), withdraw both effective
->   permissions on the Agent, `administer` and `operate`. Check direct and Group
+>   permissions on the Agent, `administer` and `interact`. Check direct and Group
 >   [bindings](../../authorization.md#access-bindings-and-groups) on this Agent
 >   and across its Namespace or Installation. Removing `administer` alone can
->   leave chat available.
+>   leave chat available. Removing `interact` also withdraws [HTTP chat](../../agent-http-chat.md).
+>   Removing `operate` leaves both chat paths unchanged.
 >
 > Withdrawal does not delete saved personal model accounts or clear existing
 > sessions' account selections. Revoke credentials with the provider when their

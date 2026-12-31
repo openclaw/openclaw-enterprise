@@ -303,6 +303,47 @@ test("Installation startup validates the optional external observability URL", a
   await checkExternalObservabilityUrl(t, startupInputs);
 });
 
+test("Installation startup enables traces only with an approved private receiver", async (t) => {
+  const configuration = installation();
+  const path = await fixture(t, configuration);
+  const environment = { OCC_CONFIG_PATH: path };
+  const load = async (tracing) => {
+    await writeFile(path, JSON.stringify({ ...configuration, observability: { tracing } }));
+    return loadInstallationConfiguration({ mode: "production", environment });
+  };
+  const receiver = {
+    service: "otlp-ingest",
+    namespace: "telemetry",
+    port: 8443,
+    podLabels: { "app.kubernetes.io/component": "otlp" },
+  };
+  const settings = { enabled: true, sampleRate: 0.5, receiver };
+  assert.deepEqual((await load(settings)).installation.observability.tracing, {
+    sampleRate: 0.5,
+    receiver,
+  });
+  assert.equal(
+    (await load({ ...settings, enabled: false })).installation.observability.tracing,
+    undefined,
+  );
+  await assert.rejects(
+    load({ ...settings, sampleRate: 1.1 }),
+    /observability\.tracing\.sampleRate/,
+  );
+  await assert.rejects(
+    load({ ...settings, receiver: { ...receiver, podLabels: {} } }),
+    /receiver\.podLabels/,
+  );
+  await assert.rejects(
+    load({ ...settings, receiver: { ...receiver, service: "outside.test" } }),
+    /Service and Namespace names/,
+  );
+  await assert.rejects(
+    load({ ...settings, receiver: { ...receiver, caConfigMap: "private-ca" } }),
+    /mounted tracing\.caConfigMap/,
+  );
+});
+
 registerStartupDiagnosticsCases({ boot, fixture, readFile, settled });
 test("Installation startup declares native worker support only as a custom runtime image", async (t) => {
   await checkNativeWorkerSupport(t, startupInputs);

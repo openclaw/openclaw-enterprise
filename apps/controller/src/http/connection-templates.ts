@@ -1,8 +1,9 @@
 import { connectionCallbackPath } from "@openclaw-enterprise/occ";
-import type {
-  AuditEvent,
-  OccApiOperationId,
-  ConnectionTemplate,
+import {
+  isAuthorizationCodeTemplate,
+  type AuditEvent,
+  type OccApiOperationId,
+  type ConnectionTemplate,
 } from "@openclaw-enterprise/contracts";
 import type {
   CreateConnectionTemplateInput,
@@ -21,12 +22,18 @@ export function withConnectionCallback(
   publicOrigin: string | undefined,
 ): ConnectionTemplate {
   const version = template.current;
-  if (!publicOrigin || version.mode === "static" || !version.configured) {
+  if (!publicOrigin || !isAuthorizationCodeTemplate(version) || !version.oauthMetadata.configured) {
     return template;
   }
   return {
     ...template,
-    current: { ...version, redirectUri: publicOrigin + connectionCallbackPath(version) },
+    current: {
+      ...version,
+      oauthMetadata: {
+        ...version.oauthMetadata,
+        redirectUri: publicOrigin + connectionCallbackPath(version.oauthMetadata),
+      },
+    },
   };
 }
 

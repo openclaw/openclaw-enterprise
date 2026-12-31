@@ -52,7 +52,10 @@ export interface PlatformUnitOfWork extends PlatformReadView {
   readonly workspaceSetups: WorkspaceSetupRepository;
   readonly revisions: AgentRevisionRepository;
   readonly iamPolicy: Omit<IAMPolicyRepository, "listRoles" | "listAccessBindings"> &
-    PlatformReadView["iamPolicy"];
+    PlatformReadView["iamPolicy"] & {
+      /** Among the supplied IAM Groups, return the IDs whose roster SCIM still owns. */
+      scimLinkedGroupIds(groupIds: readonly string[]): Promise<readonly string[]>;
+    };
   readonly repositorySessions: RepositorySessionRepository;
   readonly provisioning: AgentProvisioningRepository;
   readonly audit: PlatformAuditRepository;
@@ -72,6 +75,7 @@ export function bindPlatformUnitOfWork(
     ]),
     installations: bindRepository(repositories.installations, lifetime, [
       ...platformReadMethods.installations,
+      "saveAgentSystemPrompt",
       "holdSandboxNetworkPolicyCeiling",
       "saveSandboxNetworkPolicyCeiling",
       "createInstallation",
@@ -79,6 +83,7 @@ export function bindPlatformUnitOfWork(
       "holdPrincipalAccount",
       "holdAuthenticationSession",
       "holdIAMConfiguration",
+      "consumeAgentInteractCheck",
       "holdCredentialProxyAdmission",
     ]),
     modelProviders: bindRepository(repositories.modelProviders, lifetime, [
@@ -166,6 +171,11 @@ export function bindPlatformUnitOfWork(
     ]),
     credentialSources: bindRepository(repositories.credentialSources, lifetime, [
       ...platformReadMethods.credentialSources,
+      "beginRepositoryTokenWrite",
+      "settleRepositoryTokenWrite",
+      "confirmRepositoryTokenCopy",
+      "deferRepositoryTokenRetirement",
+      "retireRepositoryTokenCopy",
       "requestOAuthRevocation",
       "confirmOAuthRevocation",
       "lockCredentialSource",
@@ -203,6 +213,7 @@ export function bindPlatformUnitOfWork(
       ...(typeof repositories.agents.hasDeletedAgent === "function"
         ? ["hasDeletedAgent" as const]
         : []),
+      "savePlatformState",
       "recordPredecessorReplacement",
       "createAgent",
       "lockAgent",
@@ -228,6 +239,7 @@ export function bindPlatformUnitOfWork(
       "deleteConfiguredRole",
       "createConfiguredGroup",
       "deleteConfiguredGroup",
+      "scimLinkedGroupIds",
       "createOCCBinding",
       "deleteConfiguredBinding",
     ]),

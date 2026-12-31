@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { waitUntil } from "./wait-for.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
+import { scimOperatorSettings } from "../../apps/controller/src/auth/configuration.ts";
 import {
   clientAddressConfiguration,
   humanLoginConfiguration,
@@ -80,6 +81,7 @@ export const defaultInstallSettings = Object.freeze({
   OCC_AUTH_SECRET: secretRef("occ-auth", "secret"),
   OCC_AUTH_BASE_URL: consoleOrigin,
   OCC_AGENT_NATIVE_ADMIN_ENABLED: "true",
+  OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED: "false",
   OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.oce.example.internal",
   OCC_GATEWAY_API_KEY_PATH: gatewayApiKeyPath,
 });
@@ -116,6 +118,7 @@ export function googleUpgradeSettings(recoveryUserId, allowedDomains = []) {
       : { OCC_AUTH_GOOGLE_ALLOWED_DOMAINS: allowedDomains.join(",") }),
     OCC_AUTH_RECOVERY_USER_ID: recoveryUserId,
     OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+    OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED: "false",
     OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.oce.example.internal",
     OCC_GATEWAY_API_KEY_PATH: gatewayApiKeyPath,
   });
@@ -169,6 +172,7 @@ export function oidcUpgradeSettings(recoveryUserId, issuer = fixtureOidcIssuer, 
     ...(extra.displayName === undefined ? {} : { OCC_AUTH_OIDC_DISPLAY_NAME: extra.displayName }),
     OCC_AUTH_RECOVERY_USER_ID: recoveryUserId,
     OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+    OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED: "false",
     OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.oce.example.internal",
     OCC_GATEWAY_API_KEY_PATH: gatewayApiKeyPath,
   });
@@ -258,12 +262,7 @@ export async function productionSignInConfiguration(
     databaseUrl,
     authSecret,
     authBaseURL,
-    ...(environment.OCC_SCIM_SOURCE === undefined
-      ? {}
-      : { scimSource: environment.OCC_SCIM_SOURCE }),
-    ...(environment.OCC_SCIM_BASE_URL === undefined
-      ? {}
-      : { scimBaseURL: environment.OCC_SCIM_BASE_URL }),
+    ...scimOperatorSettings(environment),
     ...(environment.OCC_GATEWAY_API_KEY_PATH === undefined ? {} : { gatewayApiKeyPath: keyFile }),
     ...humanLogin,
     ...(clientAddress === undefined ? {} : { clientAddress }),

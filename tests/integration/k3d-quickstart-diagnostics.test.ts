@@ -261,12 +261,16 @@ test(
       ].join("\n"),
       { mode: 0o600 },
     );
-    const result = spawnSync("bash", [wrapper, "browser-recall"], {
-      cwd: new URL("../../", import.meta.url),
-      env: { ...process.env, RUNNER_TEMP: directory, RUN_DIR: run },
-      encoding: "utf8",
-      timeout: 30_000,
-    });
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/ci/hosted-test.ts", "k3d-quickstart", "browser-recall"],
+      {
+        cwd: new URL("../../", import.meta.url),
+        env: { ...process.env, RUNNER_TEMP: directory, RUN_DIR: run },
+        encoding: "utf8",
+        timeout: 30_000,
+      },
+    );
     assert.equal(result.error, undefined);
     assert.equal(result.status, 1);
     const published = result.stdout + result.stderr;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
-import { discoverHarnessModels } from "../../apps/controller/src/drivers/compute/model-discovery.ts";
+import { listProviderModels } from "../../apps/controller/src/connections/model-discovery.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 
 // The operator catalog command for this same Codex URL keeps every visibility "list"
@@ -13,7 +13,7 @@ async function discoverCodex(t: TestContext, models: readonly unknown[]) {
   ];
   const fetchPage: typeof fetch = async () => Response.json(pages.shift());
   t.mock.method(globalThis, "fetch", fetchPage);
-  return discoverHarnessModels({
+  return listProviderModels({
     provider: "openai",
     authMethod: "codex_pat",
     apiKey: "at-fixture-token",

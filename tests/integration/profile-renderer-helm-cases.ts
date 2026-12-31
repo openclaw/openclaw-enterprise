@@ -16,6 +16,7 @@ import {
 } from "./profile-renderer-inputs.ts";
 import {
   helmSkip,
+  renderedApiEnvironment,
   renderedProfileRouting,
   loadYaml,
   helmTemplate,
@@ -134,6 +135,26 @@ export function registerHelmCases(): void {
 
       const originalManifests = helmTemplate(original);
       const changedManifests = helmTemplate(changed);
+      const environment = {
+        OCC_CHART_GATEWAY_ROUTING: renderedProfileRouting(changedManifests),
+        OCC_INSTALLATION_CHECKSUM: renderedApiEnvironment(
+          changedManifests,
+          "OCC_INSTALLATION_CHECKSUM",
+        ),
+        OCC_CONFIG_PATH: join(changed.directory, "installation.yaml"),
+      };
+      assert.ok(await loadInstallationConfiguration({ mode: "production", environment }));
+      // A stale Secret can contain valid YAML. It must fail before policy reconciliation.
+      await assert.rejects(
+        loadInstallationConfiguration({
+          mode: "production",
+          environment: {
+            ...environment,
+            OCC_CONFIG_PATH: join(original.directory, "installation.yaml"),
+          },
+        }),
+        /does not match OCC_INSTALLATION_CHECKSUM/,
+      );
       for (const component of ["api", "worker"]) {
         assert.notEqual(
           deploymentChecksum(originalManifests, component),

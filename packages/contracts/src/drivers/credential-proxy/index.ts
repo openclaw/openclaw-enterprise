@@ -228,8 +228,10 @@ function validCredentialDeployment(
     const sourceType = sources.get(sourceRef.id);
     if (
       (consumer.kind === "repository"
-        ? sourceType !== "github-app-installation"
-        : sourceType !== "static" && sourceType !== "oauth2-refresh-token") ||
+        ? sourceType !== "github-app-installation" && sourceType !== "static"
+        : sourceType !== "static" &&
+          sourceType !== "oauth2-refresh-token" &&
+          sourceType !== "gcp-workload-identity") ||
       bindings.has(binding.bindingRef) ||
       environments.has(binding.projection.environment) ||
       validateInjectionRules(injectionPolicy.allowedRequests, "").length ||

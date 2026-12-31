@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: 2026-12-16
-last_updated_session: authoring-run/0559520f-ae4e-4d23-9b0f-0dce8dc1c045
+updated: 2026-12-18
+last_updated_session: authoring-run/a772afce-cca4-457f-8b3c-20bcccecc035
 ---
 
 # Managed static credential source custody flow
@@ -31,11 +31,12 @@ graph TD
   D -->|completion fails| E
   F -->|GET, list, policy PATCH| J["<b>OCC</b><br/>Read metadata or update unbound policy"]
   F -->|credential PATCH| G["<b>TokenService</b><br/>Commit new credential"]
-  G -->|after commit, if selected| L["<b>Credential Proxy</b><br/>Handle Source update"]
+  G -->|repository token| R["<b>Worker</b><br/>Renew per-revision Provider"]
+  G -->|other Source, Proxy selected| L["<b>Credential Proxy</b><br/>Handle Source update"]
   L -->|delivery fails| M["<b>Delivery failure</b><br/>New credential remains"]
   F -->|DELETE, unreferenced| K["<b>OCC</b><br/>Commit deleting and intent"]
-  K -->|Proxy selected| N["<b>Credential Proxy</b><br/>Retire delivery copy"]
-  K -->|no Proxy selected| H
+  K -->|other Source, Proxy selected| N["<b>Credential Proxy</b><br/>Retire delivery copy"]
+  K -->|Git copies retired or no Proxy selected| H
   N -->|success| H["<b>TokenService</b><br/>Remove Source and material"]
   N -->|failure, custody remains| I["<b>Retirement unconfirmed</b><br/>Retry if Source remains"]
   H -->|uncertain removal| I
@@ -132,6 +133,24 @@ the [Worker](../../apps/controller/src/worker.ts) checks the revision, grants
 and static Source around an operator read. Compute stages the value in the
 revision Secret. The Provider stays in OpenShell when Compute removes the copy.
 
+### 6. Loan and retire repository tokens
+
+`apps/controller/src/drivers/credential-proxy/openshell/driver.ts:pushRepositoryToken`
+
+Admission derives Git grants from the saved Agent selection and records one
+copy for its revision in PostgreSQL. The Worker checks the current selection,
+registry, Source and IAM before requesting a loan. The Proxy creates an inert
+Provider before it obtains a token. It records the write before sending the
+conditional update. OpenShell attaches the endpointless Provider to that
+revision and supplies a placeholder to the Sandbox.
+
+The renewal deadline comes from the authority check. Routine replacement commits
+in TokenService and the next Worker renewal reads the new value. When the result
+of a Provider write is unknown, the copy record blocks further writes and Source
+replacement or deletion. During retirement, the Proxy confirms the Provider is
+absent before it clears the record. TokenService removes custody after the
+registry reference and all delivery copies are gone.
+
 ## Debugging and Verification
 
 Run `node --test tests/integration/postgres-staged-agent-credential-binding.test.ts` with the [PostgreSQL test environment](../testing/postgresql.md#postgresql-test-environment). It exercises real Fastify routes, PostgreSQL application-role persistence, Native IAM, concrete TokenService custody, sanitized reads, updates, denial audit, retirement, and Agent draft binding. Source DELETE coverage uses the selected OpenShell Proxy and production gRPC client against a controlled loopback service. The Secret Driver's Kubernetes API transport is also controlled. This does not establish live Kubernetes storage, native OpenShell deletion, runtime delivery, or model execution.
@@ -151,6 +170,7 @@ See [Vault verification](../testing/vault.md) for custody, Gateway and Proxy che
 
 ## Changelog
 
+- 2026-12-18 11:49: Trace native OpenShell Git token custody and Provider writes. (authoring-run/a772afce-cca4-457f-8b3c-20bcccecc035 - a448eac9fd)
 - 2026-12-16 11:45: Trace failed OpenShell inventory during Source updates and retirement. (authoring-run/0559520f-ae4e-4d23-9b0f-0dce8dc1c045 - e8b43e25c284bffb9fd7d8e2f4d9d970a4cca667)
 
 - 2026-12-09 14:22: Trace native Vault version checks and the effect of a PostgreSQL rollback. (authoring-run/ed18f596-5f3e-40bf-aef6-6754e98a71cb - ca44c8f9f7b8a25e1d7696d0f6031f2d328222de)

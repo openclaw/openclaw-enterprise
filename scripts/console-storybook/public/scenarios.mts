@@ -922,11 +922,11 @@ const authoredScenarios = {
     group: "Pages/Agents",
     name: "No search matches",
     actions: [{ selector: 'input[type="search"]', value: "no-such-agent", focus: true }],
-    description: "Clear a search, browse Agent names and open a match with the keyboard.",
+    description: "Clear the Agent search and browse or open matches with the keyboard.",
     steps: [
-      "Press Enter. Stay on No matching Agents. Press Escape to restore the list.",
+      "Press Enter. Stay on No matching Agents. Tab to Clear search and press Enter. Check that the list returns and Search Agents has focus.",
       "Press Down twice to focus the second name, then Up to focus the first. Escape returns to search.",
-      "Type Research and press Enter to open Research assistant. Use browser Back. The query remains and the focused Agent name is visible.",
+      "Type Research and press Enter to open Research assistant. Use browser Back. The query and Clear search return, and the focused Agent name is visible.",
     ],
   } satisfies LocalScenario,
   agentsSearchRetry: {
@@ -1015,7 +1015,10 @@ const authoredScenarios = {
     emptyAgents: true,
     namespaceStatus: "provisioning",
     description:
-      "A first run's Namespace is still provisioning: the page names its status and what waits for it, and Create Agent stays available for drafts.",
+      "A first run's Namespace is still provisioning. The status shows an animated progress icon and Create Agent stays available for drafts.",
+    steps: [
+      "Open About Namespace provisioning to read about setup and draft limits. Press Escape to close the help and return to its button.",
+    ],
   } satisfies LocalScenario,
   agentsNamespaceBecomesReady: {
     group: "Pages/Agents",
@@ -1024,10 +1027,23 @@ const authoredScenarios = {
     namespaceRechecks: ["provisioning", "ready"],
     actions: [{ selector: 'input[type="search"]', value: "Research", focus: true }],
     description:
-      "The Agents list rechecks a provisioning Namespace every 10 s while the reader stays on it, without a Refresh. When it reads ready, a success note replaces the warning in place, Create Agent loses its not-ready description, and the search text and focus stay.",
+      "The Agents list checks the simulated Namespace every 10 s and updates the status in place. Search text and focus stay as the progress icon changes to a green checkmark.",
     steps: [
-      'Keep the caret in Search Agents. After the first recheck (about 10 s) the note still begins "Namespace status: Provisioning."; within about 20 s it becomes "Namespace status: Ready. Agents created here can be deployed now."',
+      'Keep the caret in Search Agents. After the first check (about 10 s) the status still reads "Namespace provisioning". Within about 20 s it reads "Namespace ready" and the help button disappears.',
       "Confirm Search Agents keeps its text and focus, Research assistant is still listed, and Create Agent is enabled with no description pointing at the note. No further Namespace reads happen.",
+    ],
+  } satisfies LocalScenario,
+  agentsNamespaceReadyOnReturn: {
+    group: "Pages/Agents",
+    name: "Namespace becomes ready on return",
+    emptyAgents: true,
+    namespaceStatus: "provisioning",
+    namespaceRechecks: ["ready"],
+    actions: [{ selector: 'button[aria-label="About Namespace provisioning"]', focus: true }],
+    description:
+      "The Namespace becomes ready when the Agents page rechecks access on return. Search Agents receives focus when the rebuilt list has no provisioning help.",
+    steps: [
+      "With focus on About Namespace provisioning, switch away and return before the 10-second poll. The page rebuilds. Search Agents receives focus and the help button disappears.",
     ],
   } satisfies LocalScenario,
   agentsNamespaceMissing: {
@@ -1041,7 +1057,7 @@ const authoredScenarios = {
     description:
       "The Namespace list the Agents page rereads while its Namespace provisions no longer holds it: it was deleted, or the reader lost access. The wait ends, the note asks for another Namespace, as Create Agent's does, and Create Agent is disabled.",
     steps: [
-      'Within about 10 s the note "Namespace status: Provisioning." becomes "This Namespace is missing or you no longer have access. Choose another Namespace."',
+      'Within about 10 s the status changes from "Namespace provisioning" to "This Namespace is missing or your access does not include it. Choose another Namespace."',
       "Confirm Create Agent is disabled and described by that note, no empty-list message appears, and no further Namespace reads happen.",
     ],
   } satisfies LocalScenario,
@@ -1615,7 +1631,7 @@ const authoredScenarios = {
   ...agentDetailScenarios.saveAccess,
   limitedAgentOperator: {
     group: "Pages/Agent detail",
-    name: "Operator without configuration or version access",
+    name: "Chat without operations or version access",
     path: `${revision}&tab=policy`,
     deployed: true,
     hideAgentRevisions: true,
@@ -1627,7 +1643,8 @@ const authoredScenarios = {
     agentPermissionSummary: {
       update: false,
       deploy: false,
-      operate: true,
+      operate: false,
+      interact: true,
       delete: false,
       administer: false,
       configurationRead: false,
@@ -1640,10 +1657,10 @@ const authoredScenarios = {
       readLogs: false,
     },
     description:
-      "An operator can open chat and use the live workspace. The requested Policy denials tab is omitted, and Workspace files opens.",
+      "A Chat recipient can open chat and read the live workspace. The requested Policy denials tab is omitted, and Workspace files opens.",
     steps: [
-      "Check for the Operator access badge and the Open chat link.",
-      "Open IDENTITY.md and return to AGENTS.md. The live workspace stays available with no draft or version controls.",
+      "Check for the Chat access badge and the Open chat link.",
+      "Open IDENTITY.md and return to AGENTS.md. The workspace is read-only. Stop Agent and draft controls stay hidden.",
       "Open chat and confirm the simulated native page opens in a new tab.",
     ],
     gap: "Simulated permissions, workspace files, and chat route.",
@@ -1659,6 +1676,7 @@ const authoredScenarios = {
       update: false,
       deploy: false,
       operate: true,
+      interact: false,
       delete: false,
       administer: false,
       configurationRead: true,
@@ -1670,7 +1688,8 @@ const authoredScenarios = {
       sandboxPolicyRead: false,
       readLogs: false,
     },
-    description: "An operator can see Pod status. The Runtime tab omits the log viewer.",
+    description:
+      "An operator can see Pod status. The Runtime tab omits the log viewer. There is no Open chat link.",
     steps: [
       "Check that Runtime is selected and the Pod status is visible.",
       "Switch to Configuration and back to Runtime. Check that no log action appears.",
@@ -1693,6 +1712,7 @@ const authoredScenarios = {
       update: false,
       deploy: false,
       operate: true,
+      interact: true,
       delete: false,
       administer: false,
       configurationRead: true,
@@ -1788,6 +1808,7 @@ const authoredScenarios = {
       update: false,
       deploy: true,
       operate: true,
+      interact: true,
       delete: false,
       administer: false,
       configurationRead: true,
@@ -1840,6 +1861,55 @@ const authoredScenarios = {
       "Wait for the poll. The live Open Agent UI link replaces the button and keeps focus: press Tab once and focus moves to the next header control, not to the start of the page.",
     ],
     gap: "The deployment, its activation and native admin access are simulated.",
+  } satisfies LocalScenario,
+  nativeAvailableAfterActivation: {
+    group: "Components/Native admin",
+    name: "Browser route ready after version selection",
+    path: `${candidateVersion}&tab=deployment`,
+    deployed: true,
+    candidateDeploymentStatus: "running",
+    candidateSelected: true,
+    candidateActivates: true,
+    nativeAdmin: "available",
+    rules: [{ suffix: "/native-admin", once: true, status: 503, code: "DEPENDENCY_UNAVAILABLE" }],
+    description:
+      "v7 is already selected while its browser route is unavailable. When deployment completes, the Console checks browser access again for v7.",
+    steps: [
+      "Check that v7 is selected while deployment is in progress and Open Agent UI is unavailable.",
+      "Wait for v7 to show Completed. Open Agent UI appears without a page reload. Select it to open the Agent UI fixture in a new tab.",
+    ],
+    gap: "The deployment and browser route are simulated.",
+  } satisfies LocalScenario,
+  nativeAvailableAfterCancel: {
+    group: "Components/Native admin",
+    name: "Browser access after canceling a draft edit",
+    path: `${draft}&tab=repositories`,
+    deployed: true,
+    candidateDeploymentStatus: "running",
+    candidateSelected: true,
+    candidateActivates: true,
+    nativeAdmin: "available",
+    repositoryAccess: {
+      defaultProfile: "git-full",
+      repositories: [{ repositoryRef: "application" }],
+    },
+    rules: [
+      { suffix: "/native-admin", once: true, status: 503, code: "DEPENDENCY_UNAVAILABLE" },
+      // Hold the deployment's Agent read so Cancel can finish its own read first.
+      {
+        suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+        skip: 1,
+        once: true,
+        delayMs: 12000,
+      },
+    ],
+    description:
+      "v7 is selected, but the first access check fails. The deployment poll and Cancel read the same Agent.",
+    steps: [
+      "Change the Agent default to Read-only. When v7 shows Completed, choose Cancel while Open Agent UI is still unavailable.",
+      "Check that Cancel clears the edit. Wait for Open Agent UI to become available on the same page, then open the fixture.",
+    ],
+    gap: "Deployment, draft and browser access responses are simulated.",
   } satisfies LocalScenario,
   ...agentDetailScenarios.layout,
   workspaceLoading: {

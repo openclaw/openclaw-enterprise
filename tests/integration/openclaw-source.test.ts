@@ -3,7 +3,14 @@ import { spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { GATEWAY_TOOL_POLICY_SOURCE_COMMIT } from "../../apps/controller/src/drivers/compute/gateway-tool-policy.ts";
+import { readOpenclawSource } from "../../scripts/lib/openclaw-source.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+
+test("the Gateway tool policy is qualified for the pinned runtime source", async () => {
+  const { commit } = await readOpenclawSource();
+  assert.equal(GATEWAY_TOOL_POLICY_SOURCE_COMMIT, commit);
+});
 
 test("runtime source arguments reject missing, malformed, and conflicting identity", async (t) => {
   const directory = await temporaryDirectory(t, "openclaw-source-");

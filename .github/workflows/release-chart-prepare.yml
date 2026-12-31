@@ -3,6 +3,9 @@ name: Prepare OCE release chart
 on:
   workflow_call:
     inputs:
+      patch_base:
+        description: Approved main SHA for a patch release
+        type: string
       source_sha:
         required: true
         type: string
@@ -35,6 +38,7 @@ permissions:
   contents: read
 
 env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
   SOURCE_SHA: ${{ inputs.source_sha }}
   CI_RUN_ID: ${{ inputs.ci_run_id }}
   CI_ATTEMPT: ${{ inputs.ci_attempt }}

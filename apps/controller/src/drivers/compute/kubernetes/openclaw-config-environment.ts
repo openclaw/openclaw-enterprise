@@ -16,7 +16,7 @@ import { asRecord } from "@openclaw-enterprise/utils";
 // compare those files and src/infra/env.ts and src/infra/host-env-security.ts between the two
 // commits, update openclaw-host-env-policy.ts and this module, then the commit below; a
 // conformance test fails until then.
-export const OPENCLAW_CONFIG_ENVIRONMENT_COMMIT = "bdc11ab2ebbeea4013b458ac6cdb1190ffc416ca";
+export const OPENCLAW_CONFIG_ENVIRONMENT_COMMIT = "8ed97a8df5fed1fa52fe6684302fe71728d0d2fe";
 
 function appliesConfigVariable(name: string, value: string): boolean {
   return (

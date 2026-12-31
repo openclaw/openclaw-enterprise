@@ -21,6 +21,7 @@ import {
   createIAMPolicyOperations,
   type IAMPolicyOperations,
   type InstallationIAMConfiguration,
+  type ResolveScimGroups,
 } from "./iam-policy-operations.ts";
 import {
   createRepositoryPolicyOperations,
@@ -54,6 +55,7 @@ import {
 } from "./controller-resource-values.ts";
 import { AgentRuntimeObservations } from "./agent-runtime-observations.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
+import { createAgentSystemPromptOperations } from "./agent-system-prompt-operations.ts";
 import { createModelProviderOperations } from "./model-provider-operations.ts";
 import { createPluginReleases } from "./plugin-releases.ts";
 import { deviceAuthorizationCipher } from "./device-authorization.ts";
@@ -174,12 +176,14 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
     owner: TokenServiceDriver,
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
+  readonly supportsSavedModelProviders?: boolean;
   readonly agentModelGrant?: AgentModelGrant;
   readonly modelCredentialPreset?: (
     input: ModelCredentialPresetInput,
   ) => ModelCredentialPreset | undefined;
   /** Bundled composition verifies finite Git Source coverage against the current Repo registry. */
   readonly repositoryCredentialAdmission?: StagedRepositoryCredentialAdmission;
+  readonly registeredRepositorySource?: (namespaceId: string, sourceId: string) => boolean;
   /** Qualify the exact selected native recipient without extending a Driver contract. */
   readonly supportsStagedRepositoryRecipient?: SupportsStagedRepositoryRecipient;
   /** Composition qualifies the selected implementations against the complete deployment policy. */
@@ -192,6 +196,7 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
   readonly sandboxNetworkPolicyCeiling?: readonly SandboxNetworkGrant[];
   /** Installation configuration `iam`; `applyIAMConfiguration` writes it to IAM policy. */
   readonly iamConfiguration?: InstallationIAMConfiguration;
+  readonly resolveScimGroups?: ResolveScimGroups;
   readonly authorize?: ControllerAuthorizationOverride;
   readonly now?: () => Date;
   readonly createId?: (kind: ResourceKind) => string;
@@ -379,7 +384,10 @@ function initializeInstallationDrivers(
 
 function createStateAndAuthority(
   installation: Readonly<Installation>,
-  options: Pick<ControllerOptions, "now" | "createId" | "state" | "iamConfiguration">,
+  options: Pick<
+    ControllerOptions,
+    "now" | "createId" | "state" | "iamConfiguration" | "resolveScimGroups"
+  >,
   authorization: ControllerOptions["authorize"],
   publicController: Pick<ControllerDispatch, "selectedDriver">,
 ) {
@@ -404,6 +412,7 @@ function createStateAndAuthority(
   const iamPolicy: IAMPolicyOperations = createIAMPolicyOperations({
     installationId: installation.id,
     configuration: options.iamConfiguration,
+    resolveScimGroups: options.resolveScimGroups,
     authority,
     transactions,
     selectedIAM,
@@ -448,6 +457,7 @@ function createAgentTeardownOperations(
 
 function createCredentialServices({
   liveRepositoryPolicy,
+  registeredRepositorySource,
   installationId,
   stateAndAuthority: { transactions, authority, iamPolicy, resourceValues },
   drivers,
@@ -457,6 +467,7 @@ function createCredentialServices({
   deviceCipher,
 }: {
   installationId: string;
+  registeredRepositorySource: ControllerOptions["registeredRepositorySource"];
   liveRepositoryPolicy: () =>
     import("./live-repository-policy.ts").LoadRepositoryPolicy | undefined;
   stateAndAuthority: ReturnType<typeof createStateAndAuthority>;
@@ -474,31 +485,23 @@ function createCredentialServices({
     authority,
     getNamespace: (principalId, namespaceId) =>
       publicController.getNamespace(principalId, namespaceId),
-    readConnectionStatus: async (namespaceId, sourceId) => {
-      const source = await transactions.read((state) =>
-        state.credentialSources.findCredentialSource(namespaceId, sourceId),
-      );
-      if (source === undefined || source.type !== "oauth2-refresh-token") {
-        throw new ScopeViolationError("The OAuth Source is unavailable.");
-      }
-      return driverOperation(
+    readRefreshStatus: (source) =>
+      driverOperation(
         () =>
-          publicController.selectedDriver("token_service").getRefreshStatus(
-            {
-              sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
-              tokenServiceInstanceId: source.tokenServiceInstanceId,
-              operationId: crypto.randomUUID(),
-            },
-            AbortSignal.timeout(CONNECTION_OPERATION_TIMEOUT_MS),
-          ),
+          managedCredentialSources
+            .ownedTokenServiceDriver(source.tokenServiceInstanceId)
+            .getRefreshStatus(
+              { ...source, operationId: crypto.randomUUID() },
+              AbortSignal.timeout(CONNECTION_OPERATION_TIMEOUT_MS),
+            ),
         "TokenService",
-      );
-    },
+      ),
     refreshTokenServiceSource: (namespaceId, sourceId) =>
       publicController.refreshTokenServiceSource(namespaceId, sourceId),
     directTemplateCapable: (state, source) =>
       agentCredentialAccess.directTemplateCapable(state, source),
   });
+  const hasTokenService = () => drivers.hasSelection("token_service");
   const deviceAuthorization = createDeviceAuthorizationFlow({
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     installationId,
@@ -507,7 +510,7 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
     transactions,
     authority,
-    hasTokenService: () => drivers.hasSelection("token_service"),
+    hasTokenService,
     ownedTokenServiceDriver: (instanceId) =>
       managedCredentialSources.ownedTokenServiceDriver(instanceId),
     currentTokenServiceInstanceId: () => managedCredentialSources.currentTokenServiceInstanceId(),
@@ -522,6 +525,7 @@ function createCredentialServices({
     clock: resourceValues.now,
     selectedTokenServiceDriver: () => publicController.selectedDriver("token_service"),
     pluginDrivers: () => drivers.enabledPluginDrivers(),
+    registeredRepositorySource,
     retireDelivery: async (namespace, source, signal) => {
       if (!drivers.hasSelection("credential_proxy")) {
         return;
@@ -568,6 +572,9 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const oauthConsent = createOAuthConsent({
+    hasTokenService,
+    installationId,
+    authorizationDecision: authority.authorizationDecision,
     pluginDrivers: () => drivers.enabledPluginDrivers(),
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     read: transactions.read,
@@ -644,6 +651,7 @@ export function createControllerComposition(
     : undefined;
   const credentials = createCredentialServices({
     liveRepositoryPolicy: () => repositoryPolicy.livePolicy(),
+    registeredRepositorySource: options.registeredRepositorySource,
     installationId: admittedInstallation.id,
     stateAndAuthority,
     drivers,
@@ -680,6 +688,7 @@ export function createControllerComposition(
   );
   const sandboxPolicyOperations = createSandboxPolicyOperations({
     reviewCredentialNetwork: (...args) => deploymentRequests.reviewCredentialNetwork(...args),
+    checkLiveCredentialNetwork: (...args) => deploymentRequests.checkLiveCredentialNetwork(...args),
     repositoryCeiling: (namespaceId) =>
       repositoryPolicy.namespaceRepositoryNetworkPolicyCeiling(namespaceId),
     installationId: admittedInstallation.id,
@@ -825,6 +834,7 @@ export function createControllerComposition(
   }
   const configuredServiceAccountDriverId = options.configuredServiceAccountDriverId;
   const installationCapabilityQueries = createInstallationCapabilityQueries({
+    supportsSavedModelProviders: options.supportsSavedModelProviders === true,
     dedicatedModelDelivery: (sandbox) => {
       const delivery = options.dedicatedModelDelivery?.(sandbox);
       return delivery === "proxy" && !drivers.hasSelection("credential_proxy")
@@ -875,6 +885,7 @@ export function createControllerComposition(
     return { owner, compute };
   }
   const setupDiscovery: SetupDiscovery = new SetupDiscovery({
+    selectedModelProvider: agentCredentialAccess.selectedModelProvider,
     installationId: admittedInstallation.id,
     transactions,
     authority,
@@ -882,9 +893,9 @@ export function createControllerComposition(
     drivers,
     getAgentSandboxPolicy: (principalId, namespaceId, agentId, facet) =>
       publicController.getAgentSandboxPolicy(principalId, namespaceId, agentId, facet),
-    selectCompute: selectedCompute,
     channelDriver: (provider) => drivers.channelDriver(provider),
     requireGatewaySourceDelivery,
+    ownedTokenServiceDriver: managedCredentialSources.ownedTokenServiceDriver,
   });
   const runtimeCredentials: AgentRuntimeCredentials = new AgentRuntimeCredentials({
     transactions,
@@ -921,6 +932,7 @@ export function createControllerComposition(
     requireSourceDelivery: requireGatewaySourceDelivery,
   });
   const agentDrafts = createAgentDraftOperations({
+    platformDrivers: (ids) => drivers.platformDrivers(ids),
     authority,
     transactions,
     harnessAuth: harnessAuthOperations,
@@ -1002,6 +1014,7 @@ export function createControllerComposition(
       publicController.deployAgent(principalId, input, resolveHarness),
   });
   const deploymentRequests = createAgentDeploymentOperations(admittedInstallation.id, {
+    platformDrivers: (ids) => drivers.platformDrivers(ids),
     credentialPolicy: options,
     transactions,
     authority,
@@ -1118,6 +1131,12 @@ export function createControllerComposition(
     getInstallationDeploymentInventory,
     iamPolicy,
     installationCapabilityQueries,
+    agentSystemPrompts: createAgentSystemPromptOperations({
+      installationId: admittedInstallation.id,
+      authority,
+      transactions,
+      timestamp: resourceValues.timestamp,
+    }),
     modelProviders: createModelProviderOperations({
       installationId: admittedInstallation.id,
       authority,

@@ -53,7 +53,7 @@ export async function ensurePostgresAgentBootstrap(
 /**
  * The real Fastify controller over PostgreSQL State and Native IAM, with the bootstrap
  * administrator signed in by password. Compute is the runtime-log test Driver; Configuration
- * and Secret are the test Drivers.
+ * and Secret default to the test Drivers.
  *
  * @param t the test context; pools and the app close after it.
  * @param {object} options
@@ -72,6 +72,8 @@ export async function ensurePostgresAgentBootstrap(
  * @param [options.repositoryAdmission] Bind a configured Installation repository policy.
  * @param [options.stateOptions]
  * @param [options.sandboxDriver]
+ * @param [options.computeDriverId] Match an installation-selected Compute identity in transport fixtures.
+ * @param [options.configurationDriver]
  * @param [options.secretDriver]
  * @param [options.transportDatabaseUrl]
  * @param [options.poolOptions]
@@ -97,6 +99,8 @@ export async function createPostgresAgentApp(
     sandboxDriver,
     bootstrapDatabaseUrl = databaseUrl,
     transportDatabaseUrl = bootstrapDatabaseUrl,
+    computeDriverId = `${label}-pg-compute`,
+    configurationDriver = createTestConfigurationDriver({ id: `${label}-pg-config` }),
     secretDriver = createTestSecretDriver({ id: `${label}-pg-secret` }),
     poolOptions = {},
   },
@@ -121,10 +125,9 @@ export async function createPostgresAgentApp(
   });
   const iamDriver = new NativeIAMDriver(state, { id: `${label}-pg-iam` });
   const computeDriver = createRuntimeLogComputeDriver({
-    id: `${label}-pg-compute`,
+    id: computeDriverId,
     ...(sandboxDriver === undefined ? {} : { sandboxNamespaceName: kubernetesNamespaceName }),
   });
-  const configurationDriver = createTestConfigurationDriver({ id: `${label}-pg-config` });
   const options = {
     oauthIssuer: oauthIssuerOperations,
     state,

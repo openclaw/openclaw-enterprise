@@ -30,7 +30,7 @@ import {
   stockTenantPins,
 } from "../../scripts/prepare-stock-box-transition.ts";
 import { tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
-import { preparedHarnessFixture } from "./strands-box.ts";
+import { stagedStockFixture } from "./strands-box.ts";
 
 const usage =
   "Offline qualification only. Never apply the synthetic Deployment.\nUsage: node tests/fixtures/render-stock-box-admission.ts --site <bootstrap.site.json> --tenant <tenant.json> --routing <chart-routing.json> --out-dir <NEW>";
@@ -80,24 +80,30 @@ async function deployment(
   assert.ok(routing);
   record(site.controlPlane);
   assert.equal(routing.gatewayNamespace, site.controlPlane.namespace);
-  const id = "sandbox-provider";
+  assert.deepEqual(drivers.credential_proxy, {
+    id: drivers.sandbox.id,
+    implementation: "strands-box",
+  });
+  const { staged: source } = await stagedStockFixture();
+  const id = source.revision.sandboxDriverId;
+  assert.ok(id);
   const driver = new StrandsBoxSandboxDriver(options, {
     id,
+    managed: true,
     authentication: compute.authentication,
     excludedCidrs,
     dns,
     routing,
   });
-  const { context: source } = await preparedHarnessFixture(undefined, driver);
   assert.equal(source.namespace.name, pins.namespaceName);
-  assert.equal(source.revision.credentialDeployment, undefined);
+  assert.ok(source.revision.credentialDeployment);
   const context = {
     ...source,
     requirements: { ...source.requirements, image: compute.images.agent },
   };
   const { resourceName } = driver.harnessResource(context);
-  // Synthetic selector and input identifiers. Only the direct Pod shape is
-  // submitted to the server-side dry run. There is no live revision to adopt.
+  // Synthetic selector and input identifiers for the managed Pod shape.
+  // There is no live revision to adopt or credential to deliver.
   const labels = {
     "openclaw.dev/strands-box": sha(id).slice(0, 20),
     "openclaw.dev/namespace": pins.namespaceId,

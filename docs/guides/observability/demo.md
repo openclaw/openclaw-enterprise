@@ -377,6 +377,49 @@ In Grafana Explore, query Prometheus `up{job=~"occ-api|occ-worker"}` for one
 healthy target per API/worker Pod, and Loki
 `{service_name=~"occ-api|occ-worker"}` for records from both services.
 
+## Try Agent traces
+
+Enable `tracing.enabled` on the demo release to add Tempo and a private trace
+Collector. Set `tracing.gatewayNamespace` to the physical Kubernetes namespace
+of the demo Agent's Gateway. Set `tracing.tlsSecretName` to a TLS Secret in the
+demo namespace. Its certificate must cover `demo-trace-collector.oce-observability-demo.svc`
+for the `demo` release. For a disposable demo, create a short-lived certificate
+and mount its public certificate in OCC:
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  host=demo-trace-collector.oce-observability-demo.svc
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$host" \
+    -addext "subjectAltName=DNS:$host" \
+    -out "$OBS_FILES/trace-ca.crt" -keyout "$OBS_FILES/trace-receiver.key"
+  kubectl --context "$HELM_KUBECONTEXT" -n oce-observability-demo \
+    create secret tls demo-trace-tls --cert="$OBS_FILES/trace-ca.crt" \
+    --key="$OBS_FILES/trace-receiver.key"
+  kubectl --context "$HELM_KUBECONTEXT" -n "$OBS_OCC_NAMESPACE" \
+    create configmap demo-trace-ca --from-file=ca.crt="$OBS_FILES/trace-ca.crt"
+)
+```
+
+Use `demo-trace-tls` as the demo TLS Secret and `demo-trace-ca` as OCC's public CA
+ConfigMap. Use the receiver and CA in the
+[Agent tracing setup](agent-tracing.md#enable-tracing), with the `trace-collector`
+component labels `app.kubernetes.io/instance: demo` and
+`app.kubernetes.io/component: trace-collector`. Use `sampleRate: 1` for the
+walkthrough and deploy a managed Agent revision with OpenClaw or Codex.
+
+Send a turn, sign in to Grafana, and choose **OCE Agent traces** in **Explore**.
+Search using TraceQL with the deployed Agent and revision identifiers:
+
+```text
+{ resource.openclaw.agent.id = "<agent-id>" && resource.openclaw.revision.id = "<revision-id>" }
+```
+
+Open a result to inspect run timing and outcome. Tempo keeps demo trace data for
+up to 24 hours on disposable storage. Disable export to the demo and redeploy
+affected Agents before removing the demo release.
+
 ## Read and narrow operational logs
 
 **Service** and **Event** default to **All** and filter both panels. Services:

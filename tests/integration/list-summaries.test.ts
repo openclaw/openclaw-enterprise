@@ -40,6 +40,7 @@ const REVISION_SUMMARY_KEYS = [
   "harness",
   "id",
   "namespaceId",
+  "platformDrivers",
   "revision",
 ];
 
@@ -246,6 +247,7 @@ test("Preset and revision lists return summaries, not the stored documents", asy
     revision: revision.data.revision,
     backendId: revision.data.backendId,
     configurationId: revision.data.configurationId,
+    platformDrivers: revision.data.platformDrivers,
     configurationGeneration: revision.data.configurationGeneration,
     harness: revision.data.harness,
     createdAt: revision.data.createdAt,

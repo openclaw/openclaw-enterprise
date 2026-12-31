@@ -1,0 +1,25 @@
+{
+  "env": { "OCC_TEST_OPENSHELL_POPULATED_UPGRADE": "1" },
+  "requiredEnv": [
+    "OCC_TEST_UPGRADE_INCUMBENT_SOURCE",
+    "OCC_TEST_UPGRADE_INCUMBENT_IMAGE",
+    "OCC_TEST_UPGRADE_CANDIDATE_IMAGE",
+    "OCC_TEST_UPGRADE_RUNTIME_IMAGE",
+    "OCC_TEST_UPGRADE_EVIDENCE",
+    "OCC_TEST_QA_OPENAI_KEY_FILE",
+    "OCC_TEST_QA_OPENAI_MODEL"
+  ],
+  "prepare": {},
+  "files": [
+    {
+      "path": "tests/integration/openshell-populated-upgrade.test.ts",
+      "expectedTests": [
+        "A populated OpenShell Agent retains its workspace across a Helm controller upgrade"
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade",
+        "isolationReason": "This rehearsal replaces both controller writers in a Helm 4 release. Other OpenShell tests need their controller and database to stay available."
+      }
+    }
+  ]
+}

@@ -22,6 +22,7 @@ import {
   PostgresScimGroups,
   CallerStateDeniedError,
   ScopeViolationError,
+  type ControllerOptions,
   type HumanAuthenticationActivation,
   type HumanAuthenticationActivationHooks,
   type HumanAuthenticationActor,
@@ -33,6 +34,7 @@ import {
   type PostgresPlatformState,
   type PreparedPasswordAccount,
   type PlatformUnitOfWork,
+  type ScimGroupAllowlist,
 } from "@openclaw-enterprise/occ";
 import type { IAMDriver } from "@openclaw-enterprise/contracts";
 import {
@@ -321,6 +323,8 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly pool: SchemaAuthPoolV1;
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
+  readonly scimGroupAllowlist?: ScimGroupAllowlist;
+  readonly bindScimGroup?: (unit: PlatformUnitOfWork, groupId: string) => Promise<void>;
   readonly state?: PostgresPlatformState;
   readonly iamDriver?: IAMDriver;
   readonly defaultUserGroupIds?: readonly string[];
@@ -333,6 +337,61 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly onWarning?: (event: { readonly event: string; readonly message: string }) => void;
   /** Counts an external sign-in callback that matched no pending attempt (not audited). */
   readonly onUnmatchedCallback?: (provider: ExternalProviderName) => void;
+}
+
+type PostgresProviderOptions = Pick<
+  PostgresControllerAuthOptions,
+  "google" | "oidc" | "oidcProviders" | "scimSource"
+>;
+
+function postgresOidcProviders({
+  google,
+  oidc,
+  oidcProviders,
+  scimSource,
+}: PostgresProviderOptions) {
+  if (oidc !== undefined && oidcProviders !== undefined) {
+    throw new Error("Legacy oidc and oidcProviders options cannot be combined.");
+  }
+  const configured = oidc === undefined ? oidcProviders : [{ route: "oidc", config: oidc }];
+  const providers = validateOidcProviders(configured === undefined ? [] : configured, {
+    googleEnabled: google !== undefined,
+  });
+  if (scimSource !== undefined && providers.some(({ key }) => key !== undefined)) {
+    throw new Error("SCIM requires flat OIDC settings and cannot select a named provider.");
+  }
+  return providers;
+}
+
+// A named provider can use the legacy callback. Never bind SCIM by route or list order.
+function flatOidc<Config>(providers: readonly ConfiguredOidcProvider<Config>[]) {
+  return providers.length === 1 && providers[0]?.key === undefined
+    ? providers[0]?.config
+    : undefined;
+}
+
+export function scimGroupBindingOptions(
+  state: PostgresPlatformState,
+  installationId: string,
+  options: PostgresProviderOptions & Pick<PostgresControllerAuthOptions, "scimGroupAllowlist">,
+): Pick<ControllerOptions, "resolveScimGroups"> {
+  const { scimSource, scimGroupAllowlist } = options;
+  if (!scimSource || !scimGroupAllowlist) {
+    return {};
+  }
+  const oidc = flatOidc(postgresOidcProviders(options));
+  if (!oidc) {
+    return {};
+  }
+  return {
+    resolveScimGroups: PostgresScimGroups.resolveBindings(
+      state,
+      installationId,
+      scimSource,
+      oidcProviderId(oidc),
+      scimGroupAllowlist,
+    ),
+  };
 }
 
 export interface AuthenticatedAccount {
@@ -521,6 +580,10 @@ export interface ControllerAuth {
   ): Promise<void>;
   createServiceKey(input: ServiceKeyIssue): Promise<IssuedServiceKey>;
   getServiceKey(id: string): Promise<ServiceKey | undefined>;
+  listServiceKeys(
+    principal: Pick<ServicePrincipal, "id" | "namespaceId">,
+    cursor?: string,
+  ): Promise<{ keys: ServiceKey[]; nextCursor?: string }>;
   revokeServiceKey(key: ServiceKey): Promise<void>;
   readonly serviceKeyMutations?: {
     issue(input: ServiceKeyIssue, audit: ServiceKeyAudit): Promise<IssuedServiceKey>;
@@ -823,7 +886,10 @@ function safeSessionResponse(
   };
 }
 
-function safeAuthenticatedSession(response: unknown): AuthenticatedSession | undefined {
+function safeAuthenticatedSession(
+  response: unknown,
+  includeAccountProfile = false,
+): AuthenticatedSession | undefined {
   if (typeof response !== "object" || response === null) {
     return undefined;
   }
@@ -837,7 +903,7 @@ function safeAuthenticatedSession(response: unknown): AuthenticatedSession | und
     return undefined;
   }
   const { id, expiresAt } = session as Record<string, unknown>;
-  const { id: userId } = user as Record<string, unknown>;
+  const { id: userId, name, email, emailVerified } = user as Record<string, unknown>;
   if (!isNonEmptyString(id) || !isNonEmptyString(userId)) {
     return undefined;
   }
@@ -850,7 +916,15 @@ function safeAuthenticatedSession(response: unknown): AuthenticatedSession | und
   if (expiry === undefined || Number.isNaN(expiry.getTime())) {
     return undefined;
   }
-  return { id, userId, expiresAt: expiry.toISOString() };
+  return {
+    id,
+    userId,
+    expiresAt: expiry.toISOString(),
+    ...(includeAccountProfile &&
+      typeof name === "string" &&
+      typeof email === "string" &&
+      typeof emailVerified === "boolean" && { accountProfile: { name, email, emailVerified } }),
+  };
 }
 
 /** What an auth endpoint says when it fails: `refused` for a refusal, `action` names it. */
@@ -1108,7 +1182,7 @@ export class ControllerAdmissionVerifier implements AdmissionVerifier {
       }),
     );
     const response = session && "response" in session ? session.response : session;
-    const authenticatedSession = safeAuthenticatedSession(response);
+    const authenticatedSession = safeAuthenticatedSession(response, request.includeAccountProfile);
     if (authenticatedSession === undefined) {
       throw new AdmissionFailure(401, "UNAUTHENTICATED", "A valid controller session is required.");
     }
@@ -2038,6 +2112,38 @@ function controllerAuth(
       });
       return key ? serviceKeyDetails(key, options.installationId) : undefined;
     },
+    async listServiceKeys(principal, cursor) {
+      const pageSize = 50;
+      const context = await auth.$context;
+      // The development memory adapter sorts with localeCompare, but its gt uses JS string order.
+      const memoryCursor = database == null ? cursor : undefined;
+      const rows = await context.adapter.findMany<Parameters<typeof serviceKeyDetails>[0]>({
+        model: "apikey",
+        select: ["id", "configId", "referenceId", "metadata", "name", "expiresAt"],
+        where: [
+          { field: "configId", value: SERVICE_KEY_CONFIG },
+          { field: "referenceId", value: principal.id },
+          ...(cursor !== undefined && memoryCursor === undefined
+            ? [{ field: "id", operator: "gt" as const, value: cursor }]
+            : []),
+        ],
+        sortBy: { field: "id", direction: "asc" },
+        limit: memoryCursor === undefined ? pageSize + 1 : Number.MAX_SAFE_INTEGER,
+      });
+      const scanned =
+        memoryCursor === undefined
+          ? rows
+          : rows.filter((row) => row.id.localeCompare(memoryCursor) > 0);
+      const page = scanned.slice(0, pageSize);
+      const keys = page.flatMap((row) => {
+        const key = serviceKeyDetails(row, options.installationId);
+        return key && key.namespaceId === principal.namespaceId ? [key] : [];
+      });
+      return {
+        keys,
+        ...(scanned.length > pageSize ? { nextCursor: page[pageSize - 1]!.id } : {}),
+      };
+    },
     async revokeServiceKey(key) {
       // Better Auth recommends direct storage deletion for server-managed
       // revocation. Deletion also prevents a concurrent verification update
@@ -2172,6 +2278,8 @@ export async function createPostgresControllerAuth(
     oidcProviders: configuredOidcProviders,
     scimSource,
     scimBaseURL,
+    scimGroupAllowlist,
+    bindScimGroup,
     defaultUserGroupIds = [],
     passwordSignIn,
     onWarning,
@@ -2179,17 +2287,7 @@ export async function createPostgresControllerAuth(
     ...controllerOptions
   } = options;
   validateScimBaseURL(scimBaseURL);
-  if (configuredOidc !== undefined && configuredOidcProviders !== undefined) {
-    throw new Error("Legacy oidc and oidcProviders options cannot be combined.");
-  }
-  const configured =
-    configuredOidc === undefined
-      ? configuredOidcProviders
-      : [{ route: "oidc", config: configuredOidc }];
-  const rawOidcProviders = validateOidcProviders(configured === undefined ? [] : configured, {
-    googleEnabled: google !== undefined,
-  });
-  const oidcProviders = rawOidcProviders.map((provider) => ({
+  const oidcProviders = postgresOidcProviders(options).map((provider) => ({
     ...provider,
     config: {
       ...provider.config,
@@ -2221,19 +2319,12 @@ export async function createPostgresControllerAuth(
 
   const recoveryUserId = google?.recoveryUserId ?? oidcProviders[0]?.config.recoveryUserId;
   const guarded = recoveryUserId !== undefined;
-  // SCIM binds a single provider. Never choose a named provider by order or callback path.
-  const oidc =
-    oidcProviders.length === 1 && oidcProviders[0]?.key === undefined
-      ? oidcProviders[0]?.config
-      : undefined;
+  const oidc = flatOidc(oidcProviders);
   if (
     oidcProviders.some(({ config }) => config.directoryAnchor !== undefined) &&
     scimSource === undefined
   ) {
     throw new Error("A directory anchor requires a configured SCIM source.");
-  }
-  if (scimSource !== undefined && oidcProviders.some(({ key }) => key !== undefined)) {
-    throw new Error("SCIM requires flat OIDC settings and cannot select a named provider.");
   }
   if (
     scimSource !== undefined &&
@@ -2324,7 +2415,7 @@ export async function createPostgresControllerAuth(
         oidc?.directoryAnchor === "oid" ? directoryObjectId : undefined,
         defaultUserGroupIds,
       ),
-      groups: new PostgresScimGroups(state),
+      groups: new PostgresScimGroups(state, scimGroupAllowlist, bindScimGroup),
       baseUrl,
       memberBaseUrls: [baseUrl, consoleBase],
     };

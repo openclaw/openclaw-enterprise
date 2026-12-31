@@ -266,10 +266,10 @@ substitutes the key only on `POST api.openai.com/v1/responses`. Set spending
 limits because every container process can call it. Dedicated keys exclude
 managed Git, standalone search and managed plugins.
 
-When changing launchers, stop old revisions with the original Worker. Keep
-it for cleanup. Rotate or revoke retired keys. Use a fresh Agent and key.
-Omit `stockLauncher` for the receiver. Its processes can read the key.
-Select development mode on each deployment and redeploy to use a replacement.
+When changing launchers, stop old revisions with the original Worker, keep
+it for cleanup, rotate or revoke retired keys, and use a fresh Agent and key.
+Omit `stockLauncher` for the receiver (its processes can read the key);
+enable development mode per deployment and redeploy for a replacement.
 
 The companion can [read the active revision](../authentication/agent-workloads.md#stock-strands-box)
 for the harness. Grant the ServicePrincipal `read` on its Agent.
@@ -287,14 +287,18 @@ the Sandbox ID. Use an OCE-managed Namespace and pin the same companion
 image in the Installation and admission policy. Managed requests need no
 ordinary rule or network ceiling entry.
 
+Managed delivery also supports a
+[guarded EKS tenant](kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+through `stockTenantAdmission`, without a RuntimeClass exemption. Installed
+qualification remains pending for inference, Git, direct APIs and renewal.
+
 OCC rejects `stockLauncher.agentGrants` at startup. Review Agent and Source
 permissions before removing the list. Every process in an Agent’s Box can use
 the approved requests.
 
-For each dedicated Codex Agent, [register or select a static OpenAI Source](../credential-sources/managed-static.md#register-a-source).
-Grant the deployer and Agent principal `credential_source:operate` on each
-attached Source. Save the model Source in `harnessAuth` and
-`credentialSources`, then deploy. Adding an Agent requires no OCC restart.
+For each dedicated Codex Agent, [register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source),
+grant the deployer and Agent `credential_source:operate`, save it in
+`harnessAuth` and `credentialSources`, and deploy without restarting OCC.
 
 The managed launcher excludes Plugins.
 
@@ -312,7 +316,7 @@ The managed launcher excludes Plugins.
   Keep the Client, account and Installation. For installations without managed
   Git, omit the GitHub Backend, `repository` and `repositoryNetworkPolicyCeiling`.
   Direct API access and public Git remain independent.
-- [Bind a static or manual OAuth Source](../credential-sources.md#bind-a-source-to-an-agent)
+- [Bind a static, manual OAuth or Google workload identity Source](../credential-sources.md#bind-a-source-to-an-agent)
   in `agent.credentialSources`. Keep paths disjoint across bindings and public
   routes. Call `/usr/bin/curl` by full path with the configured placeholder.
 - Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md)
@@ -323,12 +327,12 @@ The managed launcher excludes Plugins.
 
 #### Rotation and retirement limits
 
-- **Live rotation.** TokenService renews once. OCC updates each authorized Box independently and retries missed writes. Kubernetes can take a minute to project a change. OAuth renews ten minutes before expiry or halfway through shorter lifetimes.
+- **Live rotation.** TokenService renews once. OCC updates each authorized Box independently and retries missed writes. Kubernetes can take a minute to project a change. OCC renews OAuth and Google access tokens ten minutes before expiry or halfway through shorter lifetimes.
 - **Which token a request uses.** For each rotating credential lookup, `credsd` rereads `tokens.json` and caps `expires_at` at the earlier of 30 seconds from now and token expiry. Git and GitHub API cache answers separately. Idle workloads and failed lookups delay pickup. One check polling every 10–15 seconds saw 35–87 seconds from renewal to acceptance. Timing varies. Revoking the old token before pickup can interrupt requests.
 - **Box cache.** [Box 0.3.3](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/crates/credentials/src/vault.rs#L164-L172) checks on demand in the last fifth of the token lifetime, at most one minute before expiry. If refresh fails, Box can reuse the cached token until expiry.
 - **Material limits.** Each JSON file (`material.json` / `tokens.json`) has a 64 KiB cap. Each secret must be 16–4096 printable ASCII bytes (`0x21`–`0x7E`) not starting with `strands_box_`. To replace a static model or API value, stop every dependent Agent and wait for removal of its copies. OCC returns `409` while a deployment can still use it.
 - **Withdrawal.** Withdrawing the model blocks new OCC chats. Withdrawing Git or direct API access preserves chat. Either blocks renewal for that revision. A write or mint in progress can finish even if OCC returns `503`.
-- **Stop.** Running Pods keep static model/API keys and cached Git/OAuth tokens until expiry or provider revocation, but Stop blocks new OCC chats. Withdrawal completes as `revoked` only once the Pod and copies disappear. Retain the matching controller registration until cleanup completes; deployment, refresh and observation require an unchanged configuration while Stop and cleanup tolerate changes.
+- **Stop.** Running Pods keep static model/API keys and cached access tokens until expiry or provider revocation, but Stop blocks new OCC chats. Withdrawal completes as `revoked` only once the Pod and copies disappear. Retain the matching controller registration until cleanup completes; deployment, refresh and observation require an unchanged configuration while Stop and cleanup tolerate changes.
 
 ### Check a denied shell command
 

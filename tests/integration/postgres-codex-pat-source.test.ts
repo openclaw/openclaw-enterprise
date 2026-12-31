@@ -222,6 +222,19 @@ test(
     // discover them before it can issue the exact detail and install permissions.
     const remoteId = `plugin_${randomUUID()}`;
     const disabledId = `plugin_${randomUUID()}`;
+    function entry(name: string, id = `plugin_${randomUUID()}`) {
+      return {
+        name,
+        id,
+        scope: "GLOBAL",
+        status: "ENABLED",
+        installation_policy: "AVAILABLE",
+        release: { interface: {}, app_ids: [`app_${name}`], skills: [] },
+      };
+    }
+    // Two unrelated entries share a public selection ID but have different remote IDs.
+    const unrelated = [entry("other"), entry("other")];
+    let duplicate: "same" | "later" | undefined;
     const discovery = new Set<string>();
     t.mock.method(
       globalThis,
@@ -246,25 +259,30 @@ test(
           headers.get("ChatGPT-Account-ID"),
           usingPat ? "pat-account" : DEVICE_ACCOUNT_ID,
         );
-        assert.equal(
-          url.origin + url.pathname,
-          "https://chatgpt.com/backend-api/ps/plugins/search",
-        );
+        assert.equal(url.origin, "https://chatgpt.com");
         assert.equal(url.searchParams.get("scope"), "GLOBAL");
         const name = url.searchParams.get("q");
-        assert.ok(name === "reports" || name === "slack");
+        assert.ok(name === "reports" || name === "slack" || name === null);
+        assert.equal(
+          url.pathname,
+          name ? "/backend-api/ps/plugins/search" : "/backend-api/ps/plugins/list",
+        );
+        if (url.searchParams.get("pageToken") === "next") {
+          return Response.json({
+            plugins: [entry("reports")],
+            pagination: { next_page_token: null },
+          });
+        }
+        const plugins =
+          name === "slack" ? [entry(name, disabledId)] : [entry("reports", remoteId), ...unrelated];
+        if (name === "reports" && duplicate === "same") {
+          plugins.push(entry("reports"));
+        }
         return Response.json({
-          plugins: [
-            {
-              name,
-              id: name === "reports" ? remoteId : disabledId,
-              scope: "GLOBAL",
-              status: "ENABLED",
-              installation_policy: "AVAILABLE",
-              release: { interface: {}, app_ids: [`app_${name}`], skills: [] },
-            },
-          ],
-          pagination: { next_page_token: null },
+          plugins,
+          pagination: {
+            next_page_token: name === "reports" && duplicate === "later" ? "next" : null,
+          },
         });
       },
     );
@@ -363,6 +381,33 @@ test(
           },
         ],
       });
+
+      // A user must never choose from an ambiguous page, even when the saved selection is unique.
+      const path = `${base}/agents/${linked.agentId}`;
+      for (const query of [{}, { q: "reports" }]) {
+        const catalog = await request("POST", `${path}/plugins`, query);
+        assert.equal(catalog.statusCode, 503, catalog.body);
+        assert.equal(catalog.json().error.code, "PLUGIN_DISCOVERY_INVALID_RESPONSE");
+        assert.equal(catalog.json().data, undefined);
+        assert.equal(catalog.body.includes(remoteId), false);
+      }
+
+      // A second match for the saved selection must never grant either remote ID.
+      for (const page of ["same", "later"] as const) {
+        duplicate = page;
+        const rejected = await request("POST", `${path}/deploy`);
+        assert.equal(rejected.statusCode, 400, rejected.body);
+        assert.equal(rejected.json().error.code, "INVALID_REQUEST");
+      }
+      duplicate = undefined;
+      const revisions = await state.read((view) =>
+        view.revisions.listRevisions(namespaceId, linked.agentId),
+      );
+      assert.deepEqual(
+        revisions.map(({ id }) => id),
+        [linked.id],
+      );
+      discovery.clear();
 
       // No Worker has activated this revision. Disable the last plugin on the same Agent
       // and check that the next admission drops both hosted access and package downloads.

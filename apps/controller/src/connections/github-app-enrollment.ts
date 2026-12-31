@@ -15,6 +15,7 @@ import {
 
 import {
   matchesConfiguredGitHubRepository,
+  requireGitHubApp,
   resolveGitHubRepositorySourceScope,
   type GitHubApiReadPermission,
   type GitHubRepositoryRegistry,
@@ -163,8 +164,7 @@ export function admitGitHubAppSourceScope(
   }
   return qualifyGitHubAppSourceScopeWithCeiling(
     {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
+      ...requireGitHubApp(registry),
       ...approved,
     },
     repositoryNetworkPolicyCeiling,

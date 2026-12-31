@@ -41,6 +41,9 @@ markers: the `openclaw.dev/namespace` label, the `openclaw.dev/namespace-id`
 annotation and, in single-cluster Compute, the `openclaw.dev/gateway-namespace`
 label. A selection that still finds any of them ends `failed`.
 
+Helm can [automatically grant tenant RoleBindings](#automatic-tenant-rolebindings)
+in Worker-managed namespaces.
+
 Each tenant namespace also receives:
 
 - A `ResourceQuota` containing the configured
@@ -71,6 +74,21 @@ namespace independently.
 Admission labels and NetworkPolicy objects are declarations, not proof of
 enforcement. The cluster must enable Pod Security Admission and use a
 networking implementation that enforces NetworkPolicies.
+
+## Automatic tenant RoleBindings
+
+A cluster administrator verifies both admission policies before granting the
+Helm CronJob access. Helm retains the policies and their bindings on rollback
+and removal. Revoke the grant before deleting them.
+
+The job can list namespaces, read the three named RoleBindings, and create or
+patch bindings for the chart tenant roles. Admission restricts writes to the
+correct service accounts and active, Worker-managed namespaces in this release.
+It also prevents the job from changing RoleBinding finalizers. A separate policy
+protects namespace identity markers on the main resource and its `status` and
+`finalize` subresources. The job skips external, preprovisioned, and terminating
+namespaces, and namespaces that use the older managed name.
+Follow the [installation and removal procedure](../guides/deploy/production-agents.md#enable-automatic-tenant-rolebindings).
 
 ## Pod and container hardening
 

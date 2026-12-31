@@ -16,7 +16,15 @@ import type {
 } from "../controller-work.ts";
 import type { RepositoryRevisionOwner } from "./repository-sessions.ts";
 
+export interface PlatformAgentState {
+  /** Last published detach. Its empty selection cannot identify a pending activation retry. */
+  readonly publishedDetach?: string;
+  /** A stopped predecessor can retain the active pointer until a replacement publishes. */
+  readonly auditedStop?: string;
+  readonly withdrawn: readonly string[];
+}
 export interface AgentReadRepository {
+  platformState(namespaceId: string, agentId: string): Promise<PlatformAgentState>;
   findPredecessorReplacement(
     namespaceId: string,
     agentId: string,

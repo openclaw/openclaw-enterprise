@@ -173,6 +173,17 @@ export function jsonLogEntries(output: string): Record<string, unknown>[] {
   return jsonLines(output, { lenient: true });
 }
 
+export function hasDeferredAgentIntegrityGate(output: string, hostname?: string): boolean {
+  return jsonLogEntries(output).some(
+    (entry) =>
+      (hostname === undefined || entry.hostname === hostname) &&
+      typeof entry.message === "string" &&
+      /^agent database integrity gate for main: reason=[a-z-]+, mode=deferred, outcome=pending(?:,|$)/.test(
+        entry.message,
+      ),
+  );
+}
+
 // OpenClaw's /readyz turns green before it logs "gateway ready": each place that logs it first
 // awaits a fresh readiness check (and, at the end of startup, worker pool metrics), so a
 // `docker logs` read right after waitForGatewayReady can end before that line. A case that

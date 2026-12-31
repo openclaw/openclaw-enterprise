@@ -10,11 +10,6 @@ revision before deploying. OCC derives the Git rules from those choices.
 Clear the selections to withdraw managed Git access. Network policy may
 still allow public Git reads.
 
-A [separately saved repository policy](../../reference/sandbox-policies.md#separately-saved-repository-grants)
-is read-only. Even an empty list blocks native Git deployment. The
-[upgrade from protected execution](../deploy/production-upgrade-credentials.md)
-removes these lists only for Agents with a retired `protected` revision.
-
 ## Network denials
 
 Open an Agent in the OCE console, select its running version, and choose
@@ -32,9 +27,12 @@ instead, and policy changes, including turning editing on, are refused. Policy r
    Suggestions are untrusted candidates. The card shows three at a time; **Show all**
    expands the list. Expand **Full executable path** before reviewing a suggestion.
    With editing off, **View suggestions** still lets you inspect candidates.
-2. Read the denial count and any gap notices. The log starts with five rows per
-   page. Search the loaded window or use **Next** to inspect more records. Expand
-   a row for decision metadata and its sanitized log. Missing fields stay unknown.
+2. Read the denial count and any gap notices. The count covers only the
+   [loaded window](../../reference/sandbox-policies.md#denials-and-recommendations).
+   If the count is zero, check suggested rules for earlier blocked connections.
+   The log starts with five rows per page. Search the loaded window or use
+   **Next** to inspect more records. Expand a row for decision metadata and its
+   sanitized log. Missing fields stay unknown.
    **Follow** collects updates without moving the rows you are inspecting; select
    **Show newest** to display them.
 3. Choose **Allow this** for one denial, or select several and choose
@@ -101,10 +99,13 @@ refresh and review the current additions. After a timeout or unconfirmed
 application, refresh and inspect the recorded state before submitting another
 request.
 
-For ordinary Strands Box rules, save for the next deployment. A revision
-with managed credentials cannot apply rules live. A nonempty edit can fail
-when the [Proxy cannot enforce the combined policy](../../reference/drivers/credential-proxy.md#limits).
-To remove running access, stop the Agent and wait for Stop to complete.
+On OpenShell, wait for activation to finish before applying ordinary rules
+to a revision with managed credentials. Preview uses the draft. Apply also
+checks the running revision's credential restrictions. If the bindings differ,
+a rule can pass preview but fail to apply. Save for the next deployment instead.
+
+For Strands Box or repository access, deploy a new version. To remove access
+before deployment, stop the Agent and wait for Stop to complete.
 
 Deployment checks the rules against the Installation ceiling and the Sandbox
 Driver's policy. For native Git, the Credential Proxy also rejects any rule
@@ -227,7 +228,5 @@ Git** for clone and fetch. Choose **Read/write Git** when the Agent needs push
 access. Review the [metadata GET and other API permissions](../../reference/repository-credentials/access-levels.md#public-repository-metadata) that accompany each selection.
 
 Choose **Save Agent draft**. Review the selections in **Repositories**, then
-deploy. OCC checks current approval at deployment. If an older draft asks
-you to **Review saved GitHub access**, confirm its saved list before the
-first deployment. If the policy version has changed, reload the draft and
-review the list again. [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+deploy. OCC checks current approval at deployment.
+[GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)

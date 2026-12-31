@@ -19,6 +19,8 @@ have no supported in-place upgrade command.
       including private DNS answers, Box defaults and [repository metadata](../../reference/repository-credentials/access-levels.md#public-repository-metadata)
       for every Sandbox process. If preflight blocks replacement, stop affected Agents
       and finish cleanup with the original Worker. Preserve history. Deploy fresh revisions.
+- [ ] For OpenShell, add [`network.excludedCidrs`](one-off-upgrades.md#openshell-cluster-exclusions)
+      in the candidate.
 - [ ] Check [public Git reads](../../reference/repository-credentials/public-git-reads.md).
       Remove conflicting Agent grants or Templates, or [set](production-installation-changes.md)
       `sandboxNetworkPolicyDefaults: []` before resuming deployments.

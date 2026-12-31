@@ -4,6 +4,7 @@ import {
   AGENT_CHILD_RESOURCE_KINDS,
   PERMISSION_ACTIONS,
   RESOURCE_KINDS,
+  SUPPORTED_PERMISSION_ACTIONS,
   type AccessBinding,
   type AccessBindingSubjectKind,
   type AuthorizationDecision,
@@ -421,8 +422,18 @@ test("managed Namespace Roles can read and publish plugins in the bound Namespac
       },
     );
   }
+  // Credential Sources also support operate, but chat can only target an Agent.
+  await assert.rejects(
+    platform.transact((unit) =>
+      native.createNamespaceRole(
+        { policy: unit.iamPolicy },
+        role("source-chat", [{ action: "interact", resourceKind: "credential_source" }]),
+      ),
+    ),
+    /managed Role permission action is invalid/,
+  );
   assert.deepEqual(await platform.read((unit) => unit.iamPolicy.listRoles("namespace-a")), []);
-  // Non-Namespace kinds keep every action.
+  // A Namespace Role can still grant those actions on Agents.
   await platform.transact((unit) =>
     native.createNamespaceRole(
       { policy: unit.iamPolicy },
@@ -430,6 +441,7 @@ test("managed Namespace Roles can read and publish plugins in the bound Namespac
         { action: "read", resourceKind: "namespace" },
         { action: "publish_plugins", resourceKind: "namespace" },
         { action: "delete", resourceKind: "agent" },
+        { action: "interact", resourceKind: "agent" },
       ]),
     ),
   );
@@ -607,6 +619,14 @@ test("fresh bootstrap seed creates human and service administrators on one share
       ).allowed,
       true,
     );
+    for (const action of ["operate", "interact"] as const) {
+      const decision = await driver.authorize({
+        principalId,
+        action,
+        resource: { kind: "agent", namespaceId: "ns_created", id: "agt_created" },
+      });
+      assert.equal(decision.allowed, true, `${principalId} needs agent:${action}`);
+    }
   }
 });
 
@@ -725,6 +745,56 @@ test("identity access coverage requires every target grant at the same or a broa
     await driver.coversIdentityAccess(malformed as IdentityAccessCoverageRequest),
     false,
   );
+});
+
+test("Agent chat has independent grants, restrictions and service identity coverage", async () => {
+  const scope = { namespaceId: "tenant-a" };
+  const target = { ...scope, resourceKind: "agent", resourceId: "agent-a" } as const;
+  const actions = ["interact", "operate", "administer"] as const;
+  const driver = createDriver({
+    identities: [
+      coveragePrincipal("member"),
+      coveragePrincipal("operator"),
+      coveragePrincipal("administrator"),
+      { kind: "service_principal", id: "client", ...scope },
+    ],
+    groups: [{ id: "chat-users", name: "Chat users", ...scope }],
+    memberships: [{ groupId: "chat-users", principalId: "member", ...scope }],
+    roles: actions.map((action) => ({
+      id: action,
+      permissions: [{ action, resourceKind: "agent" }],
+    })),
+    bindings: [
+      coverageBinding("team", "chat-users", "interact", scope, "group"),
+      coverageBinding("operations", "operator", "operate", scope),
+      coverageBinding("admin", "administrator", "administer", scope),
+      coverageBinding("service", "client", "interact", target),
+    ],
+    restrictions: [
+      { id: "deny-operations", effect: "deny", action: "operate", ...target },
+      { id: "deny-chat", effect: "deny", action: "interact", ...target, resourceId: "agent-b" },
+    ],
+  });
+  const allowed = async (principalId: string, action: PermissionAction, id: string) =>
+    (await driver.authorize({ principalId, action, resource: { kind: "agent", id, ...scope } }))
+      .allowed;
+  const covers = (principalId: string, targetIdentityId: string) =>
+    driver.coversIdentityAccess({ principalId, targetIdentityId });
+
+  // A restriction on operations leaves inherited chat intact and vice versa.
+  assert.equal(await allowed("member", "interact", "agent-a"), true);
+  assert.equal(await allowed("operator", "operate", "agent-a"), false);
+  assert.equal(await allowed("member", "interact", "agent-b"), false);
+  assert.equal(await allowed("operator", "operate", "agent-b"), true);
+  assert.equal(await allowed("member", "operate", "agent-b"), false);
+  assert.equal(await allowed("operator", "interact", "agent-a"), false);
+  assert.equal(await allowed("administrator", "interact", "agent-a"), false);
+
+  // Only the Group grant covers the exact chat grant when managing the client's keys.
+  assert.equal(await covers("member", "client"), true);
+  assert.equal(await covers("operator", "client"), false);
+  assert.equal(await covers("administrator", "client"), false);
+  assert.equal(await covers("member", "operator"), false);
 });
 
 test("identity access coverage counts Agent administer for a delegated read_logs grant", async () => {
@@ -943,6 +1013,7 @@ const reference = (() => {
         nonempty(request.resource.namespaceId) &&
         AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === request.resource.kind))) &&
     PERMISSION_ACTIONS.includes(request.action) &&
+    (request.action !== "interact" || request.resource.kind === "agent") &&
     RESOURCE_KINDS.includes(request.resource.kind);
 
   function authorize(state: NativeIAMState, request: AuthorizationRequest) {
@@ -1292,9 +1363,10 @@ function randomPolicies(seed: number) {
       const permissions: Permission[] = [];
       const keys = new Set<string>();
       for (let p = 0, m = int(1, 8); p < m; p += 1) {
+        const resourceKind = pickRequired(RESOURCE_KINDS);
         const permission = {
-          action: pickRequired(PERMISSION_ACTIONS),
-          resourceKind: pickRequired(RESOURCE_KINDS),
+          action: pickRequired(SUPPORTED_PERMISSION_ACTIONS[resourceKind]),
+          resourceKind,
         };
         const key = `${permission.action}/${permission.resourceKind}`;
         if (keys.has(key) && !bad(0.3)) {
@@ -1360,7 +1432,7 @@ function randomPolicies(seed: number) {
       restrictions.push({
         id: `restriction-${k}`,
         ...(resourceKind === "installation" || resourceKind === "namespace" ? {} : scope(0.6)),
-        action: pickRequired(PERMISSION_ACTIONS),
+        action: pickRequired(SUPPORTED_PERMISSION_ACTIONS[resourceKind]),
         resourceKind,
         ...(chance(0.5) ? {} : { resourceId: pickRequired(resourceIds) }),
         effect: bad(0.05) ? "allow" : "deny",

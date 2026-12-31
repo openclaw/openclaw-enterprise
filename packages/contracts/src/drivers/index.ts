@@ -1,3 +1,4 @@
+import type { PlatformDriver } from "./platform/index.ts";
 import type { NamespaceLifecycleHooks } from "./namespace-lifecycle.ts";
 import type { ChannelDriver } from "./channel/index.ts";
 import type { ComputeDriver, ComputeLifecycleHooks } from "./compute/index.ts";
@@ -24,6 +25,7 @@ export const DRIVER_CAPABILITIES = Object.freeze([
   "sandbox",
   "plugin",
   "channel",
+  "platform",
   "repo",
   "credential_proxy",
   "token_service",
@@ -54,6 +56,7 @@ export type DriverByCapability = {
   compute: ComputeDriver;
   plugin: PluginDriver;
   channel: ChannelDriver;
+  platform: PlatformDriver;
   repo: RepositoryPolicyDriver;
   credential_proxy: CredentialProxyDriver;
   token_service: TokenServiceDriver;

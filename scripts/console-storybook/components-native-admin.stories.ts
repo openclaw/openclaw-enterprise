@@ -29,5 +29,7 @@ export const NativeAvailableAfterDeploy = {
   ...story("nativeAvailableAfterDeploy"),
   name: "Available once a deployment completes",
 };
+export const NativeAvailableAfterActivation = story("nativeAvailableAfterActivation");
+export const NativeAvailableAfterCancel = story("nativeAvailableAfterCancel");
 
 export const OperatorChat = { ...story("nativeOperatorChat"), name: "Operator chat" };

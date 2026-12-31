@@ -67,7 +67,7 @@ import {
   insertIAMState,
   addLocalGroupMemberships,
   insertNativeIAMPrincipal,
-  readNativeIAMState,
+  NativeIAMReader,
   removeLocalGroupMemberships,
   type PersistedNativeIAMPrincipalSeed,
   type PersistedNativeIAMState,
@@ -330,6 +330,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     PostgresPlatformStateOptions["preparedTokenProof"]
   >;
   private knownInstallationId: string | undefined;
+  private readonly nativeIAMReader = new NativeIAMReader();
   private bootstrapNativeIAM: PersistedNativeIAMState | undefined;
   private readonly contexts = new WeakMap<PlatformUnitOfWork, TransactionContext>();
   private readonly currentTransaction = new AsyncLocalStorage<TransactionContext>();
@@ -417,7 +418,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       // mutation and audit. An escaped callback retains a closed lifetime and
       // cannot silently acquire a new client after the original operation ends.
       return current.lifetime.run(() =>
-        readNativeIAMState(current, () => this.currentInstallation(current), installationId),
+        this.nativeIAMReader.read(current, () => this.currentInstallation(current), installationId),
       );
     }
     return this.execute({
@@ -427,7 +428,11 @@ export class PostgresPlatformState implements PlatformStateStore {
         if (installation === undefined && this.bootstrapNativeIAM !== undefined) {
           return this.bootstrapNativeIAM;
         }
-        return readNativeIAMState(context, () => this.currentInstallation(context), installationId);
+        return this.nativeIAMReader.read(
+          context,
+          () => this.currentInstallation(context),
+          installationId,
+        );
       },
     });
   }
@@ -446,7 +451,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       throw new DependencyUnavailableError("The platform transaction is unavailable.");
     }
     return context.lifetime.run(() =>
-      readNativeIAMState(context, () => this.currentInstallation(context), installationId),
+      this.nativeIAMReader.read(context, () => this.currentInstallation(context), installationId),
     );
   }
 
@@ -1468,6 +1473,40 @@ export class PostgresPlatformState implements PlatformStateStore {
         const row = decodeQueryRows(result)[0];
         return row === undefined ? undefined : text(row, "actor_id");
       },
+      getAgentSystemPrompt: async () => {
+        const installation = await this.currentInstallation(context);
+        if (installation === undefined) {
+          return undefined;
+        }
+        const result = await client.query(
+          `SELECT installation_id, template, updated_at, updated_by
+           FROM occ.installation_agent_system_prompt WHERE installation_id = $1`,
+          [installation.id],
+        );
+        const row = decodeQueryRows(result)[0];
+        if (row === undefined) {
+          return undefined;
+        }
+        return immutableCopy({
+          installationId: text(row, "installation_id"),
+          // Empty text disables the addition. NULL selects the built-in template.
+          template: row.template as string | null,
+          updatedAt: timestamp(row, "updated_at"),
+          updatedBy: text(row, "updated_by"),
+        });
+      },
+      saveAgentSystemPrompt: async (prompt) => {
+        await this.requireInstallation(context, prompt.installationId);
+        await client.query(
+          `INSERT INTO occ.installation_agent_system_prompt
+             (installation_id, template, updated_at, updated_by)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (installation_id) DO UPDATE
+           SET template = EXCLUDED.template, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+          [prompt.installationId, prompt.template, prompt.updatedAt, prompt.updatedBy],
+        );
+        return immutableCopy(prompt);
+      },
       holdSandboxNetworkPolicyCeiling: async (mode) => {
         await client.query(
           mode === "shared"
@@ -1651,6 +1690,15 @@ export class PostgresPlatformState implements PlatformStateStore {
             : "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
           [IAM_CONFIGURATION_LOCK_KEY],
         );
+      },
+      consumeAgentInteractCheck: async () => {
+        const installation = await this.requireInitialized(context);
+        const result = await client.query(
+          `UPDATE occ.installation SET agent_interact_pending = false
+           WHERE id = $1 AND agent_interact_pending`,
+          [installation.id],
+        );
+        return result.rowCount === 1;
       },
     };
 
@@ -2167,6 +2215,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     });
 
     const iamPolicy = postgresIAMPolicy(client, {
+      scimLinkedGroupIds: (ids) => this.nativeIAMReader.scimLinkedGroupIds(client, ids),
       requireInitialized: () => this.requireInitialized(context),
       lockNamespace: namespaces.lockNamespace,
     });

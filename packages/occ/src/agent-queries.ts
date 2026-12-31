@@ -149,16 +149,20 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       throw error;
     };
     try {
-      const authorization = await authorize(principalId, "operate", resource);
+      const authorization = await authorize(principalId, "interact", resource);
       if (outsideCredentialScope) {
         throw new AuthorizationDeniedError(
           "The Agent is outside the service credential's Namespace.",
           authorization.decision.evidence,
-          { action: "operate", resource },
+          { action: "interact", resource },
           principalId,
         );
       }
     } catch (error) {
+      // A failed IAM lookup is not a denial. An out-of-scope key must still see 404.
+      if (error instanceof DependencyUnavailableError && !outsideCredentialScope) {
+        rethrowPermissionError(error);
+      }
       if (
         error instanceof AuthorizationDeniedError &&
         (outsideCredentialScope ||
@@ -238,7 +242,7 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       if ((await authorizationDecision(principalId, "administer", resource)).decision.allowed) {
         return "administer";
       }
-      action = "operate";
+      action = "interact";
     }
     await authorize(principalId, action, resource);
     return action;
@@ -561,9 +565,10 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
   ) {
     const action = await authorizeAgentAccess(principalId, namespaceId, agentId, access);
     const browserAccess = access === "browser";
+    const needsRunningAgent = action === "operate" || action === "interact";
     return read(async (state) => {
       const { namespace, agent } = await exactAgent(state, namespaceId, agentId);
-      if (action === "operate" && agent.status !== "active") {
+      if (needsRunningAgent && agent.status !== "active") {
         throw new AgentDeletingError();
       }
       if (!isNonEmptyString(agent.activeRevisionId)) {
@@ -574,9 +579,11 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
         // a running one is still activating its version (finding D768).
         throw new NoActiveAgentRevisionError(agent.desiredRuntimeState !== "running");
       }
-      if (action === "operate" && agent.desiredRuntimeState !== "running") {
+      if (needsRunningAgent && agent.desiredRuntimeState !== "running") {
         throw new ResourceStateConflictError(
-          "The Agent workspace is not writable while it is stopping.",
+          action === "interact"
+            ? "Chat is unavailable while the Agent is stopping."
+            : "The Agent workspace is not writable while it is stopping.",
         );
       }
       const revision = await state.revisions.findRevision(

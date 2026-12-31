@@ -20,6 +20,8 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   const event = join(directory, "event.json");
   const report = join(directory, "qa-matrix-evidence/matrix.json");
   const matrixFile = "tests/integration/qa-matrix-real.test.mjs";
+  const compose = "tests/integration/local-first-agent-openshell-real.test.mjs";
+  const wrapper = "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
   const matrix = {
     OCC_TEST_QA_INSTALLATION: "compose",
     OCC_TEST_QA_PRESET: "Codex",
@@ -33,23 +35,25 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   await mkdir(join(directory, "qa-matrix-evidence"));
 
   async function check(
-    paths: string,
+    request:
+      | string
+      | { path: string; configuration: string }
+      | { event: { schedule: string }; paths: string; index: number },
     names: string[],
-    status: 0 | 1,
+    status: 0 | 1 | "wrong-row",
     overrides: Record<string, unknown> = {},
     file = matrixFile,
     fileOverrides: Record<string, unknown> = {},
   ) {
     let lane: "qa-matrix" | "dev-up-k3d" | "openshell" | "gateway-routing" =
       file === matrixFile ? "qa-matrix" : "dev-up-k3d";
-    if (file.endsWith("openshell-k3d-real.test.mjs")) {
+    if (file === compose || file === wrapper) {
       lane = "openshell";
     } else if (file.endsWith("oidc-agent-chat-k3d-real.test.ts")) {
       lane = "gateway-routing";
     }
     const podman = file === matrixFile && matrix.OCC_TEST_QA_PRESET === "OpenClaw";
-    // Each fixture uses the first job in its family. The schedule request
-    // shares the runtime image with an OpenShell job.
+    // The OIDC schedule scenario shares the runtime image with an OpenShell job.
     const jobs = {
       "qa-matrix": podman ? "podman" : "qa",
       openshell: "openshell",
@@ -78,23 +82,43 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
       ...overrides,
     };
     await writeFile(join(directory, `results/${lane}.json`), JSON.stringify(result));
-    await writeFile(event, JSON.stringify({ inputs: { paths } }));
+    const selection = typeof request === "string" ? { path: request } : request;
+    const merge = "configuration" in selection;
+    const scheduled = "event" in selection;
+    const paths = scheduled ? selection.paths : selection.path;
+    const sender = { login: "maintainer", type: "User" };
+    const repository = "openclaw/openclaw-enterprise";
+    const dispatch = merge
+      ? { sender, inputs: { merge_sha: sha, paths: `${paths}@${selection.configuration}` } }
+      : { inputs: { paths } };
+    await writeFile(event, JSON.stringify(scheduled ? selection.event : dispatch));
     await writeFile(summary, "");
-    const command = spawnSync(process.execPath, ["scripts/ci/qa-advisory-results.ts"], {
+    const options = {
       cwd: new URL("../../", import.meta.url),
-      encoding: "utf8",
+      encoding: "utf8" as const,
       timeout: 5000,
       env: {
         RUNNER_TEMP: directory,
         GITHUB_REF: "refs/heads/main",
-        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_EVENT_NAME: scheduled ? "schedule" : "workflow_dispatch",
         GITHUB_EVENT_PATH: event,
         GITHUB_STEP_SUMMARY: summary,
         GITHUB_SHA: sha,
         GITHUB_RUN_ID: "12",
-        GITHUB_RUN_ATTEMPT: "3",
+        GITHUB_RUN_ATTEMPT: merge ? "1" : "3",
+        ...(merge
+          ? {
+              GITHUB_WORKFLOW: "Merge QA",
+              GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/qa-merge.yml@refs/heads/main`,
+              GITHUB_WORKFLOW_SHA: sha,
+              GITHUB_REPOSITORY: repository,
+              GITHUB_REF_PROTECTED: "true",
+              GITHUB_ACTOR: sender.login,
+              GITHUB_TRIGGERING_ACTOR: sender.login,
+            }
+          : {}),
         GITHUB_JOB: jobs[lane],
-        CI_ADVISORY_INDEX: "0",
+        CI_QA_INDEX: scheduled ? String(selection.index) : "0",
         CI_SHARED_RUNTIME: String(lane === "gateway-routing"),
         CI_SELECTED_LANE: lane,
         CI_SELECTED_TEST_FILE: podman ? "" : file,
@@ -104,12 +128,31 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
           ? { OCC_TEST_QA_CONTAINER_ENGINE: "podman", OCC_TEST_QA_SANDBOX_DRIVER: "openshell" }
           : {}),
       },
-    });
+    };
+    if (merge) {
+      const output = join(directory, "selection.txt");
+      await writeFile(output, "");
+      const row = spawnSync(process.execPath, ["scripts/ci/qa-matrix-jobs.mjs"], {
+        ...options,
+        env: { ...options.env, CI_QA_REQUEST: "advisory", GITHUB_OUTPUT: output },
+      });
+      assert.ifError(row.error);
+      assert.equal(row.status, status === "wrong-row" ? 1 : 0, row.stderr);
+      assert.equal(
+        await readFile(output, "utf8"),
+        status === "wrong-row" ? "" : `lane=${lane}\nfile=${file}\n`,
+      );
+    }
+    const command = spawnSync(process.execPath, ["scripts/ci/qa-advisory-results.ts"], options);
     assert.ifError(command.error);
     const text = await readFile(summary, "utf8");
-    assert.equal(command.status, status, text + command.stderr);
+    assert.equal(command.status, status === "wrong-row" ? 1 : status, text + command.stderr);
     assert.ok(!(command.stdout + command.stderr + text).includes(marker));
-    assert.match(text, /Run 12, attempt 3/);
+    if (status === "wrong-row") {
+      assert.match(text, /No Advisory evidence recorded/);
+      return text;
+    }
+    assert.ok(text.includes(`Run 12, attempt ${options.env.GITHUB_RUN_ATTEMPT}`));
     assert.equal(text.includes("evidence is incomplete"), status !== 0);
     return text;
   }
@@ -149,6 +192,14 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   await writeFile(report, JSON.stringify(evidence));
   const single = await check(source, names, 0);
   assert.ok(single.includes(source) && !single.includes(deletion));
+  // Both cells own this path at index zero when requested alone. The Compose
+  // row must never start or receive credit for a Kubernetes request.
+  const merge = { path: source, configuration: cell };
+  const accepted = await check(merge, names, 0);
+  assert.ok(accepted.includes(source) && accepted.includes(cell) && !accepted.includes(deletion));
+  await check({ ...merge, configuration: "kubernetes/Codex" }, names, "wrong-row");
+  const incomplete = await check(merge, names, 1, { cleanup: undefined });
+  assert.match(incomplete, /no successful cleanup result/);
   const shared = await check(`${source},${deletion}`, names, 0);
   assert.ok(shared.includes(source) && shared.includes(deletion));
   await check(source, names.slice(0, -1), 1);
@@ -309,26 +360,55 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
 
   // The hosted Kubernetes wrapper creates a fresh installation. Its audit
   // reader must link the replacement turn as well as the first one.
-  const wrapper = "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
   const { default: openShell } = await import("../../scripts/ci/test-suites/openshell.json", {
     with: { type: "json" },
   });
-  const sharedChecks = openShell.files.find(
-    (entry) => entry.path === "tests/integration/local-first-agent-openshell-real.test.mjs",
-  );
-  const audit = [
-    ...Object.keys(sharedChecks!.ownership.supportingChecks!),
-    "the first native worker reads its workspace and runs exec",
+  const sharedChecks = openShell.files.find((entry) => entry.path === compose);
+  const support = Object.keys(sharedChecks!.ownership.supportingChecks!);
+  const live = [
     "a local Kubernetes installer can deploy and reuse an Agent but cannot replace its key after external changes",
     "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution",
+  ];
+  const audit = [
+    ...live,
+    "the first native worker reads its workspace and runs exec",
     "dedicated OpenClaw links HTTP turns in the same session to their saved messages",
     ...["first", "replacement"].flatMap((stage) => [
       `dedicated OpenClaw links the saved message to the turn on the ${stage} revision`,
       `dedicated OpenClaw answers chat and records its model response on the ${stage} revision`,
     ]),
   ];
-  await check("observability/trace-audit", audit, 0, {}, wrapper);
-  await check("observability/trace-audit", audit.slice(0, -1), 1, {}, wrapper);
+  await check("observability/trace-audit", [...support, ...audit], 0, {}, wrapper);
+  await check("observability/trace-audit", [...support, ...audit.slice(0, -1)], 1, {}, wrapper);
+  await check("observability/trace-audit", audit, 1, {}, wrapper);
+  const diagnose = await check("agent/diagnose", [...support, ...live], 0, {}, compose);
+  assert.ok(diagnose.includes("| agent/diagnose | 0 | 11 |"));
+  await check("agent/diagnose", live, 1, {}, compose);
+
+  // The scheduled jobs keep both installations and the Kubernetes audit checks.
+  // Only Mandatory runs the shared First Agent checks automatically.
+  const { planEvent } = await import("../../scripts/ci/qa-advisory.mjs");
+  const { advisoryJobs } = await import("../../scripts/ci/qa-matrix-jobs.mjs");
+  const cron = { schedule: "17 */6 * * *" };
+  const plan = planEvent(cron, { GITHUB_EVENT_NAME: "schedule" });
+  const openShellJobs: typeof plan.invocations = advisoryJobs(plan.invocations).jobs.openshell;
+  for (const [path, titles] of [
+    [compose, live],
+    [wrapper, audit],
+  ] as const) {
+    const index = openShellJobs.findIndex((job) => job.file === path);
+    assert.ok(index >= 0, path);
+    const request = { event: cron, paths: plan.paths.join(","), index };
+    const planned = openShellJobs[index]!.cases.map(({ name }) => name);
+    assert.deepEqual(planned.sort(), [...titles].sort());
+    await check(request, titles, 0, {}, path);
+    const missing = await check(request, titles.slice(0, -1), 1, {}, path);
+    assert.ok(missing.includes(titles.at(-1)!));
+    const repeated = await check(request, [...titles, ...support], 1, {}, path);
+    for (const name of support) {
+      assert.ok(repeated.includes(`Unexpected scheduled case in ${path} — ${name}`));
+    }
+  }
 });
 
 test("Advisory timing distinguishes failed cleanup, skipped work and missing evidence", async (t) => {
@@ -482,7 +562,7 @@ test("Full QA exposes only fixed failure labels and keeps blocked work separate"
   const evidence = join(directory, "qa-matrix-evidence");
   const output = join(directory, "output");
   const summary = join(directory, "summary");
-  const workflow = await readWorkflow("full-integration-execution");
+  const workflow = await readWorkflow("ci");
   const observer = workflow.jobs["qa-matrix"]?.steps?.find((step) => step.id === "snapshot");
   assert.ok(observer && typeof observer.run === "string");
   const command = observer.run;

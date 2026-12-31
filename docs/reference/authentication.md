@@ -252,7 +252,7 @@ if they cause duplicate-cookie refusals. External-provider attempt cookies
 remain host-only.
 
 Native-host requests authenticate the shared OCE session or host-only handle, resolve the exact
-Agent represented by the requested host, authorize exact Agent `operate` or `administer`, and
+Agent represented by the requested host, authorize Agent `administer` or `interact`, and
 validate the selected version and supported native configuration before
 proxying. OCC strips browser cookies, `Authorization`, API and session keys,
 forwarded identity, and native scope headers before forwarding upstream, so the native

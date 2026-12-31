@@ -3,6 +3,7 @@ import type {
   AdmittedRepositoryBinding,
   AgentRevision,
   GitHubAppInstallationCredentialSource,
+  StaticCredentialSource,
   RepositoryAccess,
   RepositoryRevisionState,
   SourceBackedRepositoryRevisionState,
@@ -137,7 +138,9 @@ export function validRepositoryAccess(value: unknown): value is RepositoryAccess
         ? !hasAccess ||
           (entry.access !== "read" && entry.access !== "write") ||
           (entry.profile ?? value.defaultProfile) !== "github-repository"
-        : hasAccess) ||
+        : hasAccess &&
+          ((entry.access !== "read" && entry.access !== "write") ||
+            (entry.profile ?? value.defaultProfile) !== "github-repository")) ||
       seen.has(entry.repositoryRef)
     ) {
       return false;
@@ -212,7 +215,7 @@ export function validRepositoryRevisionState(
 export type ResolveStagedRepositoryBinding = (input: {
   readonly namespaceId: string;
   readonly binding: AdmittedRepositoryBinding;
-  readonly source: Readonly<GitHubAppInstallationCredentialSource>;
+  readonly source: Readonly<GitHubAppInstallationCredentialSource | StaticCredentialSource>;
 }) => string | undefined;
 
 /**
@@ -240,6 +243,46 @@ export function repositoryAccessAuthorizesStagedRevision(
   );
   const repositoryCredentials = revision.repositoryCredentials;
   const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
+  if (source?.type === "static") {
+    if (
+      !access?.repositories.length ||
+      access.githubAppClientId !== undefined ||
+      !resolveBinding ||
+      !repositoryBinding ||
+      repositoryBinding.sourceRef.namespaceId !== revision.namespaceId ||
+      repositoryBinding.sourceRef.id !== source.id ||
+      source.namespaceId !== revision.namespaceId ||
+      source.state !== "ready" ||
+      repositoryCredentials?.authorization !== "credential_source" ||
+      !grants?.length ||
+      grants.length !== repositoryCredentials.bindings.length ||
+      revision.harnessAuth.method !== "credential_source" ||
+      source.tokenServiceInstanceId !==
+        revisionCredentialSourceSnapshot(revision, revision.harnessAuth.sourceId)
+          ?.tokenServiceInstanceId
+    ) {
+      return false;
+    }
+    const matched = new Set<string>();
+    return repositoryCredentials.bindings.every((binding) => {
+      const selected = access.repositories.find(
+        ({ repositoryRef, profile }) =>
+          repositoryRef === binding.repositoryRef &&
+          (profile ?? access.defaultProfile) === binding.profile,
+      );
+      const repository = resolveBinding({ namespaceId: revision.namespaceId, binding, source });
+      if (!repository || matched.has(repository) || !selected?.access) {
+        return false;
+      }
+      matched.add(repository);
+      return grants.some(
+        (grant) =>
+          grant.repository === repository &&
+          grant.apiLimits === undefined &&
+          (selected.access === "write" || grant.access === "read"),
+      );
+    });
+  }
   if (
     (!resolveBinding && !access?.githubInstallationId) ||
     !access?.githubAppClientId ||

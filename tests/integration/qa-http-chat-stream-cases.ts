@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, get, type IncomingMessage, type ServerResponse } from "node:http";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 function completionFrame(content: string, end = "\n\n", index?: number) {
   return `data: ${JSON.stringify({ object: "chat.completion.chunk", choices: [{ index, delta: { content } }] })}${end}`;
@@ -84,16 +88,24 @@ type Outcome = {
   completedSseResponses: number;
   sseObservations: string[];
   sseFailure?: unknown;
+  recallFailure?: unknown;
 };
 
 async function startReceiptLoopback(
   t: TestContext,
   respond: (response: ServerResponse, actor: Actor, planted: string) => void | Promise<void>,
-  failCleanup = false,
+  {
+    failCleanup = false,
+    recall,
+  }: {
+    failCleanup?: boolean | undefined;
+    recall?: { database: string; seed: string; followUp: string };
+  } = {},
 ) {
   const { verifyQaHttpChat } = await import("../helpers/qa-http-chat.ts");
   const planted = "qa-loopback-only-" + randomUUID();
   const requests: Actor[] = [];
+  let seeded = false;
   const serialized: string[] = [];
   const finalizers: string[] = [];
   let keyCount = 0;
@@ -121,6 +133,16 @@ async function startReceiptLoopback(
       const actor = request.headers.cookie === undefined ? "service" : "human";
       requests.push(actor);
       await respond(response, actor, planted);
+    } else if (requests.length === 2 && recall) {
+      // The second completion misses the phrase. Neither answer nor provider fields can be logged.
+      response.end(
+        JSON.stringify({
+          id: seeded ? recall.followUp : recall.seed,
+          object: "chat.completion",
+          choices: [{ message: { content: planted }, finish_reason: planted }],
+        }),
+      );
+      seeded = true;
     } else if (requests.length === 2) {
       // Stop at the first conversation request after proving both successful SSE attempts.
       response.writeHead(418).end();
@@ -202,6 +224,19 @@ async function startReceiptLoopback(
         return "BLOCKED";
       }
       return args.at(-3) === "readback" ? "match" : "";
+    },
+    kubectlArguments(...args: string[]) {
+      return args;
+    },
+    async run(_command: string, args: string[], options: { input: string }) {
+      assert.ok(recall);
+      // Execute the same read-only Gateway program against disposable SQLite metadata.
+      const program = args.slice(args.indexOf("--") + 2, -1);
+      return execFileSync(process.execPath, [...program, recall.database], {
+        input: options.input,
+        encoding: "utf8",
+        stdio: "pipe",
+      });
     },
     async record(name: string, value: unknown) {
       const json = JSON.stringify(value, null, 2);
@@ -370,7 +405,9 @@ export function registerQaHttpChatStreamCases() {
     ];
     for (const control of controls) {
       await t.test(control.name, async (context) => {
-        const loopback = await startReceiptLoopback(context, control.respond, control.failCleanup);
+        const loopback = await startReceiptLoopback(context, control.respond, {
+          failCleanup: control.failCleanup,
+        });
         await assert.rejects(loopback.verification, control.primary);
         assert.deepEqual(loopback.requests, ["human"]);
         const outcome = loopback.outcome();
@@ -416,6 +453,40 @@ export function registerQaHttpChatStreamCases() {
     assert.equal(outcome.completedSseResponses, 2);
     assert.deepEqual(outcome.sseObservations, ["incremental", "incremental"]);
     assert.equal(Object.hasOwn(outcome, "sseFailure"), false);
+  });
+
+  test("QA HTTP chat reports session continuity on a phrase miss without disclosing turn data", async (t) => {
+    const database = join(await temporaryDirectory(t, "qa-recall-"), "agent.sqlite");
+    const seed = `chatcmpl_${randomUUID()}`;
+    const followUp = `chatcmpl_${randomUUID()}`;
+    const db = new DatabaseSync(database);
+    t.after(() => db.close());
+    db.exec(
+      "CREATE TABLE transcript_event_identities(session_id TEXT, event_type TEXT, message_idempotency_key TEXT)",
+    );
+    const insert = db.prepare("INSERT INTO transcript_event_identities VALUES (?, 'message', ?)");
+    insert.run("first", seed + ":user");
+    insert.run("first", followUp + ":user");
+    async function check(inputSessions: string, file = database) {
+      const loopback = await startReceiptLoopback(t, sendIncremental, {
+        recall: { database: file, seed, followUp },
+      });
+      await assert.rejects(loopback.verification, /must include the exact phrase \(original-key\)/);
+      assert.deepEqual(loopback.outcome().recallFailure, {
+        checkpoint: "original-key",
+        inputSessions,
+        finishReason: "unknown",
+      });
+    }
+    await check("same");
+    db.prepare(
+      "UPDATE transcript_event_identities SET session_id = 'second' WHERE message_idempotency_key = ?",
+    ).run(followUp + ":user");
+    await check("different");
+    // A copied input cannot identify one session unambiguously.
+    insert.run("second", seed + ":user");
+    await check("unresolved");
+    await check("unavailable", database + ".missing");
   });
 
   test("QA HTTP chat preserves valid coalesced delivery as unmeasured", async (t) => {

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-14"
-last_updated_session: "authoring-run/0a00920a-4afc-4333-8e19-99553c425fe8"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/4e009dd9-abb6-4072-8bb0-ca365deb9487"
 ---
 
 # Console Agent editing and runtime requests
@@ -169,8 +169,8 @@ The Plugin Driver validates selections before deployment [snapshots saved settin
 PATCHes `repositoryAccess`. Unsaved edits also block tabs; failed discovery leaves
 access unverified.
 
-Deployment rereads Agent and Configuration, requires authentication and
-Slack bindings, and blocks Teams. Reload if association, generation,
+Deployment rereads Agent and Configuration and checks Harness authentication
+and required channel bindings. Reload if association, generation,
 authentication, plugins, execution mode, Backend, or repository access change.
 Pending requests lock controls. Snapshot views deploy current settings. Failed
 reads prevent the bodyless deploy POST. Success opens the version. Read history
@@ -189,12 +189,15 @@ clear captures; pending saves retain recovery guards.
 Like Escape, cancellation discards channel drafts, clears credential inputs, and
 retains plugin selections. Pending channel saves and Source enrollment prevent dismissal.
 
-`apps/controller/src/console/channels.mts:renderChannels` renders Slack settings;
-only **Open draft** permits editing. The
-[console reference](../../reference/console/versions-and-channel-drafts.md)
-owns Slack requirements and rejected native shapes; Teams remains native JSON.
+`apps/controller/src/console/channels.mts:renderChannels` edits
+[supported Slack and Teams settings](../../reference/console/versions-and-channel-drafts.md)
+only in **Open draft**.
 
-The Slack drawer and Agent Credentials panel use `credential-source-picker.mts` to discover same-Namespace ready static Sources. The drawer selects app and bot tokens. The panel also selects Sources for signing, user, relay, and named-account credential references. The persisted Configuration binding is `{source:{kind:"credential_source",namespaceId,id},delivery:{type:"env"}}`. Ordinary edits preserve admitted Source references; a previous Namespace Secret binding requires a newly created Source. `agents/slack-directory.mts` sends `sourceId` to Channel directory lookup for channel, user, and approver search and name hydration. The API authorizes the target and exact Source `operate`, and rejects an unsupported owner before resolving custody. Console never exports a Source value.
+Channel drawers and **Credentials** use `credential-source-picker.mts` to list
+ready static Sources in the Namespace. Edits preserve Source bindings.
+`agents/channel-directory.mts` sends `sourceId` for [directory lookup](../agent-channel-directory.md).
+The API checks target access, Source `operate` and owner support before
+it reads the credential. The Console never receives its value.
 
 With the drawer closed, `console.mts` rechecks draft
 **Channels** access on tab return. Header **Refresh** uses `confirmForAgent` to require a valid
@@ -315,8 +318,11 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-15 22:05: Clarify channel binding checks and directory lookup. (authoring-run/4e009dd9-abb6-4072-8bb0-ca365deb9487 - 64a231d0915e0f1e18587623aa224107433fa0bf)
 - 2026-12-14 16:56: Distinguish caller permission from Agent grants at deployment (authoring-run/0a00920a-4afc-4333-8e19-99553c425fe8 - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 - 2026-12-07 22:26: Explain development mode for each new version. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-05 06:50: Explain missing Source grants for deployers. (authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e - d28836c1a813a5f2b1c36c0bc7a9fd781a21aaef)
+- 2026-12-03 23:35: Refresh records after a failure on the same Agent revision. (authoring-run/6fedb47a-5ebf-4066-bfe6-67cd61395ce8 - 762b10ba1f48ac148a2da36b0c9ecafe8b6d858f)
+- 2026-12-01 13:56: Shared directory field. (authoring-run/73c36b07-2b3a-4d6d-a57f-7761247d7d17 - ea03f80785e471a47439ff284a452432a88a4fae)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.

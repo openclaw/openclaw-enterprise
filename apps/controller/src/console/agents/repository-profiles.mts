@@ -52,7 +52,3 @@ export function githubAccessSummary(
   }
   return permissions.issues === undefined ? summary + " Issue creation unknown." : summary;
 }
-
-export function githubAccessLabel(access: "read" | "write") {
-  return access === "read" ? "Read-only" : "Contributor";
-}

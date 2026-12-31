@@ -4,8 +4,8 @@ Open **Agents**, then click an Agent name or an open area of its row. For setup,
 [Create and deploy Agents](../../reference/console/create-and-deploy.md).
 Saved settings don’t establish Agent or Slack connection health.
 
-If you can neither edit nor deploy the draft, the Console shows **View access**
-or **Operator access**. The tabs follow your grants. Open a readable version to
+If you can neither edit nor deploy the draft, the Console shows **View access**,
+**Chat access** or **Operator access**. The tabs follow your grants. Open a readable version to
 inspect its settings, use **Workspace files** to read live files, or choose
 **Open chat** when browser chat is available to you. Select **Refresh** to check
 again after access changes. The API checks each request.
@@ -209,8 +209,9 @@ The console has no chat panel. To give an Agent a task:
   decide who may mention it.
 - When [native browser access](#conditional-native-admin-panel) is enabled for
   the Installation and available for the Agent, sign in with a password or OIDC.
-  In Agent details, choose **Open chat** with Agent `operate` or **Open Agent UI**
+  In Agent details, choose **Open chat** with Agent `interact` or **Open Agent UI**
   with Agent `administer`. If you have both grants, **Open Agent UI** takes precedence.
+- For [HTTP chat](../agent-http-chat.md), you need `interact` even with `administer`.
 - Otherwise ask someone who can edit the Agent's Configuration to let you into
   its channel. An operator with cluster access can check a real response with
   [model verification](../operate/model-verification.md).

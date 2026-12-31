@@ -1566,7 +1566,7 @@ export function createPluginFields({
     let statusText =
       catalog?.message ??
       "Enter a service account token with the Codex harness to discover plugins. Existing selections remain in JSON.";
-    status.classList.toggle("plugin-loading", catalogLoading);
+    status.classList.toggle("progress-label", catalogLoading);
     if (catalogLoading || (reloadRequired && catalog?.status === "loading")) {
       statusText = tabs[0].query.trim() ? "Searching plugins…" : "Loading available plugins…";
     } else if (catalog?.status === "ready") {
@@ -2087,7 +2087,7 @@ export function createPluginFields({
       }
       if (!hasManagedTools && entry.toolStatus === "loading") {
         details.append(
-          element("p", { className: "hint plugin-loading", role: "status" }, "Loading tools…"),
+          element("p", { className: "hint progress-label", role: "status" }, "Loading tools…"),
         );
       } else if (!hasManagedTools && entry.tools === null && (!enablementOnly || entry.remoteId)) {
         if (!enablementOnly) {

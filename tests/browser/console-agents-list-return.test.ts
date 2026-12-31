@@ -412,6 +412,17 @@ void test("A return rereads only the rows the search shows", async (t) => {
     [...new Set(revisions)],
     [`/namespaces/${namespace.id}/agents/${target.id}/revisions`],
   );
+
+  // The restored query is still clearable after Back. Keyboard activation keeps typing in search.
+  const clear = page.getByRole("button", { name: "Clear search", exact: true });
+  await search.focus();
+  await page.keyboard.press("Tab");
+  assert.ok(await hasFocus(clear));
+  await page.keyboard.press("Enter");
+  assert.equal(await search.inputValue(), "");
+  assert.ok(await hasFocus(search));
+  assert.equal(await clear.count(), 0);
+  await name(first).waitFor();
 });
 
 // A row read in the page, by kind and Agent; null for any other request.

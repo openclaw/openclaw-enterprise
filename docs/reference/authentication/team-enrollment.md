@@ -118,7 +118,10 @@ For the first or a newer token, OCE applies these rules in the enrollment transa
 - It removes the memberships in mapped Groups that no matching rule selects. A
   person who matches no rule keeps the `groupIds` Groups and has no mapped membership.
 - It does not change memberships in other Groups, or in a Group that
-  [SCIM](../../guides/deploy/scim-users.md) manages.
+  [SCIM](../../guides/deploy/scim-users.md) manages. If SCIM created the Group
+  under an allowlist, its ID stays reserved after deletion. Neither `groupIds`
+  nor `groupMappings` can add members to it. The same rule can still assign
+  memberships in local Groups.
 
 Failed admission, a missing or malformed claim, an invalid token, an unavailable provider or a disabled account prevents enrollment. A later failure to issue a session leaves committed membership changes and audit events in place.
 While SCIM is enabled for the provider, and for a SCIM directory User, sign-in

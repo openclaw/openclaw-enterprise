@@ -255,7 +255,6 @@ test("Share Agent refusals", async (t) => {
     const [recipient] = fixture.provisionedAccounts;
     assert.ok(recipient, "Share recipient was provisioned");
     await panel.getByLabel("Existing person’s Principal ID").fill(recipient.principal.id);
-    await panel.getByRole("checkbox").check();
     return { page, panel };
   }
 

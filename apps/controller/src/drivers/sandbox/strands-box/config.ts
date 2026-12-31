@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   isLabelGlob,
+  usesSharedTokenLifecycle,
   injectionRequestMatch,
   isCanonicalRepositoryGrantList,
   bindingUsesHeader,
@@ -13,6 +14,7 @@ import {
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
 import {
   githubGitOperations,
+  githubMetadataParameter,
   isGitHubApiReadRequest,
   isGitHubRepositoryWriteRequest,
 } from "../../repo/github/access/registry.ts";
@@ -115,6 +117,14 @@ when { ${endpoint}${requestScope} };`;
 }
 
 function cedarPathPredicate(path: string, guardRepositoryFamily = false): string {
+  const parameter = guardRepositoryFamily && githubMetadataParameter(path);
+  if (parameter) {
+    const { prefix, suffix } = parameter;
+    // Cedar's * crosses slashes. Accept exactly one nonempty, unescaped segment.
+    const like = (value: string) =>
+      `context.input.path like ${JSON.stringify(prefix + value + suffix)}`;
+    return `(${like("*")} && !(${like("*/*")}) && !(${like("")}) && !(${like(".")}) && !(${like("*..*")}) && !(${like("*%*")}) && !(${like("*;*")}))`;
+  }
   if (!path.endsWith("/**")) {
     return `context.input.path == ${JSON.stringify(path)}`;
   }
@@ -559,10 +569,10 @@ export function compileStockRoutes(
       });
     } else if (binding.consumer.kind === "credential_source") {
       const snapshot = snapshotsBySourceId.get(binding.sourceRef.id);
-      if (snapshot?.sourceType !== "static" && snapshot?.sourceType !== "oauth2-refresh-token") {
+      const rotating = usesSharedTokenLifecycle(snapshot?.sourceType);
+      if (snapshot?.sourceType !== "static" && !rotating) {
         throw new Error("Unsupported Strands Box direct credential source type.");
       }
-      const rotating = snapshot.sourceType === "oauth2-refresh-token";
       const section = `api_${directApiIndex++}`;
       // Box 0.3.3 requires env:// secret.env to match the outer env name, whereas credsd://
       // supports arbitrary admitted secret.env names with zero direct keys in launcher env.

@@ -38,9 +38,46 @@ and `scripts/render-installation-profile.ts` between the deployed and candidate
 source. If the deployed release predates the TypeScript renderer, compare its
 `scripts/render-installation-profile.mjs` implementation with the candidate
 TypeScript file. Decide which changes to adopt and apply them as a separate
-change, not during an image upgrade. Run these commands from a checkout of the installed
-controller's source commit, not the release checkout, and keep the image
-references in `values.yaml` unchanged:
+change, not during an image upgrade.
+
+## Check the live release
+
+Use the installed controller's source commit. Preserve all chart-managed
+image references. Use the same kubeconfig, context, namespace and release
+throughout. Save values, manifests and hook output in an owner-only directory.
+
+1. Run `helm history oce` with the connection flags from the upgrade command
+   below. Record the revision number of the deployed release. Stop if you
+   cannot identify it or if a newer attempt exists. Reconcile any failed or
+   pending upgrade before continuing.
+2. Use that number for `N` in `helm get values oce --revision N --output yaml`,
+   `helm get manifest oce --revision N` and `helm get hooks oce --revision N`.
+   Save the results separately from your local files. Without the revision,
+   Helm can return a newer attempt.
+3. Compare the saved image references with the corresponding live resources.
+   Check every container and init container in the API and Worker Deployment
+   templates and any optional components. A dry run can miss live changes
+   that Helm would undo.
+
+## Check the proposed images
+
+Before patching the Secret or submitting the upgrade, render the installed
+chart with `helm template oce deploy/helm/openclaw-enterprise --is-upgrade`.
+Use the upgrade's namespace and exact candidate values file with `-f`.
+Even if the live and saved images agree, an older local file can change them.
+
+Compare every rendered image reference with the deployed manifest and
+hooks. For resources that remain installed, also compare the live images.
+Include the API, Worker and any enabled components, such as the Collector
+DaemonSet and an explicit Envoy image in the EnvoyProxy. For the initialization
+Job, compare the check, migration and bootstrap images with the saved hook
+even if Kubernetes already removed the Job.
+
+Stop on any image difference or missing evidence. Recheck the release
+revision and live images before applying. Afterward, verify the live images
+and rollout status.
+
+## Apply the Installation change
 
 Run the setup once for each reviewed change. If
 `/secure/occ/installation.yaml.before` already exists, preserve it and reconcile
@@ -55,13 +92,19 @@ cp /secure/occ/installation.yaml /secure/occ/installation.yaml.before
 OCC_INSTALLATION_SECRET="$(yq -er '.installation.secretName // "occ-installation-startup"' /secure/occ/values.yaml)"
 OCC_INSTALLATION_KEY="$(yq -er '.installation.key // "installation.yaml"' /secure/occ/values.yaml)"
 OCC_CHECKSUM="$(sha256sum /secure/occ/installation.yaml | cut -d ' ' -f 1)"
+OCC_CHECKSUM="$OCC_CHECKSUM" \
+  yq -i '.controlPlane.installationChecksum = strenv(OCC_CHECKSUM)' /secure/occ/values.yaml
+```
+
+[Check the proposed images](#check-the-proposed-images) with
+`/secure/occ/values.yaml`. If they match, continue in the same shell.
+
+```bash
 jq -n --arg key "$OCC_INSTALLATION_KEY" --rawfile document /secure/occ/installation.yaml \
   '{data: {($key): ($document | @base64)}}' |
   kubectl --kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>' \
     --namespace openclaw-system patch secret "$OCC_INSTALLATION_SECRET" \
     --type merge --patch-file /dev/stdin
-OCC_CHECKSUM="$OCC_CHECKSUM" \
-  yq -i '.controlPlane.installationChecksum = strenv(OCC_CHECKSUM)' /secure/occ/values.yaml
 helm upgrade oce deploy/helm/openclaw-enterprise \
   --kubeconfig /secure/occ/kubeconfig --kube-context '<reviewed-context>' \
   --namespace openclaw-system -f /secure/occ/values.yaml --wait --timeout 5m
@@ -103,6 +146,6 @@ The patch replaces only the Installation key and keeps the Secret's
 apply deletes it and the next upgrade refuses the Secret. Settings that
 shape Agent Pods, such as Gateway resources, apply only to Pods created
 afterward; deploy an Agent to apply them to it. To undo, restore the `.before`
-file, recompute its checksum, then rerun the Secret patch, values update and
-`helm upgrade` commands. The
+file and recompute its checksum. Update the values, check the images, then
+repeat the Secret patch and `helm upgrade`. The
 edited files are the baseline for the next upgrade.

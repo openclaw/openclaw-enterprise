@@ -32,7 +32,7 @@
       "path": "tests/integration/channel-egress-envoy-authority-real.test.ts",
       "env": { "OCC_TEST_CHANNEL_ENVOY_REAL": "1" },
       "expectedTests": [
-        "pinned channel Envoy enforces CIDR authority membership and excluded final-IP literals before an upstream proxy"
+        "pinned channel Envoy enforces CIDR and IP limits and isolates Slack, Teams and combined listeners before an upstream proxy"
       ],
       "ownership": {
         "scenario": "network/enforce-egress"

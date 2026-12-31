@@ -117,7 +117,14 @@ export const AgentDeviceAuthorizationResponse = Type.Object(
 export const AgentModelListResponse = Type.Object(
   {
     data: Type.Array(
-      Type.Object({ id: Type.String(), name: Type.String() }, { additionalProperties: false }),
+      Type.Object(
+        {
+          id: Type.String(),
+          name: Type.String(),
+          contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
+        },
+        { additionalProperties: false },
+      ),
     ),
     meta: Meta,
   },
@@ -616,6 +623,7 @@ const InstallationCapabilitiesSchema = Type.Object(
     dedicatedModelDelivery: Type.Optional(
       Type.Union([Type.Literal("direct"), Type.Literal("interceptor"), Type.Literal("proxy")]),
     ),
+    savedModelProviders: Type.Optional(Type.Literal(true)),
     modelCredentialSourcePresets: Type.Optional(
       Type.Array(Type.Union([Type.Literal("openai"), Type.Literal("codex-pat")])),
     ),
@@ -726,6 +734,7 @@ export const AgentSchema = Type.Object(
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: HarnessExecutionModeSchema,
     gatewayManagedMode: GatewayManagedModeSchema,
+    platformDrivers: Type.Optional(Type.Array(Type.String())),
     networkProxy: Type.Optional(AgentNetworkProxySchema),
     pluginDriver: Type.Optional(Type.Ref("PluginDriverIdentity")),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
@@ -1058,13 +1067,26 @@ export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   },
 );
 
-export const CredentialSourceSchema = Type.Union([
-  StaticCredentialSourceSchema,
-  OAuthCredentialSourceSchema,
-  Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
-    additionalProperties: false,
-  }),
-]);
+export const CredentialSourceSchema = Type.Union(
+  [
+    StaticCredentialSourceSchema,
+    Type.Object(
+      {
+        ...CredentialSourceCommon,
+        type: Type.Literal("gcp-workload-identity"),
+        directCapable: DirectCapable,
+        serviceAccountEmail: Type.String(),
+        connectionTemplateId: ConnectionTemplateId,
+      },
+      { additionalProperties: false },
+    ),
+    OAuthCredentialSourceSchema,
+    Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
+      additionalProperties: false,
+    }),
+  ],
+  { title: "Credential Source" },
+);
 
 export const AgentRuntimeCredentialStatusSchema = Type.Object(
   {
@@ -1112,7 +1134,7 @@ export const AgentCallerPermissionsResponse = Type.Object(
         modelDelivery: Type.Optional(
           Type.Pick(
             InstallationCapabilitiesSchema,
-            ["dedicatedModelDelivery", "deviceAuthorization", "openclaw"],
+            ["dedicatedModelDelivery", "savedModelProviders", "deviceAuthorization", "openclaw"],
             {
               description:
                 "Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization.",
@@ -1126,6 +1148,10 @@ export const AgentCallerPermissionsResponse = Type.Object(
         deploy: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        interact: Type.Boolean({
+          description:
+            "Whether the caller has Agent interact for native and HTTP chat. Credentials, runtime state and later checks still apply. Agent administer separately permits native administration.",
         }),
         operate: Type.Boolean({
           description:
@@ -1476,6 +1502,24 @@ export const InstallationResponse = Type.Object(
   { additionalProperties: false },
 );
 
+const AgentSystemPromptTemplate = Type.Union([Type.String(), Type.Null()], {
+  description:
+    "Use {{repository_access}} and optional {{#if repository_access}} blocks. An empty string disables the addition. Null restores the built-in template. The limit is 8192 UTF-8 bytes.",
+});
+
+export const InstallationAgentSystemPromptUpdateBody = Type.Object(
+  { template: AgentSystemPromptTemplate },
+  { additionalProperties: false },
+);
+
+export const InstallationAgentSystemPromptResponse = Type.Object(
+  {
+    data: Type.Object({ template: Type.String() }, { additionalProperties: false }),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
 export const InstallationDeploymentInventorySchema = Type.Object(
   {
     installationId: InstallationId,
@@ -1781,6 +1825,7 @@ export const AgentRevisionSchema = Type.Object(
       description:
         "Gateway managed mode requested for this Agent version. It does not report Gateway runtime state.",
     }),
+    platformDrivers: Type.Optional(Type.Array(Type.String())),
     networkProxy: Type.Optional(AgentNetworkProxySchema),
     harness: RevisionHarnessSchema,
     compute: Type.Object(
@@ -1887,6 +1932,7 @@ export const AgentRevisionSummarySchema = Type.Object(
       "backendId",
       "configurationId",
       "configurationGeneration",
+      "platformDrivers",
       "networkProxy",
       "createdAt",
     ]).properties,

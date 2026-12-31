@@ -164,6 +164,13 @@ export function writesInstallationCeiling(operation: OccApiRoute): boolean {
   );
 }
 
+function requiresInstallationAdminBeforeBody(operation: OccApiRoute): boolean {
+  return (
+    writesInstallationCeiling(operation) ||
+    operation.operationId === "updateInstallationAgentSystemPrompt"
+  );
+}
+
 export function writesSandboxPolicy(operation: OccApiRoute): boolean {
   return [
     "validateAgentSandboxPolicy",
@@ -180,7 +187,7 @@ export function authorizesBeforeBody(operation: OccApiRoute): boolean {
     operation.operationId === "createConfiguration" ||
     operation.operationId === "updateConfiguration" ||
     writesSandboxPolicy(operation) ||
-    writesInstallationCeiling(operation)
+    requiresInstallationAdminBeforeBody(operation)
   );
 }
 
@@ -483,6 +490,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       Object.keys(request.query as Record<string, unknown>).length > 0 &&
       operation.operationId !== "listIAMRoles" &&
       operation.operationId !== "listIAMAccessBindings" &&
+      operation.operationId !== "listServiceKeys" &&
       operation.operationId !== "getPluginReleaseDetails" &&
       operation.operationId !== "getInstallationPluginReleaseDetails" &&
       operation.operationId !== "listRepositoryOptions" &&
@@ -723,8 +731,9 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
 
   /**
    * Preset and Configuration writes accept about 6 MiB; policy preview/save/apply accept 32 MiB.
-   * These routes exceed the general body limit. Their grant check needs only the
-   * path and the caller, so it runs here, in onRequest, before the body is read: a caller
+   * These routes exceed the general body limit. Prompt writes also check authorization
+   * before parsing administrator instructions. Each check needs only the path and caller,
+   * so it runs here, in onRequest, before the body is read. A caller
    * without the grant gets the same 403 or 404 and audit row as when the check ran in the
    * handler, and the controller never buffers the body. The handler repeats the check in its
    * transaction, with the Secret binding checks that need the body.
@@ -739,7 +748,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
     }
     const params = request.params as Record<string, string>;
-    if (writesInstallationCeiling(operation)) {
+    if (requiresInstallationAdminBeforeBody(operation)) {
       await requireInstallationAdmin(request, operation, context);
       return;
     }

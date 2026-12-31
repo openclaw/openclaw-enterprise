@@ -1,11 +1,11 @@
 import { startGatewayRuntimeAuditListener } from "./http/runtime-audit.ts";
 import type { ChatGPTBackendDefinition } from "@openclaw-enterprise/contracts";
-import { ScopeViolationError } from "@openclaw-enterprise/occ";
+import { ScopeViolationError, type ScimGroupAllowlist } from "@openclaw-enterprise/occ";
 import {
   DEVELOPMENT_BROWSER_ORIGIN_RULE,
   isDevelopmentBrowserOrigin,
   validateAuthSecret,
-  validateScimBaseURL,
+  scimOperatorSettings,
   refuseRewrittenIpv4Host,
   refuseWrittenUserinfo,
 } from "./auth/configuration.ts";
@@ -67,6 +67,7 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly authBaseURL: string;
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
+  readonly scimGroupAllowlist?: ScimGroupAllowlist;
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;
@@ -105,6 +106,9 @@ function startupFailureCode(error: unknown): string {
   if (/OCC_SCIM_BASE_URL/.test(message)) {
     return "SCIM_BASE_URL_INVALID";
   }
+  if (/OCC_SCIM_GROUP_ALLOWLIST/.test(message)) {
+    return "SCIM_GROUP_ALLOWLIST_INVALID";
+  }
   if (
     /OCC_AUTH_BASE_URL|OCC_AUTH_COOKIE_DOMAIN|OCC_DEVELOPMENT_AUTH_COOKIE_DOMAIN|OCC_AGENT_NATIVE_ADMIN_DOMAIN|Shared session cookies|Console and Agent hostnames|loopback host|loopback HTTP\(S\) URL/.test(
       message,
@@ -133,7 +137,7 @@ function startupFailureCode(error: unknown): string {
   if (/ChatGPT admin-key Secret/.test(message)) {
     return "CHATGPT_ADMIN_KEY_UNAVAILABLE";
   }
-  if (/Slack directory proxy/i.test(message)) {
+  if (/Channel directory proxy/i.test(message)) {
     return "CHANNEL_DIRECTORY_PROXY_INVALID";
   }
   const settingCode = installationSettingFailureCode(message);
@@ -292,6 +296,10 @@ function configuration(env: ApiEnvironment): ApiSettings {
   }
 
   const nativeAdminEnabled = optionalBooleanEnvironment(env, "OCC_AGENT_NATIVE_ADMIN_ENABLED");
+  const nativeAdminGitCoauthorEnabled = optionalBooleanEnvironment(
+    env,
+    "OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED",
+  );
   const audit = apiAuditSettings(mode, env);
   // Default on: the routes are IAM-gated and audited; the chart value turns them off.
   const agentRuntimeLogsEnabled =
@@ -317,6 +325,9 @@ function configuration(env: ApiEnvironment): ApiSettings {
     enabled: nativeAdminEnabled,
     ...(nativeAdminDomain === undefined ? {} : { domain: nativeAdminDomain }),
     sessionMode,
+    ...(nativeAdminGitCoauthorEnabled === undefined
+      ? {}
+      : { gitCoauthor: nativeAdminGitCoauthorEnabled }),
   };
 
   const configuredAuthBaseURL = stringEnvironment(env, "OCC_AUTH_BASE_URL");
@@ -338,7 +349,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
   deriveSharedCookieDomain(authBaseURL, nativeAdminDomain);
 
   const humanLogin = humanLoginConfiguration(env);
-  validateScimBaseURL(env.OCC_SCIM_BASE_URL);
+  const scim = scimOperatorSettings(env);
   if (
     env.OCC_SCIM_SOURCE !== undefined &&
     (!databaseUrl ||
@@ -369,8 +380,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
     authSecret,
     auditContentSecret,
     authBaseURL,
-    ...(env.OCC_SCIM_SOURCE === undefined ? {} : { scimSource: env.OCC_SCIM_SOURCE }),
-    ...(env.OCC_SCIM_BASE_URL === undefined ? {} : { scimBaseURL: env.OCC_SCIM_BASE_URL }),
+    ...scim,
     ...humanLogin,
     ...(gatewayApiKeyPath === undefined ? {} : { gatewayApiKeyPath }),
     nativeAdmin,
@@ -441,7 +451,7 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
     logger,
     logging,
     ...(metrics === undefined ? {} : { metrics }),
-    ...(startupConfiguration.observability === undefined
+    ...(startupConfiguration.observability?.url === undefined
       ? {}
       : { observabilityUrl: startupConfiguration.observability.url }),
   };

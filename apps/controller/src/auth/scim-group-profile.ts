@@ -78,12 +78,29 @@ function memberValues(value: unknown, baseUrls: readonly string[]): string[] {
   return [...members];
 }
 
-export function scimGroupInput(
+export function scimGroupInput(input: unknown, baseUrls: readonly string[]): ScimGroupInput {
+  return groupInput(fields(input, groupFields), baseUrls);
+}
+
+export function scimGroupPut(
   input: unknown,
+  current: ScimGroupRecord,
+  baseUrls: readonly string[],
+) {
+  const body = fields(input, groupFields);
+  const next = groupInput(body, baseUrls, current);
+  return {
+    next,
+    suppliedExternalId: next.externalId,
+    removalWithoutId: !Object.hasOwn(body, "externalId") && Array.isArray(body.members),
+  };
+}
+
+function groupInput(
+  body: Fields,
   baseUrls: readonly string[],
   current?: ScimGroupRecord,
 ): ScimGroupInput {
-  const body = fields(input, groupFields);
   if (body.id !== undefined) {
     const id = text(body.id, 200);
     if (current !== undefined && id !== current.id) {
@@ -125,7 +142,7 @@ function edit(
   baseUrls: readonly string[],
   pathless: boolean,
   addedMembers: Set<string>,
-): void {
+): string | undefined {
   const parsed = parser.splitPath(inputPath);
   if (parsed.extension !== undefined) {
     const key = canonical(parsed.path, extensionFields);
@@ -136,7 +153,7 @@ function edit(
       parent[key] = value;
     }
     draft[entraGroup] = parent;
-    return;
+    return entraGroup;
   }
   const filtered = /^members\[value\s+eq\s+("(?:[^"\\]|\\.)*")\]$/i.exec(parsed.path);
   if (filtered !== null) {
@@ -147,7 +164,7 @@ function edit(
     draft.members = memberValues(draft.members, baseUrls)
       .filter((member) => member !== id)
       .map((member) => ({ value: member }));
-    return;
+    return "members";
   }
   const key = canonical(parsed.path, groupFields);
   if (key === "id") {
@@ -191,7 +208,7 @@ function edit(
       return invalid();
     }
     draft.members = next.map((member) => ({ value: member }));
-    return;
+    return "members";
   }
   if (operation === "remove") {
     delete draft[key];
@@ -200,23 +217,59 @@ function edit(
   } else {
     draft[key] = value;
   }
+  return key;
 }
 
 export function scimGroupPatch(
   input: unknown,
   current: ScimGroupRecord,
   baseUrls: readonly string[],
-): ScimGroupInput {
+) {
   const draft: Fields = {
     ...structuredClone(current.profile),
     externalId: current.externalId,
     members: structuredClone(current.members),
   };
   const addedMembers = new Set<string>();
+  const suppliedIds = new Set<unknown>();
+  let removalOnly = true;
   for (const { operation, path, value, pathless } of parser.patch(input, groupFields)) {
-    edit(draft, operation, path, value, current, baseUrls, pathless, addedMembers);
+    const key = edit(draft, operation, path, value, current, baseUrls, pathless, addedMembers);
+    if (key === "externalId") {
+      suppliedIds.add(draft.externalId);
+    } else if (key === "members") {
+      removalOnly &&= operation === "remove" || (operation === "replace" && Array.isArray(value));
+    } else if (key === "displayName") {
+      // A connector may echo the same name before or alongside its roster update.
+      removalOnly &&= operation === "replace" && value === current.profile.displayName;
+    } else if (key === entraGroup) {
+      removalOnly = false;
+    }
   }
-  return { ...scimGroupInput(draft, baseUrls, current), addedMembers: [...addedMembers] };
+  const next = { ...groupInput(draft, baseUrls, current), addedMembers: [...addedMembers] };
+  return {
+    next,
+    // Inherited, removed and conflicting IDs cannot confirm the source.
+    suppliedExternalId: suppliedIds.size === 1 ? next.externalId : undefined,
+    removalWithoutId: suppliedIds.size === 0 && removalOnly,
+  };
+}
+
+export function scimGroupDeleteId(header: unknown): string | undefined {
+  if (header === undefined) {
+    return undefined;
+  }
+  // Node joins repeated headers with commas. A literal comma in an ID is encoded as %2C.
+  if (typeof header !== "string" || header.includes(",")) {
+    return invalid();
+  }
+  let id: string;
+  try {
+    id = decodeURIComponent(header);
+  } catch {
+    return invalid();
+  }
+  return text(id, 255);
 }
 
 function projectionPaths(value: unknown): string[] | undefined {

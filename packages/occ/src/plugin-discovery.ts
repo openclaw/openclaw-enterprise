@@ -351,6 +351,11 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           signal,
         ),
     );
+    // Every entry on a page offered to the caller must be unambiguous.
+    // Deployment checks each saved selection across all pages in hostedAccountRequests.
+    if (new Set(page.plugins.map(({ id }) => id)).size !== page.plugins.length) {
+      throw new PluginDiscoveryError("invalid_response");
+    }
     const support = driver.catalogForHarness?.(harness);
     const includeImports = !input.cursor && catalog === "combined";
     if (!includeImports && !driver.credentials) {
@@ -1114,17 +1119,17 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     const { account } = target;
     const template = account?.template;
     const allowedMethods =
-      template?.mode === "static"
-        ? mcpMethods.filter((method) =>
+      !template || (template.mode === "oauth" && template.oauthMetadata.setup === "mcp_discovery")
+        ? mcpMethods
+        : mcpMethods.filter((method) =>
             template.destinations.some(
               (destination) =>
-                destination.method === method &&
+                destination.methods?.includes(method) &&
                 destination.host === endpoint.hostname &&
                 destination.port === Number(endpoint.port || 443) &&
                 pathCovered(endpoint.pathname, destination.path),
             ),
-          )
-        : mcpMethods;
+          );
     const catalogInput = {
       pluginId,
       slotId: connection.slot,

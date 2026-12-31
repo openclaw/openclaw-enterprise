@@ -50,6 +50,9 @@
           "production embedded OpenClaw uses a model Source alongside exact Namespace credential bindings": "credentials/manage-source",
           "production dedicated Codex startup failure status survives Pod deletion and controller restart with plugins disabled": "agent/diagnose",
           "production dedicated Codex startup failure status survives Pod deletion and controller restart with plugins enabled": "agent/diagnose"
+        },
+        "outcomeChecks": {
+          "Memory search reads the remote workspace": "agent/search-memory"
         }
       }
     },

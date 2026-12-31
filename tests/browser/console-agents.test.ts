@@ -53,6 +53,9 @@ import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
+import { googleWorkloadIdentity } from "../helpers/google-workload-identity.ts";
+import { modelAccount } from "../helpers/model-account.ts";
+import { responseTo } from "./console-action-helpers.ts";
 import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import {
   accessBindingPostRequests,
@@ -62,13 +65,14 @@ import {
   expectReachableReason,
   holdRequests,
   login,
-  setSlackSelection,
-  slackSelectionValue,
+  setDirectorySelection,
+  directorySelectionValue,
   nativeValues,
   newPage,
   nonAuthWriteRequests,
   pathRequests,
   revealNativeConfiguration,
+  revokeAdministratorGrant,
   settlePageRequests,
   repositoryCheckbox,
   waitForEnabled,
@@ -81,6 +85,7 @@ import {
   agentProvisionPostRequests,
   routeInstallationProvisioning,
   routeInstallationWithoutProvisioning,
+  raceAgentName,
   nativeSandboxDriver,
   agentPostRequests,
   createRepositoryLaunchFixture,
@@ -1519,7 +1524,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
     false,
   );
   await everyone.selectOption("selected");
-  await setSlackSelection(
+  await setDirectorySelection(
     savedDialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
     "USENDER123",
   );
@@ -1534,7 +1539,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
   await page.getByRole("button", { name: "Edit Slack", exact: true }).click();
   savedDialog = page.getByRole("dialog", { name: "Edit Slack" });
   assert.equal(
-    await slackSelectionValue(
+    await directorySelectionValue(
       savedDialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
     ),
     "USENDER123",
@@ -1562,7 +1567,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
   // An empty or wildcard allowlist must not produce a write or broaden channel access.
   await savedDialog.getByLabel("Direct-message policy").selectOption("allowlist");
   for (const invalid of ["", "*"]) {
-    await setSlackSelection(
+    await setDirectorySelection(
       savedDialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
       invalid,
     );
@@ -1583,7 +1588,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
     if (policy === "allowlist" || policy === "pairing") {
       if (policy === "pairing") {
         assert.equal(
-          await slackSelectionValue(
+          await directorySelectionValue(
             savedDialog.getByRole("combobox", {
               name: "Allowed people in direct messages",
               exact: true,
@@ -1592,7 +1597,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
           "",
         );
       }
-      await setSlackSelection(
+      await setDirectorySelection(
         savedDialog.getByRole("combobox", {
           name: "Allowed people in direct messages",
           exact: true,
@@ -1956,11 +1961,15 @@ test("Agent creation withholds Dedicated OpenClaw unless the Installation report
     await page.locator(".launch-runtime > summary").textContent(),
     "Runtime details · Embedded",
   );
-  // Slack is simply unavailable for Embedded Agents, not an error.
-  const embeddedChannelNote = page.getByText(CHANNELS_NEED_DEDICATED);
+  // Channels are simply unavailable for Embedded Agents, not an error: the Slack and Microsoft
+  // Teams cards each say so as a hint.
+  const embeddedChannelNotes = page.getByText(CHANNELS_NEED_DEDICATED);
   await openCreateTab(page, "channels");
-  await embeddedChannelNote.waitFor();
-  assert.equal(await embeddedChannelNote.getAttribute("class"), "hint");
+  await embeddedChannelNotes.first().waitFor();
+  assert.deepEqual(
+    await embeddedChannelNotes.evaluateAll((nodes) => nodes.map((node) => node.className)),
+    ["hint", "hint"],
+  );
   // Codex keeps Dedicated execution; only native OpenClaw depends on the runtime.
   await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
@@ -2304,16 +2313,163 @@ test("Agent creation blocks an incompatible fallback after changing provider unt
   assert.equal(agentPostRequests(requests, namespace.id).length, 1);
 });
 
+test("Create Agent connects a saved provider account and discovers models with its OAuth Source", async (t) => {
+  const account = await modelAccount(t);
+  const { issuer } = account;
+  const { fixture, namespace } = await createProxyModelFixture(t, "Model accounts", {
+    defaultPresets: [defaultCodexPreset],
+    publicOrigin: true,
+    oauthIssuer: issuer.operations,
+  });
+  const host = "inference.example.com";
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      ...account.template,
+      destinations: [{ methods: ["POST"], host, port: 443, path: "/team/responses" }],
+    },
+  });
+  assert.equal(template.status, 201, JSON.stringify(template.body));
+  const keyTemplate = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Research key",
+      mode: "static",
+      destinations: [{ methods: ["POST"], host, port: 443, path: "/team/responses" }],
+    },
+  });
+  assert.equal(keyTemplate.status, 201, JSON.stringify(keyTemplate.body));
+  const key = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: {
+      type: "static",
+      name: "Team key",
+      connectionTemplateId: keyTemplate.data.id,
+      secret: "test-research-key",
+    },
+  });
+  assert.equal(key.status, 201, JSON.stringify(key.body));
+  await fixture.createStaticSource(namespace.id, "Other key", "test-other-key");
+  const client = await fixture.request("POST", "/credential-clients", {
+    body: { ...account.client, namespaceId: namespace.id },
+  });
+  assert.equal(client.status, 201, JSON.stringify(client.body));
+  const { page } = await newPage(t, fixture);
+  await page.context().route(`${issuer.authorizationUrl}?*`, async (route) => {
+    const callback = account.authorize(
+      route.request().url(),
+      template.data.current.oauthMetadata.redirectUri,
+    );
+    await route.fulfill({ status: 302, headers: { location: callback.href } });
+  });
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, `https://${host}/team/models`);
+    const auth = new Headers(init.headers).get("authorization");
+    if (auth === "Bearer test-research-key") {
+      return Response.json({ data: [{ id: "key-only" }] });
+    }
+    assert.equal(auth, "Bearer " + account.access);
+    return Response.json({
+      data: [
+        { id: "research-chat", max_model_len: 65536 },
+        { id: "openai/research-chat", max_model_len: 8192 },
+        { id: "openai/backup", max_model_len: 32768 },
+      ],
+    });
+  });
+  await routeInstallationWithoutProvisioning(page, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByLabel("Agent name").fill("Research assistant");
+  await page.getByRole("button", { name: "Add model provider", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Add model provider" });
+  await editor.getByLabel("Provider name").fill("Research");
+  await editor.getByLabel("Inference base URL").fill(`https://${host}/team`);
+  await editor.getByText(`POST https://${host}/team/responses`).waitFor();
+  await editor.getByRole("checkbox", { name: "Research sign-in · OAuth account" }).check();
+  await editor.getByRole("checkbox", { name: "Research key · API key" }).check();
+  await editor.getByRole("button", { name: "Save provider" }).click();
+  await page.getByText("Model provider saved. Choose a matching Model credential.").waitFor();
+  const provider = page.getByLabel("Provider", { exact: true });
+  const id = await provider.inputValue();
+  const credential = page.getByLabel("Model credential", { exact: true });
+  await credential.selectOption("new");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Research sign-in · OAuth account" }).click();
+  await dialog.getByLabel("Credential Client").selectOption(client.data.id);
+  assert.equal(await dialog.getByLabel("Credential value").count(), 0);
+  await dialog.getByRole("button", { name: "Continue to sign in" }).click();
+  const discovered = page.getByRole("checkbox", { name: "Use research-chat" });
+  await discovered.waitFor();
+  const sourceId = await credential.inputValue();
+  assert.ok(sourceId.startsWith("cs_"));
+  // Reusing the existing account after switching back requires neither a new consent nor a static key.
+  await provider.selectOption("openai");
+  assert.equal(await credential.inputValue(), "");
+  assert.equal(
+    (await optionValues(credential)).some((opt) => opt.value === sourceId),
+    false,
+  );
+  await provider.selectOption(id);
+  const restoreCreate = revokeAdministratorGrant(fixture, ["create", "credential_source"]);
+  await credential.selectOption("new");
+  await dialog.getByText(createDenied("CredentialSource", namespace.id)).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Continue to sign in" }).count(), 0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  // Reusing either saved credential doesn't require permission to enroll another one.
+  await credential.selectOption({ label: "Team key · API key · " + key.data.id });
+  assert.equal(await credential.getByRole("option", { name: /Other key/ }).count(), 0);
+  await page.getByRole("checkbox", { name: "Use key-only" }).waitFor();
+  assert.equal(await discovered.isVisible(), false);
+  await credential.selectOption(sourceId);
+  await discovered.check();
+  await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await page.getByRole("checkbox", { name: "Use openai/backup" }).check();
+  // The primary row uses its full reference. The alternative's prefix belongs to its wire ID.
+  await openAdvancedSettings(page);
+  const json = page.getByLabel("Configuration JSON");
+  const draft = JSON.parse(await json.inputValue());
+  draft.models.providers.openai.models[0].id = draft.agents.defaults.model;
+  await json.fill(JSON.stringify(draft));
+  const agent = await createAgentThroughForm(page, fixture, namespace.id);
+  restoreCreate();
+  assert.equal(agent.modelProviderId, id);
+  const saved = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.deepEqual(saved.data.values.models.providers.openai.models, [
+    { id: "openai/research-chat", name: "research-chat", contextWindow: 65536 },
+    { id: "openai/backup", name: "openai/backup", contextWindow: 32768 },
+  ]);
+  assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
+  assert.equal(issuer.requests.length, 1);
+  await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
+  await credential.waitFor();
+  assert.equal(await credential.inputValue(), sourceId);
+  await credential.selectOption("new");
+  await dialog.getByRole("button", { name: "Research key · API key" }).click();
+  await dialog.getByLabel("Credential value", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(await credential.inputValue(), sourceId);
+});
+
 test("Create Agent binds a saved provider to a matching Namespace credential", async (t) => {
   const { fixture, namespace } = await createProxyModelFixture(t, "Reusable provider", {
     defaultPresets: [defaultCodexPreset],
+  });
+  // Only the inference server is scripted. OCC resolves the selected key and lists its models.
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const ids =
+      new Headers(init.headers).get("authorization") === "Bearer test-inference-key"
+        ? ["qwen3-8b", "qwen3-32b", "qwen3-coder"]
+        : ["qwen3-8b", "test-only"];
+    return Response.json({ data: ids.map((id) => ({ id })) });
   });
   const host = "inference.example.com";
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
       displayName: "Research inference",
       mode: "static",
-      destinations: [{ method: "POST", host, port: 443, path: "/v1/responses" }],
+      destinations: [{ methods: ["POST"], host, port: 443, path: "/v1/responses" }],
     },
   });
   assert.equal(template.status, 201, JSON.stringify(template.body));
@@ -2322,12 +2478,24 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
       displayName: "Research inference",
       baseUrl: `https://${host}/v1`,
       protocol: "openai-responses",
-      models: [{ id: "qwen3-8b" }, { id: "qwen3-32b" }, { id: "qwen3-coder" }],
-      connectionTemplateId: template.data.id,
+      discovery: "all",
+      defaultModelId: "qwen3-8b",
+      models: [],
+      connectionTemplateIds: [template.data.id],
     },
   });
   assert.equal(provider.status, 201, JSON.stringify(provider.body));
 
+  const sourcePath = `/namespaces/${namespace.id}/credential-sources`;
+  const other = await fixture.request("POST", sourcePath, {
+    body: {
+      type: "static",
+      name: "Test team",
+      connectionTemplateId: template.data.id,
+      secret: "test-team-key",
+    },
+  });
+  assert.equal(other.status, 201, JSON.stringify(other.body));
   const { page } = await newPage(t, fixture);
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -2336,18 +2504,64 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   const providers = page.getByLabel("Provider", { exact: true });
   await providers.selectOption(provider.data.id);
   const models = page.getByRole("table", { name: "Models offered by this provider" });
-  // Enrollment comes before the model picker, even when the provider has no default.
-  assert.equal(await models.getByRole("checkbox", { checked: true }).count(), 0);
-  assert.equal(await page.getByRole("button", { name: "Enter model ID manually" }).count(), 0);
+  const lookup = `/namespaces/${namespace.id}/agents/models`;
+  const requests = apiRequests(page, fixture.origin);
+  const credential = page.getByLabel("Model credential", { exact: true });
+  await page.getByText("Choose a credential to see available models.").waitFor();
+  // Give the first key a delayed response. The newly enrolled key must own the list.
+  const holdLookup = () =>
+    holdRequests(t, page, fixture.origin + lookup, {
+      method: "POST",
+      once: true,
+      afterServer: true,
+    });
+  const held = await holdLookup();
+  await credential.selectOption(other.data.id);
+  await held.requested;
   const sourceId = await enterModelCredential(page, "test-inference-key");
-  const source = await fixture.request(
-    "GET",
-    `/namespaces/${namespace.id}/credential-sources/${sourceId}`,
+  const chosen = models.getByRole("radio", { name: "Default qwen3-8b" });
+  await chosen.waitFor();
+  held.release();
+  await settlePageRequests(page);
+  assert.ok(await chosen.isChecked());
+  assert.equal(await models.getByRole("checkbox", { name: "Use test-only" }).count(), 0);
+  assert.deepEqual(
+    pathRequests(requests, "POST", lookup).map(({ body }) => body),
+    [
+      { modelProviderId: provider.data.id, sourceId: other.data.id },
+      { modelProviderId: provider.data.id, sourceId },
+    ],
   );
-  assert.equal(source.data.connectionTemplateId, template.data.id);
+  // A key change must not drop a selection or clear Undo during an invalid Codex edit.
+  await models.getByRole("checkbox", { name: "Use qwen3-coder" }).check();
+  const pending = await holdLookup();
+  await credential.selectOption(other.data.id);
+  await pending.requested;
+  await openAdvancedSettings(page);
+  const json = page.getByLabel("Configuration JSON");
+  const original = await json.inputValue();
+  const draft = JSON.parse(original);
+  draft.plugins.allow = "codex";
+  const invalid = JSON.stringify(draft);
+  await json.fill(invalid);
+  pending.release();
+  await page
+    .getByText("Fix Configuration JSON, then retry model discovery.")
+    .waitFor({ state: "attached" });
+  assert.equal(await json.inputValue(), invalid);
+  assert.equal(await json.getAttribute("aria-invalid"), "true");
+  await json.press("ControlOrMeta+z");
+  assert.equal(await json.inputValue(), original);
+  await openCreateTab(page, "basics");
+  // After correction, retry reconciles both the checklist and the saved model policy.
+  const retry = page.getByRole("button", { name: "Retry model discovery" });
+  await retry.click();
+  await models.getByRole("checkbox", { name: "Use test-only" }).waitFor();
+  assert.deepEqual(Object.keys(JSON.parse(await json.inputValue()).agents.defaults.models), [
+    "codex/qwen3-8b",
+  ]);
 
   // Switching providers must not carry a key across the template boundary.
-  const credential = page.getByLabel("Model credential", { exact: true });
   await providers.selectOption("openai");
   assert.equal(await credential.inputValue(), "");
   assert.equal(
@@ -2368,9 +2582,20 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   await smallDefault.press("ArrowDown");
   assert.equal(await coderDefault.isChecked(), true);
   assert.equal(await small.isChecked(), true);
+  // Changing Harness while the inventory is loading keeps the explicit choices.
+  const refresh = await holdLookup();
+  await credential.selectOption("");
+  await credential.selectOption(sourceId);
+  await refresh.requested;
+  const harness = page.getByLabel("Harness", { exact: true });
+  await harness.selectOption("openclaw");
+  refresh.release();
+  await coderDefault.waitFor();
+  assert.ok(await coderDefault.isChecked());
+  assert.ok(await small.isChecked());
+  await harness.selectOption("codex");
   // Unchecking a manual choice keeps an independently authored fallback intact.
   await openAdvancedSettings(page);
-  const json = page.getByLabel("Configuration JSON");
   const withFallback = JSON.parse(await json.inputValue());
   withFallback.agents.defaults.model = {
     primary: "codex/qwen3-coder",
@@ -2390,6 +2615,18 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   assert.deepEqual(fallbackOnly.agents.defaults.model, withFallback.agents.defaults.model);
   assert.deepEqual(fallbackOnly.models, withFallback.models);
   await small.check();
+
+  // After a name collision the Configuration is saved. Replacing the credential on retry
+  // must not silently switch the models displayed for that locked Configuration.
+  await raceAgentName(page, fixture, namespace.id, "Research assistant");
+  await submitCreateAgent(page, fixture, namespace.id, { status: 409 });
+  await page.getByLabel("Agent name").fill("Renamed assistant");
+  const lookups = pathRequests(requests, "POST", lookup).length;
+  await credential.selectOption(other.data.id);
+  assert.ok(await small.isDisabled());
+  assert.ok(await coderDefault.isChecked());
+  await credential.selectOption(sourceId);
+  assert.equal(pathRequests(requests, "POST", lookup).length, lookups);
   const agent = await createAgentThroughForm(page, fixture, namespace.id);
   assert.equal(agent.modelProviderId, provider.data.id);
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
@@ -2413,17 +2650,120 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   assert.equal(await page.getByText("Harness destination", { exact: true }).isVisible(), false);
 });
 
+test("Create Agent applies the Vertex AI preset and preserves the endpoint model ID", async (t) => {
+  const { fixture, namespace } = await createProxyModelFixture(t, "Vertex", {
+    defaultPresets: [defaultCodexPreset],
+  });
+  const { page } = await newPage(t, fixture);
+  await routeInstallationWithoutProvisioning(page, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByLabel("Agent name").fill("Team assistant");
+  await page.getByRole("button", { name: "Add model provider", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Add model provider" });
+  await editor.getByRole("radio", { name: "Specific models" }).check();
+  const save = editor.getByRole("button", { name: "Save provider" });
+  await save.click();
+  const required = editor.getByText(/^(Provider name|Inference base URL) is required\.$/);
+  assert.equal(await required.count(), 2);
+  const presets = editor.getByText("Presets", { exact: true });
+  await presets.click();
+  const project = editor.getByLabel("Google Cloud project ID");
+  assert.equal(await project.isVisible(), false);
+  await editor.getByLabel("Provider preset").selectOption({ label: "Google Vertex AI" });
+  await project.fill("test-project");
+  const apply = editor.getByRole("button", { name: "Apply preset" });
+  await apply.click();
+  assert.equal(await required.count(), 0);
+  await editor
+    .getByText(
+      "POST https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/endpoints/openapi/chat/completions",
+    )
+    .waitFor();
+  await presets.click();
+  await editor.getByLabel("Location").fill("us-central1");
+  await apply.click();
+  await editor.getByRole("button", { name: "Create connection template" }).click();
+  await page
+    .getByRole("dialog", { name: "Create connection template" })
+    .getByLabel("Authentication method")
+    .selectOption("gcp-workload-identity");
+  await page.getByRole("button", { name: "Create template", exact: true }).click();
+  await editor
+    .getByRole("checkbox", { name: "Google Vertex AI · Google workload identity" })
+    .waitFor();
+  await save.click();
+  await page.getByText("Model provider saved. Choose a matching Model credential.").waitFor();
+
+  // The provider has no Static Template. The Google SDK uses simulated GKE metadata and IAM.
+  const account = "research@project.iam.gserviceaccount.com";
+  const issuer = await googleWorkloadIdentity(t, account, "/unused");
+  issuer.useGke();
+  issuer.gke.email = issuer.gke.pool;
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption("new");
+  const dialog = page.getByRole("dialog", { name: "Create Credential Source" });
+  const email = dialog.getByLabel("Google service account email");
+  const submit = dialog.getByRole("button", { name: "Create Source", exact: true });
+  // Google rejected the target before the Source was saved. Correct it in the same draft.
+  await email.fill("denied@project.iam.gserviceaccount.com");
+  await submit.click();
+  await dialog.getByRole("alert").waitFor();
+  assert.match(await dialog.innerText(), /Could not obtain a Google access token/);
+  assert.ok(await submit.isEnabled());
+  await email.fill(account);
+  const registering = responseTo(
+    page,
+    "POST",
+    `${fixture.origin}/namespaces/${namespace.id}/credential-sources`,
+  );
+  await submit.click();
+  const registered = await registering;
+  assert.equal(registered.status(), 201, await registered.text());
+  const sourceId = (await registered.json()).data.id;
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await picker.inputValue(), sourceId);
+  const agent = await createAgentThroughForm(page, fixture, namespace.id);
+  assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
+  const { data: provider } = await fixture.request(
+    "GET",
+    `/model-providers/${agent.modelProviderId}`,
+  );
+  assert.equal(
+    provider.baseUrl,
+    "https://us-central1-aiplatform.googleapis.com/v1/projects/test-project/locations/us-central1/endpoints/openapi",
+  );
+  assert.equal(provider.protocol, "openai-completions");
+  assert.equal(provider.discovery, undefined);
+  const { data } = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  const wireId = "google/gemini-3.1-flash-lite";
+  assert.equal(data.values.agents.defaults.model, `openai/${wireId}`);
+  assert.deepEqual(data.values.agents.defaults.models[`openai/${wireId}`], {
+    agentRuntime: { id: "openclaw" },
+  });
+  assert.equal(data.values.models.providers.openai.models[0].id, wireId);
+});
+
 test("Create Agent registers a Chat Completions provider with a custom base path and saves selected models", async (t) => {
+  let inventory: string[] | undefined;
   const { fixture, namespace } = await createProxyModelFixture(t, "Private inference", {
     defaultPresets: [defaultCodexPreset],
   });
+  t.mock.method(globalThis, "fetch", async () =>
+    inventory
+      ? Response.json({ data: inventory.map((id) => ({ id })) })
+      : new Response(null, { status: 503 }),
+  );
   const host = "model.tenant.svc.cluster.local";
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
       displayName: "Private inference",
       mode: "static",
       destinations: [
-        { method: "POST", host, port: 8443, path: "/team/inference/chat/completions" },
+        { methods: ["POST"], host, port: 8443, path: "/team/inference/chat/completions" },
       ],
     },
   });
@@ -2458,21 +2798,14 @@ test("Create Agent registers a Chat Completions provider with a custom base path
   await editor
     .getByText(`POST https://${host}:8443/team/inference/chat/completions`, { exact: true })
     .waitFor();
-  await editor.getByLabel("Connection template").selectOption(template.data.id);
-  await editor.getByLabel("Model ID", { exact: true }).fill("missing-limits");
+  await editor.getByRole("checkbox", { name: "Private inference · API key" }).check();
+  await editor.getByRole("radio", { name: "Specific models" }).check();
+  await editor.getByLabel("Model ID", { exact: true }).fill("unlisted");
   for (const id of ["custom-chat", "custom-chat-large"]) {
     await editor.getByRole("button", { name: "Add model", exact: true }).click();
-    const modelRow = editor.locator("fieldset.provider-model").last();
-    await modelRow.getByLabel("Model ID", { exact: true }).fill(id);
-    await modelRow
-      .getByText("Token limits and costs for Dedicated OpenClaw", { exact: true })
-      .click();
-    await modelRow.getByLabel("Context window (tokens)").fill("128000");
-    await modelRow.getByLabel("Maximum output tokens").fill("8192");
-    for (const cost of ["Input", "Output", "Cache read", "Cache write"]) {
-      await modelRow.getByLabel(cost, { exact: true }).fill("0");
-    }
+    await editor.getByLabel("Model ID", { exact: true }).last().fill(id);
   }
+  await editor.getByLabel("Default model", { exact: true }).selectOption("unlisted");
   await editor.getByRole("button", { name: "Save provider", exact: true }).click();
   await page.getByText("Model provider saved. Choose a matching Model credential.").waitFor();
   assert.equal(await page.getByLabel("Agent name").inputValue(), "Chat assistant");
@@ -2482,13 +2815,28 @@ test("Create Agent registers a Chat Completions provider with a custom base path
   assert.equal(provider.status, 200, JSON.stringify(provider.body));
   assert.equal(provider.data.baseUrl, `https://${host}:8443/team/inference`);
   assert.equal(provider.data.protocol, "openai-completions");
-  assert.equal(provider.data.connectionTemplateId, template.data.id);
+  assert.deepEqual(provider.data.connectionTemplateIds, [template.data.id]);
   const sourceId = credential.data.id;
   await page.getByLabel("Model credential", { exact: true }).selectOption(sourceId);
-  // An incomplete row must not hide the whole provider or become selectable for OpenClaw.
+  // An outage offers the configured list. A successful but empty intersection must not.
   const models = page.getByRole("table", { name: "Models offered by this provider" });
-  assert.equal(await models.getByRole("checkbox", { name: "Use missing-limits" }).count(), 0);
-  await models.getByRole("checkbox", { name: "Use custom-chat", exact: true }).check();
+  const unlisted = models.getByRole("checkbox", { name: "Use unlisted" });
+  await unlisted.waitFor();
+  assert.ok(await unlisted.isChecked());
+  inventory = ["not-configured"];
+  const retry = page.getByRole("button", { name: "Retry model discovery" });
+  await retry.click();
+  await page.getByText(/This credential lists no matching models/).waitFor();
+  assert.equal(await models.isVisible(), false);
+
+  // Recovery must remove the old choice. Neither listed model needs metadata overrides.
+  inventory = ["not-configured", "custom-chat", "custom-chat-large"];
+  await retry.click();
+  const custom = models.getByRole("checkbox", { name: "Use custom-chat", exact: true });
+  await custom.waitFor();
+  assert.equal(await models.getByRole("checkbox", { checked: true }).count(), 0);
+  await custom.check();
+  assert.equal(await models.getByRole("checkbox").count(), 2);
   await models.getByRole("checkbox", { name: "Use custom-chat-large" }).check();
   await models.getByRole("radio", { name: "Default custom-chat-large" }).check();
   const agent = await createAgentThroughForm(page, fixture, namespace.id);

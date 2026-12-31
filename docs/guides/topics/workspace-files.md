@@ -5,6 +5,11 @@ Use the console to set initial `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and
 after deployment. These files are separate from the Configuration draft and
 AgentRevision.
 
+Use `AGENTS.md` for instructions specific to this Agent. OpenClaw appends
+the [Installation prompt](../../reference/settings.md#agent-system-prompt)
+after the workspace instructions it loads. The extra text does not appear
+in the file editor. To apply a changed Installation prompt, redeploy the Agent.
+
 ## Set files when creating an Agent
 
 1. Open **Agents** in the intended Namespace and start creating an Agent.

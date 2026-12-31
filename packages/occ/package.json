@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@azure/identity": "4.14.1",
+    "@handlebars/parser": "2.2.4",
     "@openclaw-enterprise/audit": "workspace:*",
     "@openclaw-enterprise/contracts": "workspace:*",
     "@openclaw-enterprise/iam": "workspace:*",

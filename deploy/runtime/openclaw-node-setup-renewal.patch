@@ -76,25 +76,22 @@ index fec0582d9ef1bd65311b57e3f9e48f6d4d5e154c..daa60f2208ae5d09be59ae6d2384b079
  paired Gateway, without sending the local Gateway's password on restart.
  
 diff --git a/docs/plugins/sdk-runtime/gateway-and-nodes.md b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-index 9adaf16cd38234c54591fcfcff522668067d97ce..20eb3ce0e470a16ceb5f7804a8f91fdbe612f00b 100644
+index 9c87c40fd50052ba49bb02fbc9decb92e94e6a04..2d6f2dfa2b02073754ca76ea227aac911c4894c8 100644
 --- a/docs/plugins/sdk-runtime/gateway-and-nodes.md
 +++ b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-@@ -646,8 +646,14 @@ applicable policy also requires fresh publication admission.
-     Shared preparation callbacks run once per node registry initialization, not
-     per invocation or reconnect. Optional providers should retain a known
-     unavailable state on expected preparation failure and let `isAvailable`
--    withhold their commands; throwing aborts node startup. Use `watchAvailability`
--    for later availability changes and `onDisconnect` for execution cleanup.
-+    withhold their commands; throwing aborts node startup. A successful preparation
-+    may return an idempotent teardown callback for its acquired resources. Core
-+    awaits it on startup rollback and shutdown, after active work and watchers
-+    settle. A failing preparation must release its own partial acquisitions;
-+    cleanup failures are reported alongside the original startup error.
-+    Use `watchAvailability` for later availability changes and `onDisconnect`
-+    for execution cleanup.
+@@ -536,7 +536,13 @@ admission.
+     node host awaits it once, before connecting to the Gateway; plugin
+     registration stays synchronous. On an expected failure, keep an unavailable
+     state and let `isAvailable` hide the commands; throwing aborts node startup.
++    A successful preparation may return an idempotent teardown callback for
++    its acquired resources. Core awaits it on startup rollback and shutdown,
++    after active work and watchers settle. A failing preparation must release
++    its own partial acquisitions; cleanup failures are reported alongside the
++    original startup error.
+     Use `watchAvailability` for later changes and `onDisconnect` for cleanup.
 +    Shared watcher callbacks are acquired once for the selected command set.
-     The cleanup callback returned by `watchAvailability` may return a promise.
-     Node shutdown awaits that callback and reports cleanup failures.
+     The cleanup callback returned by `watchAvailability` may return a promise,
+     which node shutdown awaits.
  
 diff --git a/node-host-launcher.mjs b/node-host-launcher.mjs
 index e827ce64b39e9648499570f9d2702e25d69a80ba..6e272477d0fb248f48d071c04c5cccfdcab29927 100644
@@ -1500,24 +1497,18 @@ index 0000000000000000000000000000000000000000..53feb1f394560f4c837f633984c37087
 +  }
 +});
 diff --git a/packages/gateway-client/src/client.ts b/packages/gateway-client/src/client.ts
-index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c62f5d21a 100644
+index 33db0f78591d27b33e8da2445a23f7172a33f9d9..e8b7fb8ee7e9a3ddcd09d7cf2f278433a90eba02 100644
 --- a/packages/gateway-client/src/client.ts
 +++ b/packages/gateway-client/src/client.ts
-@@ -12,7 +12,12 @@ import {
-   readGatewayOperatorAccessClose,
-   readPairingConnectErrorDetails,
- } from "@openclaw/gateway-protocol/connect-error-details";
--import type { ConnectParams, EventFrame, HelloOk } from "@openclaw/gateway-protocol/frame-guards";
-+import {
-+  isGatewayHelloOk,
-+  type ConnectParams,
-+  type EventFrame,
-+  type HelloOk,
-+} from "@openclaw/gateway-protocol/frame-guards";
- import { resolveGatewayStartupRetryAfterMs } from "@openclaw/gateway-protocol/startup-unavailable";
+@@ -15,6 +15,7 @@ import {
  import {
-   MIN_CLIENT_PROTOCOL_VERSION,
-@@ -28,6 +33,7 @@ import {
+   GATEWAY_SERVER_CAPS,
+   computerUseForGateway,
++  isGatewayHelloOk,
+   type ConnectParams,
+   type EventFrame,
+   type HelloOk,
+@@ -34,6 +35,7 @@ import {
    formatGatewayClientErrorForLog,
    isGatewayClientStoppedError,
    normalizeGatewayErrorText,
@@ -1525,7 +1516,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
  } from "./client-address-utils.js";
  import {
    GatewayClientDeviceAuth,
-@@ -48,6 +54,7 @@ import {
+@@ -54,6 +56,7 @@ import {
    shouldRetryGatewayWithDeviceToken,
  } from "./connect-auth.js";
  import { buildDeviceAuthPayloadV3 } from "./device-auth.js";
@@ -1533,7 +1524,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
  import { resolveModelCatalogConnect } from "./model-catalog-connect.js";
  import {
    resolveNodeProtocolClientMetadata,
-@@ -106,6 +113,8 @@ type AssembledConnect = {
+@@ -112,6 +115,8 @@ type AssembledConnect = {
  
  const DEFAULT_GATEWAY_CLIENT_URL = "ws://127.0.0.1:18789";
  const DEFAULT_CLIENT_VERSION = "0.0.0";
@@ -1542,7 +1533,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
  export type GatewayReconnectPausedInfo = {
    code: number;
    reason: string;
-@@ -121,6 +130,12 @@ export { isGatewayProtocolResponseError } from "./protocol-request.js";
+@@ -127,6 +132,12 @@ export { isGatewayProtocolResponseError } from "./protocol-request.js";
  
  class GatewayClientTransportPolicyError extends GatewayWebSocketTransportConfigurationError {}
  
@@ -1555,7 +1546,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
  export type GatewayClientOptions = GatewayWebSocketTargetOptions &
    NonNullable<ConnectParams["auth"]> & {
      origin?: string;
-@@ -132,6 +147,12 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
+@@ -138,6 +149,12 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
      tickWatchTimeoutMs?: number;
      requestTimeoutMs?: number;
      preferBootstrapToken?: boolean;
@@ -1568,7 +1559,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
      instanceId?: string;
      clientName?: GatewayClientName;
      clientDisplayName?: string;
-@@ -189,11 +210,17 @@ export class GatewayClient {
+@@ -195,11 +212,17 @@ export class GatewayClient {
    private opts: GatewayClientOptions;
    private deps: Required<GatewayClientHostDeps>;
    private stopped = false;
@@ -1586,7 +1577,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
    private approvalRuntimeTokenCompatibilityDisabled = false;
    private approvalRuntimeTokenRetryBudgetUsed = false;
    private approvedGrantRetryPending = false;
-@@ -204,7 +231,11 @@ export class GatewayClient {
+@@ -210,7 +233,11 @@ export class GatewayClient {
    private readonly requestTimeoutMs: number;
    private pendingStop: PendingStop | null = null;
    private readonly deviceAuth: GatewayClientDeviceAuth;
@@ -1599,7 +1590,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
    private transportValidated = false;
    private suppressedTransientPreHelloCleanCloses = 0;
  
-@@ -213,6 +244,20 @@ export class GatewayClient {
+@@ -219,6 +246,20 @@ export class GatewayClient {
      this.deviceAuth = new GatewayClientDeviceAuth(this.deps);
      this.opts = {
        ...opts,
@@ -1620,7 +1611,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
        deviceIdentity:
          opts.deviceIdentity === null
            ? undefined
-@@ -252,6 +297,33 @@ export class GatewayClient {
+@@ -258,6 +299,33 @@ export class GatewayClient {
          const assemble = (storedAuth: DeviceAuthTokenRecord | null) => {
            authority.assertCurrent();
            const signedAtMs = challengeTs ?? Date.now();
@@ -1654,7 +1645,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
            const selectedAuth = selectGatewayConnectAuth({
              token: this.opts.token,
              bootstrapToken: this.opts.bootstrapToken,
-@@ -278,11 +350,41 @@ export class GatewayClient {
+@@ -284,11 +352,41 @@ export class GatewayClient {
              usingStoredDeviceToken,
            } = selectedAuth;
  
@@ -1697,7 +1688,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
            const scopes = resolveGatewayConnectScopes({
              requestedScopes: this.opts.scopes,
              usingStoredDeviceToken,
-@@ -394,7 +496,13 @@ export class GatewayClient {
+@@ -403,7 +501,13 @@ export class GatewayClient {
              usingStoredDeviceToken,
            };
  
@@ -1712,7 +1703,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
            return assembled;
          };
          const storedAuth = this.opts.deviceIdentity
-@@ -417,25 +525,114 @@ export class GatewayClient {
+@@ -426,25 +530,114 @@ export class GatewayClient {
          } else {
            this.logError(msg);
          }
@@ -1780,14 +1771,14 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
 +                tlsFingerprint: normalizeTlsFingerprint(this.opts.tlsFingerprint) || undefined,
 +              };
 +            }
-+          }
+           }
+-          if (this.opts.preferBootstrapToken) {
 +          if (this.opts.nodeDeviceAuth) {
 +            // An accepted node connection has crossed the enrollment boundary.
 +            // Losing its grant must not revive setup auth or an anonymous frame.
 +            this.opts.nodeDeviceAuth.required = true;
 +            this.opts.bootstrapToken = undefined;
-           }
--          if (this.opts.preferBootstrapToken) {
++          }
 +          if (this.opts.preferBootstrapToken || requiresDeviceTokenReconnect) {
 +            // This accepted receipt redeems setup auth even when its transport has retired.
              this.opts.token = undefined;
@@ -1830,7 +1821,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
          let stored: MaybePromise<void> = undefined;
          if (authInfo?.deviceToken && this.opts.deviceIdentity) {
            const tokenRole = authInfo.role ?? role;
-@@ -458,6 +655,13 @@ export class GatewayClient {
+@@ -467,6 +660,13 @@ export class GatewayClient {
              persisted,
              (error) => {
                assembled.persistenceFailed = true;
@@ -1844,7 +1835,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
                const reported = this.notifyConnectError(error);
                this.logError(
                  `gateway device token persistence failed: ${formatGatewayClientErrorForLog(error)}`,
-@@ -497,38 +701,100 @@ export class GatewayClient {
+@@ -506,38 +706,100 @@ export class GatewayClient {
              this.protocol.closeSocket(1012, "gateway protocol upgraded");
              return;
            }
@@ -1953,7 +1944,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
          clearInterval(this.tickTimer ?? undefined);
          this.tickTimer = null;
          if (decision.notify) {
-@@ -549,7 +815,40 @@ export class GatewayClient {
+@@ -558,7 +820,40 @@ export class GatewayClient {
          this.notifyReconnectPaused({ code: 1008, reason: error.message, detailCode: null }),
        onParseError: (error) =>
          this.logDebug(`gateway client parse error: ${formatGatewayClientErrorForLog(error)}`),
@@ -1995,7 +1986,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
        onGap: (info) => this.opts.onGap?.(info),
        onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
        onActivity: () => {
-@@ -622,7 +921,27 @@ export class GatewayClient {
+@@ -631,7 +926,27 @@ export class GatewayClient {
      handlers: GatewayProtocolSocketHandlers,
      handshakeTimeoutMs: number,
    ): GatewayProtocolSocket {
@@ -2023,7 +2014,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
      const configuredEdgeAuthHeaders = this.opts.edgeAuthHeaders;
      const edgeAuthHeaders =
        configuredEdgeAuthHeaders && Object.keys(configuredEdgeAuthHeaders).length > 0
-@@ -770,6 +1089,8 @@ export class GatewayClient {
+@@ -779,6 +1094,8 @@ export class GatewayClient {
    }
  
    private beginStop(): Promise<void> | null {
@@ -2032,7 +2023,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
      this.stopped = true;
      this.pendingDeviceTokenRetry = false;
      this.deviceTokenRetryBudgetUsed = false;
-@@ -808,6 +1129,12 @@ export class GatewayClient {
+@@ -817,6 +1134,12 @@ export class GatewayClient {
      return null;
    }
  
@@ -2045,7 +2036,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
    private resolvePendingStop(ws: WebSocket): void {
      if (this.pendingStop?.ws !== ws) {
        return;
-@@ -865,6 +1192,11 @@ export class GatewayClient {
+@@ -874,6 +1197,11 @@ export class GatewayClient {
      error: GatewayProtocolRequestError,
      assembled: AssembledConnect,
    ) {
@@ -2057,7 +2048,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
      if (
        assembled.params.computerUse &&
        shouldNegotiateLegacyNodeProtocol(this.opts) &&
-@@ -889,6 +1221,13 @@ export class GatewayClient {
+@@ -898,6 +1226,13 @@ export class GatewayClient {
        return { closeCode: 1008, closeReason: "connect retry" };
      }
      this.nodeProtocolTransitionPending = false;
@@ -2071,7 +2062,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
      const grantScopes = this.resolveApprovedGrantScopes(error);
      if (grantScopes) {
        this.opts = { ...this.opts, scopes: grantScopes };
-@@ -905,9 +1244,18 @@ export class GatewayClient {
+@@ -914,9 +1249,18 @@ export class GatewayClient {
        explicitToken: this.opts.token?.trim() || undefined,
        storedToken: assembled.storedToken,
        trustedEndpoint: this.isTrustedDeviceRetryEndpoint(),
@@ -2090,7 +2081,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
        this.pendingDeviceTokenRetry = true;
        this.deviceTokenRetryBudgetUsed = true;
        this.protocol.resetReconnectBackoff(250);
-@@ -971,6 +1319,36 @@ export class GatewayClient {
+@@ -980,6 +1324,36 @@ export class GatewayClient {
        closeError instanceof GatewayClientRequestError ? closeError.details : undefined;
      const detailCode = readConnectErrorDetailCode(details);
      const info = describeGatewayClientClose(context, this.transportValidated, closeError);
@@ -2127,7 +2118,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
      if (this.approvedGrantRetryPending) {
        this.approvedGrantRetryPending = false;
        return { retry: true, notify: false };
-@@ -1006,6 +1384,7 @@ export class GatewayClient {
+@@ -1015,6 +1389,7 @@ export class GatewayClient {
        shouldPauseGatewayReconnect({
          details,
          deviceTokenRetryPending: this.pendingDeviceTokenRetry,
@@ -2135,7 +2126,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
          tokenMismatchIsTerminal: true,
          protocolMismatchIsTerminal: !this.nodeProtocolTransitionPending,
          clientVersionMismatchIsTerminal: true,
-@@ -1031,10 +1410,25 @@ export class GatewayClient {
+@@ -1040,10 +1415,25 @@ export class GatewayClient {
      ) {
        return;
      }
@@ -2163,7 +2154,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
      void this.clearDeviceToken(
        this.opts.deviceIdentity.deviceId,
        observation,
-@@ -1090,6 +1484,12 @@ export class GatewayClient {
+@@ -1099,6 +1489,12 @@ export class GatewayClient {
    }
  
    private notifyReconnectPaused(info: GatewayReconnectPausedInfo): void {
@@ -2176,7 +2167,7 @@ index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c
      try {
        this.opts.onReconnectPaused?.(info);
      } catch (err) {
-@@ -1107,6 +1507,40 @@ export class GatewayClient {
+@@ -1116,6 +1512,40 @@ export class GatewayClient {
      return message.includes("invalid connect params") && message.includes(field);
    }
  
@@ -2317,7 +2308,7 @@ index 3a5bf75524d2a6113f3f1193657e9a79435e770a..2f26a78ee96ee8b19f8681c614c430ea
 +  return Value.Check(HelloOkSchema, value);
 +}
 diff --git a/src/cli/connect-cli.reconnect.test.ts b/src/cli/connect-cli.reconnect.test.ts
-index ed00aabfa0304ff3683df724d974a89415e299c2..d4126145e201862ce0fd5644b19e4b860def11ec 100644
+index 7ca3904920c711c645f70ba53329f9c0f0440400..b76156576c6a05dab7466ed32d32750281c9469a 100644
 --- a/src/cli/connect-cli.reconnect.test.ts
 +++ b/src/cli/connect-cli.reconnect.test.ts
 @@ -1,24 +1,47 @@
@@ -2355,7 +2346,7 @@ index ed00aabfa0304ff3683df724d974a89415e299c2..d4126145e201862ce0fd5644b19e4b86
  import { configureNodeHost, loadNodeHostConfig } from "../node-host/config.js";
 +import { resetNodeHostPluginRegistry } from "../node-host/plugin-node-host.test-support.js";
 +import { runNodeHostWorker } from "../node-host/worker.js";
- import { encodePairingSetupCode } from "../pairing/setup-code.js";
+ import { encodePairingSetupCode } from "../pairing/setup-code-payload.js";
 +import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 +import * as plugins from "../plugins/runtime.js";
 +import { createPluginRecord } from "../plugins/status.test-helpers.js";
@@ -4525,14 +4516,14 @@ index 077ca738b9ec1c352196733ded5e153f4ed9bdc6..f5b179dc86d57080a7e2c36ccff5c572
  type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
    nodeId?: string;
 diff --git a/src/cli/node-cli/gateway-options.test.ts b/src/cli/node-cli/gateway-options.test.ts
-index b78949925ce62169eb314e542e20906c219feede..bb73f3483d2a52cb986466101712969deeec4f21 100644
+index 2d715512370f06243e7703a441bbbde49be37912..1ed7bd8617815c1ab10bbbf3aa4c40993d33c0b7 100644
 --- a/src/cli/node-cli/gateway-options.test.ts
 +++ b/src/cli/node-cli/gateway-options.test.ts
 @@ -1,6 +1,7 @@
 -import { describe, expect, it } from "vitest";
 +import { afterEach, beforeEach, describe, expect, it } from "vitest";
 +import { resolveNodeGatewayOptions } from "../../node-host/gateway-options.js";
- import { encodePairingSetupCode } from "../../pairing/setup-code.js";
+ import { encodePairingSetupCode } from "../../pairing/setup-code-payload.js";
 -import { resolveNodeGatewayOptions, resolveNodePairGatewayOptions } from "./gateway-options.js";
 +import { resolveNodePairGatewayOptions } from "./gateway-options.js";
  
@@ -4871,7 +4862,7 @@ index b78949925ce62169eb314e542e20906c219feede..bb73f3483d2a52cb986466101712969d
 +  },
 +);
 diff --git a/src/cli/node-cli/gateway-options.ts b/src/cli/node-cli/gateway-options.ts
-index f51c45f2b8e5c1bb123f4b4e890f37889808fced..64a896c8acda9781a7f2e04429ad02beaa5973da 100644
+index d039b872760b7c736b79b1d9016ad16a3ee80301..d110f964614b2719c9d0082953a52f77a1bd4d6c 100644
 --- a/src/cli/node-cli/gateway-options.ts
 +++ b/src/cli/node-cli/gateway-options.ts
 @@ -1,20 +1,8 @@
@@ -4885,7 +4876,7 @@ index f51c45f2b8e5c1bb123f4b4e890f37889808fced..64a896c8acda9781a7f2e04429ad02be
 -  nodeHostGatewaysShareOrigin,
 -} from "../../node-host/gateway-cloudflare-access.js";
 +import type { NodeHostGatewayConfig } from "../../node-host/config.js";
- import { decodePairingSetupCode } from "../../pairing/setup-code.js";
+ import { decodePairingSetupCode } from "../../pairing/setup-code-payload.js";
  
  type NodePairGatewayOptions = ReturnType<typeof resolveNodePairGatewayPayload>;
  
@@ -4975,17 +4966,17 @@ index f51c45f2b8e5c1bb123f4b4e890f37889808fced..64a896c8acda9781a7f2e04429ad02be
 -  };
 -}
 diff --git a/src/cli/node-cli/register.test.ts b/src/cli/node-cli/register.test.ts
-index a4a6647c0e4351f554bba3e8a7339e888dc245f1..28a7e7f2ff3c293176914dc58a560bfa3f8e712e 100644
+index 12f57734cab59c8690473b00a9f0f9b5abacf091..1da7ed021bbc43d068652ae63c741dd4385bb678 100644
 --- a/src/cli/node-cli/register.test.ts
 +++ b/src/cli/node-cli/register.test.ts
 @@ -1,5 +1,5 @@
  import { Command } from "commander";
 -import { beforeEach, expect, it, vi } from "vitest";
 +import { afterEach, beforeEach, expect, it, vi } from "vitest";
- import { encodePairingSetupCode } from "../../pairing/setup-code.js";
+ import { StartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
+ import { encodePairingSetupCode } from "../../pairing/setup-code-payload.js";
  import { registerNodeCli } from "./register.js";
- 
-@@ -50,6 +50,9 @@ beforeEach(() => {
+@@ -51,6 +51,9 @@ beforeEach(() => {
    vi.clearAllMocks();
    mocks.loadNodeHostConfig.mockResolvedValue(null);
  });
@@ -4995,7 +4986,7 @@ index a4a6647c0e4351f554bba3e8a7339e888dc245f1..28a7e7f2ff3c293176914dc58a560bfa
  
  it.each([
    ["worker --desktop-sharing", mocks.runNodeHostWorker, [{ desktopSharingEnabled: true }]],
-@@ -99,10 +102,56 @@ it("reports enrollment failures through the CLI runtime", async () => {
+@@ -100,10 +103,56 @@ it("reports enrollment failures through the CLI runtime", async () => {
    expect(runtime.exit).toHaveBeenCalledWith(1);
  });
  
@@ -5056,7 +5047,7 @@ index a4a6647c0e4351f554bba3e8a7339e888dc245f1..28a7e7f2ff3c293176914dc58a560bfa
  
  it.each([
    "--commands fixture.read,fixture.list install",
-@@ -155,6 +204,33 @@ it("allows expired fallback pairing without preferring its token", async () => {
+@@ -156,6 +205,33 @@ it("allows expired fallback pairing without preferring its token", async () => {
    });
  });
  
@@ -5090,7 +5081,7 @@ index a4a6647c0e4351f554bba3e8a7339e888dc245f1..28a7e7f2ff3c293176914dc58a560bfa
  it("lets explicit gateway flags override --pair values", async () => {
    const code = encodePairingSetupCode(pairingPayload);
    await run(
-@@ -213,3 +289,46 @@ it.each([
+@@ -225,3 +301,46 @@ it.each([
      ...(!changed ? { gatewayHost: "10.0.0.2", gatewayPort: 19001 } : {}),
    });
  });
@@ -5138,12 +5129,12 @@ index a4a6647c0e4351f554bba3e8a7339e888dc245f1..28a7e7f2ff3c293176914dc58a560bfa
 +  },
 +);
 diff --git a/src/cli/node-cli/register.ts b/src/cli/node-cli/register.ts
-index fe39f80ff31cf14847df0b1521c73c029202e57c..0fe023811a086db3b892f5eb4ea5729a9780943b 100644
+index 76f93022b1ef16ce4cd6c5f588470855fc47198f..53fbb468b67342f30ab120fe1500c5902f817487 100644
 --- a/src/cli/node-cli/register.ts
 +++ b/src/cli/node-cli/register.ts
-@@ -4,13 +4,14 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
- import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
+@@ -5,13 +5,14 @@ import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-as
  import { publicKeyRawBase64UrlFromPem } from "../../infra/device-identity.js";
+ import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
  import { loadNodeHostConfig } from "../../node-host/config.js";
 +import { resolveNodeGatewayOptions } from "../../node-host/gateway-options.js";
  import { defaultRuntime, writeRuntimeJson } from "../../runtime.js";
@@ -5157,7 +5148,7 @@ index fe39f80ff31cf14847df0b1521c73c029202e57c..0fe023811a086db3b892f5eb4ea5729a
  
  function addNodeGatewayOptions(command: Command): Command {
    return command
-@@ -85,7 +86,13 @@ export function registerNodeCli(program: Command) {
+@@ -86,7 +87,13 @@ export function registerNodeCli(program: Command) {
          new Option(
            "--pair-if-needed <code-or-url>",
            "Use the saved device token when available; otherwise pair with this setup code",
@@ -5172,7 +5163,7 @@ index fe39f80ff31cf14847df0b1521c73c029202e57c..0fe023811a086db3b892f5eb4ea5729a
        ),
    )
      .option("--session-host", "Host worker sessions for this foreground process")
-@@ -99,6 +106,12 @@ export function registerNodeCli(program: Command) {
+@@ -100,6 +107,12 @@ export function registerNodeCli(program: Command) {
        "--auth-from-env",
        "Use environment Gateway credentials instead of the paired device token",
      )
@@ -5185,7 +5176,7 @@ index fe39f80ff31cf14847df0b1521c73c029202e57c..0fe023811a086db3b892f5eb4ea5729a
      .addOption(new Option("--parent-stdin").hideHelp())
      .option("--share-installed-apps", "Share installed macOS applications with the Gateway")
      .option("--no-share-installed-apps", "Disable installed application sharing")
-@@ -106,14 +119,20 @@ export function registerNodeCli(program: Command) {
+@@ -107,14 +120,20 @@ export function registerNodeCli(program: Command) {
        let pair;
        let gatewayOptions;
        try {
@@ -5211,9 +5202,9 @@ index fe39f80ff31cf14847df0b1521c73c029202e57c..0fe023811a086db3b892f5eb4ea5729a
 +            ? resolveNodeGatewayOptions({}, existing, undefined, {})
 +            : resolveNodeGatewayOptions(opts, existing, pair);
        } catch (error) {
-         defaultRuntime.error(error instanceof Error ? error.message : String(error));
-         defaultRuntime.exit(1);
-@@ -126,6 +145,7 @@ export function registerNodeCli(program: Command) {
+         if (findStartupMaintenanceRequiredError(error)?.kind === "newer-schema") {
+           throw error;
+@@ -130,6 +149,7 @@ export function registerNodeCli(program: Command) {
          tls,
          tlsFingerprint,
          cloudflareAccess,
@@ -5221,7 +5212,7 @@ index fe39f80ff31cf14847df0b1521c73c029202e57c..0fe023811a086db3b892f5eb4ea5729a
          gatewayCandidates,
          gatewayTarget,
        } = gatewayOptions;
-@@ -141,17 +161,30 @@ export function registerNodeCli(program: Command) {
+@@ -145,17 +165,30 @@ export function registerNodeCli(program: Command) {
        }
        const { runNodeHost } = await import("../../node-host/runner.js");
        await runNodeHost({
@@ -5253,7 +5244,7 @@ index fe39f80ff31cf14847df0b1521c73c029202e57c..0fe023811a086db3b892f5eb4ea5729a
          ...(opts.ephemeral === true || opts.sessionHost === true ? { forceWorkerRuns: true } : {}),
          ...(opts.ephemeral === true ? { ephemeral: true } : {}),
          nodeId: opts.nodeId,
-@@ -159,6 +192,7 @@ export function registerNodeCli(program: Command) {
+@@ -163,6 +196,7 @@ export function registerNodeCli(program: Command) {
          installedAppsSharing: opts.shareInstalledApps,
          desktopSharingEnabled: opts.desktopSharing,
          gatewayAuthFromEnv: opts.authFromEnv,
@@ -9724,7 +9715,7 @@ index 0e332afb7f9d7421bc1354768414c5d9150ea739..a4fb7b96a2fb4bf82414558a0c9cd700
      const held = holdInvoke();
      const onManifestChanged = vi.fn();
 diff --git a/src/node-host/runtime.ts b/src/node-host/runtime.ts
-index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05a44849cc 100644
+index 5a5ea38407ba2373851790b9943edba478b14fe3..2f9ea16c6a650837171e2f240d00caff03681bd2 100644
 --- a/src/node-host/runtime.ts
 +++ b/src/node-host/runtime.ts
 @@ -1,6 +1,6 @@
@@ -9744,7 +9735,7 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
  } from "./plugin-node-host.js";
  import {
    requireRequestedCommands,
-@@ -150,606 +150,713 @@ export async function prepareNodeHostRuntime(params?: {
+@@ -150,604 +150,711 @@ export async function prepareNodeHostRuntime(params?: {
    const config = params?.config ?? (await captureRuntimeConfigAsyncReader()());
    const env = params?.env ?? process.env;
    const platform = process.platform;
@@ -9773,10 +9764,9 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 -  let workerRunsEnabled =
 -    !commandAllowlist &&
 -    (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
+-  const containerIsolation = config.nodeHost?.workerRuns?.isolation === "container";
 -  const dedicatedNodeExecution =
--    workerRunsEnabled &&
--    params?.ephemeral === true &&
--    config.nodeHost?.workerRuns?.isolation !== "container";
+-    workerRunsEnabled && params?.ephemeral === true && !containerIsolation;
 -  const managedIdentityTransport = dedicatedNodeExecution
 -    ? captureNodeWorkerManagedIdentityTransport(env)
 -    : undefined;
@@ -9788,6 +9778,7 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 +  const closePluginPreparation = await ensureNodeHostPluginRegistry({
 +    config,
      env,
+-    containerIsolation,
 -    gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
 -    filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
 -    ephemeral: params?.ephemeral,
@@ -9830,7 +9821,7 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 -      await disablePreparedWorkerHosting(error);
 -    }
 -  }
--  if (workerRunsEnabled && config.nodeHost?.workerRuns?.isolation === "container") {
+-  if (workerRunsEnabled && containerIsolation) {
 -    try {
 -      if (platform === "win32") {
 -        throw new Error(
@@ -9864,10 +9855,9 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 +      !commandAllowlist &&
 +      (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
 +    // Provider transport belongs to this dedicated node, not the Gateway or a paired host.
++    const containerIsolation = config.nodeHost?.workerRuns?.isolation === "container";
 +    const dedicatedNodeExecution =
-+      workerRunsEnabled &&
-+      params?.ephemeral === true &&
-+      config.nodeHost?.workerRuns?.isolation !== "container";
++      workerRunsEnabled && params?.ephemeral === true && !containerIsolation;
 +    const managedIdentityTransport = dedicatedNodeExecution
 +      ? captureNodeWorkerManagedIdentityTransport(env)
 +      : undefined;
@@ -9877,6 +9867,7 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 +      : undefined;
 +    const workspaceOptions = {
 +      env,
++      containerIsolation,
 +      gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
 +      filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
 +      ephemeral: params?.ephemeral,
@@ -9939,16 +9930,14 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 -      await disablePreparedWorkerHosting(error);
      }
 -  }
--  const subprocessWorkers =
--    workerRunsEnabled && config.nodeHost?.workerRuns?.isolation !== "container";
+-  const subprocessWorkers = workerRunsEnabled && !containerIsolation;
 -  const localMcpEnabled =
 -    params?.receivesLocalMcpPolicy === true &&
 -    subprocessWorkers &&
 -    listEnabledNodeHostMcpServers(config.nodeHost?.mcp?.servers).length > 0;
--  const nativeInferenceSnapshot =
--    subprocessWorkers && platform !== "win32"
--      ? snapshotNodeWorkerNativeInference(config, env, platform)
--      : undefined;
+-  const nativeInferenceSnapshot = subprocessWorkers
+-    ? await snapshotNodeWorkerNativeInference(config, env, platform)
+-    : undefined;
 -  const skills =
 -    commandAllowlist || config.nodeHost?.skills?.enabled === false ? null : scanNodeHostedSkills();
 -  const systemRunPty =
@@ -10033,13 +10022,13 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 -        publishContainerCapacity = onRunnerCapacityChanged;
 -        if (preparedContainerCapacity) {
 -          onRunnerCapacityChanged?.(preparedContainerCapacity);
-+    if (workerRunsEnabled && config.nodeHost?.workerRuns?.isolation === "container") {
++    if (workerRunsEnabled && containerIsolation) {
 +      try {
 +        if (platform === "win32") {
 +          throw new Error(
 +            'Container-isolated node workers are unsupported on Windows because native paths cannot be mounted at their container paths; run the node host on Linux or macOS, or set isolation to "none".',
 +          );
-+        }
+         }
 +        const containerEngine = await resolveNodeWorkerContainerEngine({ env });
 +        preparedContainerSupervisor = createNodeWorkerSupervisor({
 +          env,
@@ -10063,7 +10052,7 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 +          } else {
 +            logDebug(`node-host: worker capacity reconciliation failed: ${String(error)}`);
 +          }
-         }
++        }
 +      } catch (error) {
 +        await disablePreparedWorkerHosting(error);
        }
@@ -10071,16 +10060,14 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 -        const supervisor = workerSupervisor;
 -        if (!supervisor || closing) {
 +    }
-+    const subprocessWorkers =
-+      workerRunsEnabled && config.nodeHost?.workerRuns?.isolation !== "container";
++    const subprocessWorkers = workerRunsEnabled && !containerIsolation;
 +    const localMcpEnabled =
 +      params?.receivesLocalMcpPolicy === true &&
 +      subprocessWorkers &&
 +      listEnabledNodeHostMcpServers(config.nodeHost?.mcp?.servers).length > 0;
-+    const nativeInferenceSnapshot =
-+      subprocessWorkers && platform !== "win32"
-+        ? snapshotNodeWorkerNativeInference(config, env, platform)
-+        : undefined;
++    const nativeInferenceSnapshot = subprocessWorkers
++      ? await snapshotNodeWorkerNativeInference(config, env, platform)
++      : undefined;
 +    const skills =
 +      commandAllowlist || config.nodeHost?.skills?.enabled === false
 +        ? null
@@ -10311,10 +10298,7 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 -      const refreshAvailability = () => {
 -        if (closing) {
 -          return;
-+        };
-+        if (workerSupervisor && !preparedContainerInitialized) {
-+          initializeWorkerSupervisor();
-         }
+-        }
 -        const nextPluginNodeHost = resolvePluginNodeHost();
 -        const nextManifest = buildManifest(nextPluginNodeHost);
 -        currentPluginNodeHost = nextPluginNodeHost;
@@ -10325,7 +10309,10 @@ index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05
 -          }
 -          currentManifest = nextManifest;
 -          onManifestChanged?.(nextManifest);
--        }
++        };
++        if (workerSupervisor && !preparedContainerInitialized) {
++          initializeWorkerSupervisor();
+         }
 -        publishInventory();
 -      };
 -      const stopAvailabilityWatch = onManifestChanged

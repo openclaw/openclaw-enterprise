@@ -174,10 +174,7 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
         "Embedded OpenClaw requires a static TokenService Source.",
       );
     }
-    if (
-      source.type !== "static" &&
-      (source.type !== "oauth2-refresh-token" || source.consent.kind !== "builtin_codex")
-    ) {
+    if (source.type === "github-app-installation") {
       throw new ResourceStateConflictError(
         "This TokenService source cannot authenticate a staged model deployment.",
       );

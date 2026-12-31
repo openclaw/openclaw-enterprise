@@ -6,6 +6,7 @@ import {
   fetch as undiciFetch,
   type Response as UndiciResponse,
 } from "../../apps/controller/node_modules/undici/index.js";
+import { createChannelProviders } from "../../apps/controller/src/drivers/channel/index.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { ChannelDirectoryError } from "../../packages/occ/src/index.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
@@ -13,6 +14,11 @@ import { listen } from "../helpers/listen.ts";
 import { SLACK_ROUTE_NOT_CONFIGURED } from "../helpers/refusal-text.mjs";
 
 const token = "xoxb-fixture";
+
+// The Slack Driver as composition installs it for this OCC provider transport.
+function composedSlack(transport: Parameters<typeof createChannelProviders>[1]) {
+  return createChannelProviders([{ id: "slack-channel", configuration: {} }], transport)[0]!.driver;
+}
 
 test("Slack directory sends HTTPS requests through its selected CONNECT proxy", async (t) => {
   const tunnels: { target: string | undefined; authorization: string | undefined }[] = [];
@@ -22,7 +28,7 @@ test("Slack directory sends HTTPS requests through its selected CONNECT proxy", 
     socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
   });
   const port = await listen(t, proxy);
-  const driver = new SlackChannelDriver(globalThis.fetch, `http://127.0.0.1:${port}`);
+  const driver = composedSlack({ proxyUrl: `http://127.0.0.1:${port}` });
 
   await assert.rejects(driver.lookupDirectory({ token, kind: "users" }), {
     reason: "unavailable",
@@ -32,15 +38,13 @@ test("Slack directory sends HTTPS requests through its selected CONNECT proxy", 
 
 test("Slack directory accepts only literal IP or managed Service proxy endpoints", () => {
   for (const proxyUrl of ["http://127.0.0.1:3128", "https://198.51.100.25:8443"]) {
-    assert.doesNotThrow(() => new SlackChannelDriver(globalThis.fetch, proxyUrl));
+    assert.doesNotThrow(() => composedSlack({ proxyUrl }));
   }
-  assert.doesNotThrow(
-    () =>
-      new SlackChannelDriver(
-        globalThis.fetch,
-        "http://openclaw-channel-egress.openclaw-system.svc:3128",
-        { managedProxyHosts: ["openclaw-channel-egress.openclaw-system.svc"] },
-      ),
+  assert.doesNotThrow(() =>
+    composedSlack({
+      proxyUrl: "http://openclaw-channel-egress.openclaw-system.svc:3128",
+      managedProxyHosts: ["openclaw-channel-egress.openclaw-system.svc"],
+    }),
   );
   for (const proxyUrl of [
     "http://openclaw-channel-egress.openclaw-system.svc:3128",
@@ -56,13 +60,13 @@ test("Slack directory accepts only literal IP or managed Service proxy endpoints
     "http://openclaw-channel-egress.openclaw-system.svc:3128/path",
     "http://openclaw-channel-egress.openclaw-system.svc:65536",
   ]) {
-    assert.throws(() => new SlackChannelDriver(globalThis.fetch, proxyUrl), /managed Kubernetes/);
+    assert.throws(() => composedSlack({ proxyUrl }), /managed Kubernetes/);
   }
   // The unspecified address names no proxy.
   for (const proxyUrl of ["http://0.0.0.0:3128", "https://0.0.0.0:8443"]) {
     assert.throws(
-      () => new SlackChannelDriver(globalThis.fetch, proxyUrl),
-      /^Error: Slack directory proxy must not use host 0\.0\.0\.0, which names no proxy address\.$/,
+      () => composedSlack({ proxyUrl }),
+      /^Error: Channel directory proxy must not use host 0\.0\.0\.0, which names no proxy address\.$/,
     );
   }
 });
@@ -415,16 +419,17 @@ test("Slack credential checks read only a whole ${NAME} token string as an env r
 
 test("production Slack calls fail before transport when managed egress is absent", async () => {
   let requests = 0;
-  const driver = new SlackChannelDriver(
-    async () => {
+  // Production composition expects the managed listener; the direct seam must stay unused.
+  const driver = composedSlack({
+    expectProxy: true,
+    request: async () => {
       requests += 1;
       throw new Error("Direct transport must not run");
     },
-    undefined,
-    { expectProxy: true },
-  );
-  const refusal = { name: "SlackRouteNotConfiguredError", message: SLACK_ROUTE_NOT_CONFIGURED };
+  });
+  const refusal = { name: "ResourceStateConflictError", message: SLACK_ROUTE_NOT_CONFIGURED };
   await assert.rejects(driver.lookupDirectory({ token, kind: "users" }), refusal);
+  assert.ok(driver.validateCredentials);
   await assert.rejects(
     driver.validateCredentials(
       { channels: { slack: { enabled: true, mode: "http", botToken: "${SLACK_BOT_TOKEN}" } } },

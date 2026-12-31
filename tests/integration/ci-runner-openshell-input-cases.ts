@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { open, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import {
   runRunnerSync,
   writeRunnerManifest,
 } from "../helpers/ci-runner-fixture.ts";
+import { recordUpgradeFailure } from "../helpers/populated-openshell-controller-upgrade.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const browserFile = "tests/integration/dev-up-openshell-k3d-real.test.mjs";
@@ -107,13 +108,24 @@ export function registerOpenShellAdmissionCases() {
         HOME: process.env.HOME,
         NODE_COMPILE_CACHE: cache.path,
       };
-      const file = join(repositoryRoot, `tests/integration/openshell-${workflow}-real.test.ts`);
+      const path = `tests/integration/openshell-${workflow}-real.test.ts`;
+      const file = join(repositoryRoot, path);
+      const registration = readSelectedOpenShellLane("openshell").files.find(
+        (entry) => entry.path === path,
+      );
+      assert.ok(registration?.expectedTests.length);
       const discovery = spawnSync(process.execPath, ["--test", file], {
         env: baseEnv,
         encoding: "utf8",
       });
       assert.equal(discovery.status, 0, discovery.stdout + discovery.stderr);
-      assert.match(discovery.stdout, /skipped 1/u);
+      assert.match(
+        discovery.stdout,
+        new RegExp(`skipped ${registration.expectedTests.length}\\b`, "u"),
+      );
+      for (const name of registration.expectedTests) {
+        assert.ok(discovery.stdout.includes(name), name);
+      }
       for (const enabled of ["", "1"]) {
         // Partial configuration also imports the real shared parser. It must not
         // echo a malformed private endpoint before prerequisite diagnostics run.
@@ -241,6 +253,46 @@ export function registerOpenShellAdmissionCases() {
       await assert.rejects(stat(state), { code: "ENOENT" });
       await assert.rejects(stat(githubEnv), { code: "ENOENT" });
     }
+  });
+
+  test("populated OpenShell upgrade failures identify the phase and preserve Helm evidence", async () => {
+    const file = join(repositoryRoot, "tests/integration/openshell-populated-upgrade.test.ts");
+    const lane = readSelectedOpenShellLane("openshell-populated-upgrade");
+    // Reject setup before any cluster or model operation.
+    async function failSetup(evidence: string) {
+      const result = spawnSync(process.execPath, ["--test", file], {
+        encoding: "utf8",
+        env: {
+          ...Object.fromEntries(lane.requiredEnv.map((name) => [name, "unused"])),
+          PATH: evidence,
+          TMPDIR: evidence,
+          OCC_TEST_OPENSHELL_POPULATED_UPGRADE: "1",
+          OCC_TEST_UPGRADE_EVIDENCE: evidence,
+          OCC_TEST_QA_CONTAINER_ENGINE: "invalid",
+          GITHUB_RUN_ID: "1",
+          GITHUB_RUN_ATTEMPT: "1",
+        },
+      });
+      assert.equal(result.status, 1);
+      assert.match(result.stdout + result.stderr, /invalid QA container engine/u);
+      await using receipt = await open(join(evidence, "upgrade-failure.json"), "r");
+      assert.equal((await receipt.stat()).mode & 0o777, 0o600);
+      return JSON.parse(await receipt.readFile("utf8"));
+    }
+
+    using setup = mkdtempDisposableSync(join(tmpdir(), "oce-upgrade-setup-"));
+    assert.deepEqual(await failSetup(setup.path), { phase: "install", observed: [] });
+
+    // Only known milestone names can leave the private directory. The fallback must keep this detail.
+    using native = mkdtempDisposableSync(join(tmpdir(), "oce-upgrade-private-"));
+    await writeFile(join(native.path, "helm-started"), "private contents");
+    await writeFile(join(native.path, "unlisted"), "private contents");
+    using evidence = mkdtempDisposableSync(join(tmpdir(), "oce-upgrade-helm-"));
+    await recordUpgradeFailure(evidence.path, "apply", native.path);
+    assert.deepEqual(await failSetup(evidence.path), {
+      phase: "apply",
+      observed: ["helm-started"],
+    });
   });
 
   test("direct OpenShell withdrawal refuses a blank provider model before fixture setup", async (t) => {
@@ -434,10 +486,12 @@ export function registerOpenShellAdmissionCases() {
       await writeFile(
         join(root, file.path),
         `import assert from "node:assert/strict"; import test from "node:test";
-    test(${JSON.stringify(file.expectedTests[0])}, () => {
-      assert.equal(process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL, ${JSON.stringify(endpoint)});
-      assert.equal(process.env.OPENAI_API_KEY, "synthetic-provider-key");
-    });`,
+    for (const name of ${JSON.stringify(file.expectedTests)}) {
+      test(name, () => {
+        assert.equal(process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL, ${JSON.stringify(endpoint)});
+        assert.equal(process.env.OPENAI_API_KEY, "synthetic-provider-key");
+      });
+    }`,
       );
       const env = Object.fromEntries(
         [...lane.requiredEnv, ...file.requiredEnv].map((name) => [name, "synthetic-prerequisite"]),
@@ -454,7 +508,10 @@ export function registerOpenShellAdmissionCases() {
       );
       assert.equal(result.status, 0, result.stderr);
       const receipt = await readSummary(resultsPath);
-      assert.equal(jsonObjects(receipt.files[0]?.tests)[0]?.status, "passed");
+      assert.partialDeepStrictEqual(receipt, {
+        status: "passed",
+        counts: { passed: file.expectedTests.length, failed: 0, skipped: 0 },
+      });
     });
   }
 

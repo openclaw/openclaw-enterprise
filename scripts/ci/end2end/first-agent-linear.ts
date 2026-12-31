@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
   Agent as SavedAgent,
+  Configuration,
   PluginCatalogPage,
 } from "../../../packages/contracts/src/index.ts";
 import { nativeReadScript } from "../../../tests/helpers/openshell-linear-read.mjs";
@@ -11,8 +12,10 @@ import { registerQaSecret } from "../../../tests/helpers/qa-secrets.ts";
 import { waitFor } from "../../../tests/helpers/qa-wait.ts";
 import { record } from "../records.ts";
 import type { Agent, Fixture } from "./first-agent-api.ts";
+import type { FirstAgentConsole } from "./first-agent-console.ts";
 
 const pluginId = "codex-plugin:linear@openai-curated-remote";
+const catalogPages = 20;
 const toolName = "codex_apps.linear.list_teams";
 
 function teamId() {
@@ -42,7 +45,7 @@ async function requireLinear(f: Fixture, path: string) {
   // catalog and require the exact hosted ID. Let OCC reject any invalid page.
   const seen = new Set<string>();
   let cursor: string | null = null;
-  for (let page = 0; page < 20; page += 1) {
+  for (let page = 0; page < catalogPages; page += 1) {
     const catalog: PluginCatalogPage = await f.api(
       "POST",
       `${path}/plugins`,
@@ -58,14 +61,68 @@ async function requireLinear(f: Fixture, path: string) {
     assert.ok(!seen.has(cursor), "The plugin catalog repeated a cursor.");
     seen.add(cursor);
   }
-  assert.fail("Linear was absent from the first 20 catalog pages.");
+  assert.fail(`Linear was absent from the first ${catalogPages} catalog pages.`);
 }
 
-export async function configureLinear(f: Fixture, agent: Agent) {
-  const path = `/namespaces/${agent.namespaceId}/agents/${agent.id}`;
+async function configureConsoleLinear(ui: FirstAgentConsole, agent: Agent) {
+  const { page } = ui;
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const row = dialog.locator(`[data-plugin-id="${pluginId}"]`);
+  const card = dialog.locator(`[data-plugin="${pluginId}"]`);
+  const policies = card.getByRole("group", { name: "Plugin policies", exact: true });
+  const controls = [
+    [policies.getByRole("combobox", { name: / tools enabled by default$/ }), "true"],
+    [policies.getByRole("combobox", { name: / require approval for$/ }), "write_actions"],
+    [policies.getByRole("combobox", { name: / default reviewer$/ }), "human"],
+  ] as const;
+  const done = dialog.getByRole("button", { name: "Done", exact: true });
+  async function openPlugins() {
+    await ui.openDraft(agent);
+    await page.getByRole("tab", { name: "Plugins", exact: true }).click();
+    await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  }
+
+  // Browse by page and select the exact hosted ID. Display names need not be unique.
+  await openPlugins();
+  const next = dialog.getByRole("button", { name: "Next page", exact: true });
+  for (let number = 1; number <= catalogPages; number += 1) {
+    await dialog
+      .getByRole("status")
+      .filter({ hasText: `Page ${number} ·` })
+      .waitFor();
+    if (await row.isVisible()) {
+      break;
+    }
+    assert.ok(number < catalogPages && (await next.isEnabled()), "The catalog must offer Linear.");
+    await next.click();
+  }
+  await row.getByText("Not selected", { exact: true }).waitFor();
+  await row.getByRole("button").click();
+  await card.getByRole("button", { name: /^Add / }).click();
+  for (const [control, value] of controls) {
+    await control.selectOption(value);
+  }
+  await done.click();
+  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+
+  // Reopen the saved draft so unsaved selections in the picker cannot satisfy the proof.
+  await openPlugins();
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await row.getByText("Enabled", { exact: true }).waitFor();
+  await ui.capture("linear", row);
+  await row.getByRole("button").click();
+  for (const [control, value] of controls) {
+    assert.ok((await control.inputValue()) === value, "Linear tool policy changed after save.");
+  }
+  await done.click();
+}
+
+export async function configureLinear(f: Fixture, agent: Agent, ui?: FirstAgentConsole) {
+  const base = `/namespaces/${agent.namespaceId}`;
+  const path = `${base}/agents/${agent.id}`;
   const before: SavedAgent = await f.api("GET", path);
   assert.ok(!before.plugins?.[pluginId]?.enabled, "Linear must be a new selection.");
-  await requireLinear(f, path);
 
   // Change only the plugin selection. The next deployment needs the same Slack and Git access.
   const plugins = {
@@ -75,11 +132,24 @@ export async function configureLinear(f: Fixture, agent: Agent) {
       toolDefaults: { enabled: true, approval: "write_actions", reviewer: "human" },
     },
   };
-  await f.api("PATCH", path, { configurationId: before.configurationId, plugins });
+  if (ui) {
+    await configureConsoleLinear(ui, agent);
+    const configuration: Configuration = await f.api(
+      "GET",
+      `${base}/configurations/${before.configurationId}`,
+    );
+    assert.ok(
+      isDeepStrictEqual(configuration.values.channels, agent.configuration.values.channels),
+    );
+    assert.ok(isDeepStrictEqual(configuration.secretBindings, agent.configuration.secretBindings));
+  } else {
+    await requireLinear(f, path);
+    await f.api("PATCH", path, { configurationId: before.configurationId, plugins });
+  }
   const saved: SavedAgent = await f.api("GET", path);
   assert.equal(saved.id, agent.id);
   assert.equal(saved.configurationId, before.configurationId);
-  assert.equal(saved.plugins?.[pluginId]?.enabled, true);
+  assert.ok(isDeepStrictEqual(saved.plugins, plugins), "Unexpected saved Linear selections.");
   assert.ok(isDeepStrictEqual(saved.credentialSources, before.credentialSources));
   assert.ok(isDeepStrictEqual(saved.repositoryAccess, before.repositoryAccess));
 }
@@ -88,6 +158,7 @@ export async function verifyLinearInstallation(f: Fixture, agent: Agent) {
   const path = `/namespaces/${agent.namespaceId}/agents/${agent.id}`;
   const revision = agent.revision;
   assert.ok(revision?.id && revision.plugins?.plugins[pluginId]?.enabled === true);
+  assert.ok(revision.plugins.driver?.id === "codex-plugin");
   const current: SavedAgent = await f.api("GET", path);
   assert.equal(current.activeRevisionId, revision.id);
   const deployment = await f.api("GET", `${path}/deployments/${revision.id}`);

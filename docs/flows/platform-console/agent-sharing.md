@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: "2026-12-14"
-last_updated_session: "authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537"
 ---
 
 # Console Agent sharing and removal
@@ -33,10 +33,10 @@ graph TD
   B -->|policy read| H["Show current direct grants by subject"]
   H -->|human Principals listed| N["Read display names for the exact Agent"]
   N -->|available| L["Update labels by Principal ID"]
-  H --> C["Submit share for an existing Principal"]
+  H --> C["Choose Chat or acknowledge<br/>Native administration"]
   C --> D["Reread policy; find or create Namespace read Role"]
   D --> E["Bind Namespace read to the exact Namespace"]
-  E --> F["Find or create Agent read/administer Role"]
+  E --> F["Find or create Agent read Role<br/>with interact or administer"]
   F --> G["Bind it to the selected Agent"]
   C --> P["Hold version and page changes"]
   G -->|confirmed steps| H
@@ -78,8 +78,8 @@ page reload; otherwise the tab gives way to Configuration with no audited read.
 
 The panel filters the binding list to the current Namespace and exact Agent.
 It groups and sorts the rows by subject kind and ID. The panel reads Role
-permissions from the loaded list. The Principal badge summarizes
-the known direct grants. Expand a row to inspect Role names and exact Agent
+permissions from the loaded list. The Principal badge shows `administer` before `interact`.
+Only the direct grants count here. Expand a row to inspect Role names and exact Agent
 permissions. If a Role
 is unavailable, the row still provides the Role and binding IDs.
 
@@ -100,10 +100,14 @@ state. If the name is absent or the read fails, the summary shows the full ID.
 `apps/controller/src/console/agents/access.mts:ensureGrant`
 
 Before a share or removal, `mutate` calls `readPolicy` to list all Namespace
-Roles and bindings without filters. A share finds or creates a Role by Namespace
-and permissions, then binds Namespace read to the exact Namespace. Only after
-that response does it find or create the exact Agent read/administer Role and
-bind it to the selected Agent. The panel rejects a subject that is not a `prn_`
+Roles and bindings without filters. **Chat** selects `interact` by default.
+**Native administration** selects `administer` and requires acknowledgment.
+The panel first ensures a `read` binding on the exact Namespace. It then
+binds `read` and the selected action to the exact Agent. Role reuse requires
+the same Namespace and permission set. Binding reuse also requires the same
+identity, Role and exact target. Other grants stay in place.
+
+The panel rejects a subject that is not a `prn_`
 Principal ID, such as an email, before any request, and reports a `404` during a
 share as an unknown Principal ID. The server validates the supplied subject and
 resource on each write. Confirmed progress survives later failure; unknown
@@ -144,6 +148,9 @@ The panel retains discovery grants and explains other possible access sources.
 - After an uncertain write, select **Retry** and inspect the direct
   grants before submitting again. A present binding does not prove an earlier
   request's outcome.
+- Share Chat with a new person. Check for Agent `read` and `interact`,
+  and no `operate` or `administer` in the new Role. Share Native administration
+  and confirm that both Agent bindings remain.
 - The real-runtime sharing case is described in
   [gateway routing tests](../../testing/kubernetes.md#native-gateway-sharing).
 
@@ -160,6 +167,7 @@ The panel retains discovery grants and explains other possible access sources.
 
 ## Changelog
 
+- 2026-12-16 15:07: Trace Chat and Native administration grants. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
 - 2026-12-14 23:41: Trace direct grant reads and Retry after an error. (authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98 - f4ba5878a0c0fa407e3a2e3a8121f9e51833e489)
 - 2026-12-11 19:19: Show the full Principal ID in the removal confirmation. (authoring-run/b796cdf2-c3f8-497f-b267-279366f0ed1f - 65346cfd5cbe8c6a36c6090c4d82ea4fecb5d308)
 

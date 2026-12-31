@@ -13,7 +13,10 @@ import {
   validateInstallationTokenResponse,
 } from "../drivers/repo/github/access/installation-token-response.ts";
 import { tokenLifetimeMs } from "../drivers/repo/github/access/driver/lifetime.ts";
-import type { GitHubRepositoryRegistry } from "../drivers/repo/github/access/registry.ts";
+import {
+  requireGitHubApp,
+  type GitHubRepositoryRegistry,
+} from "../drivers/repo/github/access/registry.ts";
 import { githubProviderOrigin } from "../drivers/repo/github/access/origin.ts";
 import {
   createRepositorySlugPattern,
@@ -291,10 +294,8 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
     sign: (appId: string, key: string) => appJwt(appId, key, now()),
     installationTokenUrl,
     registration(registry: GitHubRepositoryRegistry) {
-      return {
-        appId: registry.appId,
-        tokenUrl: installationTokenUrl(registry.githubInstallationId),
-      };
+      const { appId, installationId } = requireGitHubApp(registry);
+      return { appId, tokenUrl: installationTokenUrl(installationId) };
     },
     async verifySigningKey(
       client: { readonly appId: string; readonly origin?: string },

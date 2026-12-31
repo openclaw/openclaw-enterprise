@@ -10,7 +10,8 @@ last_verified: "2026-11-04"
 ## Overview
 
 Use Demo Observability Smoke to check the disposable monitoring chart and the
-Grafana views backed by fixture metrics and OpenTelemetry Protocol (OTLP) logs.
+Grafana views backed by fixture metrics and OpenTelemetry Protocol (OTLP) logs
+and traces.
 The lane installs a real Kubernetes monitoring stack; its telemetry is test data.
 
 <a id="when-it-runs"></a>
@@ -30,6 +31,7 @@ Full Integration also selects this lane when `all` is requested.
 | Render the chart with supported release names and values that resemble YAML scalars.     | Service names, identifiers, and Grafana URLs remain valid and aligned.                                            | [Chart tests](../../../tests/integration/observability-demo-chart.test.ts).   |
 | Render the Grafana workload and check the demo guide's Helm install command and timeout. | Grafana's data volume is memory-backed. The guide uses `helm upgrade --install` with `--wait --timeout 10m`.      | [Chart tests](../../../tests/integration/observability-demo-chart.test.ts).   |
 | Install the demo in k3d and send fixture telemetry.                                      | Grafana's Prometheus connection returns fixture metrics; dashboards exist and log queries return expected events. | [Kubernetes test](../../../tests/integration/observability-demo-k3d.test.ts). |
+| Send a fixture trace with a forged Agent ID and content from an admitted Pod.            | Grafana's Tempo connection returns the trace with the Pod's Agent ID and drops the forged ID and content.         | [Kubernetes test](../../../tests/integration/observability-demo-k3d.test.ts). |
 | Open the dashboard in Chromium, inspect log details, and apply a worker filter.          | Navigation and displayed log records match the expected queries; screenshots record the rendered views.           | [Kubernetes test](../../../tests/integration/observability-demo-k3d.test.ts). |
 
 <a id="run-it"></a>
@@ -49,6 +51,19 @@ with `k3d-observability-demo`. The manifest requires a disposable context and
 explicit monitoring images. Keep other clusters and the default kubeconfig intact.
 
 ## Results and limits
+
+For model-turn proof, prepare a disposable Kubernetes Installation with
+[Agent tracing enabled](../../guides/observability/agent-tracing.md). Use full
+sampling and forward the Tempo query port to `127.0.0.1`. Set
+`OCC_TEST_FIRST_AGENT_TEMPO_URL` to that HTTP origin. Select the
+[OpenClaw first-Agent test](../../../tests/integration/local-first-agent-real.test.mjs)
+or the [Codex with OpenShell variant](../../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs).
+After the reply, the test queries Tempo for the Agent revision's completed turn
+and checks the model span's observation unit.
+
+The demo integration first uses the chart's namespace-scoped receiver. It then
+applies the production Pod watch and RBAC and verifies that Tempo returns the
+correct Agent identity for fixture traces from two Kubernetes namespaces.
 
 For `observability/dashboard`, check **Demo Observability Smoke** and
 `demo-results-k3d-observability-demo`. Full Integration uses

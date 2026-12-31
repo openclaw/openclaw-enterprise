@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: 2026-12-07
-last_updated_session: authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c
+updated: 2026-12-17
+last_updated_session: authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07
 ---
 
 # Harness Authentication Binding Flow
@@ -68,11 +68,13 @@ reference. Hosted Apps discovery resolves that Source through TokenService
 after checking exact Source access. Closing the completed login session
 leaves the Source available for subsequent discovery.
 
-Console calls
-`apps/controller/src/drivers/compute/model-discovery.ts:discoverHarnessModels`
-without storing credentials. OpenAI API-key discovery excludes models with a
-valid `shutdown_date` today or earlier in UTC; other dates and the Anthropic and
-service-account catalogs remain unfiltered. Discovery does not prove a model call.
+For built-in providers, `packages/occ/src/setup-discovery.ts:discoverAgentModels`
+passes the supplied credential to
+`apps/controller/src/connections/model-discovery.ts:listProviderModels`
+without storing it. OpenAI API-key discovery excludes models with a valid
+`shutdown_date` today or earlier in UTC. This date filter does not apply to
+Anthropic or service accounts. [Saved providers](platform-console/agent-creation.md#2-choose-a-model-and-starter-configuration)
+use a Namespace Source. Discovery does not prove a model call.
 
 `packages/occ/src/agent-drafts.ts:createAgent`, `updateAgent`,
 `packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`
@@ -281,6 +283,7 @@ admitted requests. Recovery requires an authorized model binding. See
 
 ## Changelog
 
+- 2026-12-17 19:31: Trace built-in model discovery without Compute. (authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07 - 211ac0b8321dea31c0534ef95c3d87302aad26fb)
 - 2026-12-07 22:34: Link the direct delivery requirements for each deployment. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
 
 - 2026-12-05 05:42: Trace model Source admission, startup delivery and proxied authentication. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)

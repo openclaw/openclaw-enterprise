@@ -4,7 +4,15 @@ import type {
   Installation,
 } from "@openclaw-enterprise/contracts";
 
+export interface InstallationAgentSystemPrompt {
+  readonly installationId: string;
+  readonly template: string | null;
+  readonly updatedAt: string;
+  readonly updatedBy: string;
+}
+
 export interface InstallationReadRepository {
+  getAgentSystemPrompt(): Promise<Readonly<InstallationAgentSystemPrompt> | undefined>;
   getBootstrapActor(): Promise<string | undefined>;
   getSandboxNetworkPolicyCeiling(): Promise<
     Readonly<InstallationSandboxNetworkPolicyCeiling> | undefined
@@ -14,6 +22,9 @@ export interface InstallationReadRepository {
 }
 
 export interface InstallationRepository extends InstallationReadRepository {
+  saveAgentSystemPrompt(
+    prompt: InstallationAgentSystemPrompt,
+  ): Promise<Readonly<InstallationAgentSystemPrompt>>;
   holdSandboxNetworkPolicyCeiling(mode: "shared" | "exclusive"): Promise<void>;
   saveSandboxNetworkPolicyCeiling(
     ceiling: InstallationSandboxNetworkPolicyCeiling,
@@ -37,6 +48,11 @@ export interface InstallationRepository extends InstallationReadRepository {
    * while OCC applies the `iam` configuration, so the two commit one after the other.
    */
   holdIAMConfiguration(mode: "shared" | "exclusive"): Promise<void>;
+  /**
+   * Under the exclusive IAM lock, clear the pending Agent chat migration check in this
+   * transaction. If true, the caller must verify the converted policy or roll back.
+   */
+  consumeAgentInteractCheck(): Promise<boolean>;
   /** Serialize admission of Proxy-backed revisions across the Installation. */
   holdCredentialProxyAdmission(): Promise<void>;
 }

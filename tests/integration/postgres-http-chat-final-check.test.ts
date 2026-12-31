@@ -124,8 +124,8 @@ async function createPostgresChatFixture(
   const servicePrincipalId = sp.json().data.id as string;
 
   const role = await agentApp.inject("POST", `/namespaces/${namespace.id}/iam/roles`, {
-    name: `${label}-operator-${randomUUID()}`,
-    permissions: [{ action: "operate", resourceKind: "agent" }],
+    name: `${label}-chat-${randomUUID()}`,
+    permissions: [{ action: "interact", resourceKind: "agent" }],
   });
   assert.equal(role.statusCode, 201, role.body);
   const roleId = role.json().data.id as string;
@@ -171,12 +171,50 @@ test(
     let releaseUpstream: (() => void) | undefined;
     let arrivedResolve: (() => void) | undefined;
     const handlerRef: { current: (req: IncomingMessage, res: ServerResponse) => void } = {
-      current: (_req, res) => {
-        res.writeHead(200);
-        res.end("{}");
+      current: (req, res) => {
+        req.resume();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" } }] }));
       },
     };
     const fixture = await createPostgresChatFixture(t, "pg-chat-revoke", handlerRef);
+    async function assertServiceAudit(outcome: "completed" | "interrupted", streaming: boolean) {
+      const row = await waitFor(`service chat ${outcome} audit`, async () => {
+        const rows = await fixture.agentApp.pool.query<{
+          actor_id: string;
+          permission: string;
+          details: Record<string, unknown>;
+        }>(
+          `SELECT actor_id, details, details #>> '{__occAuditMetadata,authorization,action}' AS permission
+             FROM occ.audit_events WHERE namespace_id = $1 AND resource_id = $2
+              AND action = $3 AND details->>'streaming' = $4`,
+          [
+            fixture.namespace.id,
+            fixture.agent.id,
+            `openclaw.agents.chat.${outcome}`,
+            String(streaming),
+          ],
+        );
+        return rows.rows[0];
+      });
+      assert.equal(row.actor_id, fixture.servicePrincipalId);
+      assert.equal(row.permission, "interact");
+      if (outcome === "interrupted") {
+        assert.equal(row.details.interruptionReason, "recheck_failed");
+      }
+    }
+
+    // The key's only grant is interact on this Agent. Verify the relay and its audit
+    // before revocation so a failure to admit the key cannot stall the arrival checks.
+    const reply = await sendChatOverSocket(fixture.appPort, fixture.path, fixture.apiKey, {
+      messages: [{ role: "user", content: "pg-admit" }],
+    });
+    assert.equal(reply.status, 200);
+    assert.equal(reply.reset, false);
+    assert.deepEqual(JSON.parse(reply.body.toString("utf8")), {
+      choices: [{ message: { role: "assistant", content: "ok" } }],
+    });
+    await assertServiceAudit("completed", false);
 
     // 1) Non-streamed reply (<= 256 KiB): real binding deletion returns clean 502 with 0 leaked bytes.
     const arrived = new Promise<void>((resolve) => {
@@ -213,16 +251,7 @@ test(
       "BAD_GATEWAY",
     );
 
-    const interruptedRow = await waitFor("interrupted audit row in PostgreSQL", async () => {
-      const rows = await fixture.agentApp.pool.query<{ details: Record<string, unknown> }>(
-        `SELECT details FROM occ.audit_events
-          WHERE namespace_id = $1 AND action = 'openclaw.agents.chat.interrupted'
-          ORDER BY occurred_at DESC, id DESC LIMIT 1`,
-        [fixture.namespace.id],
-      );
-      return rows.rows[0];
-    });
-    assert.equal(interruptedRow.details.interruptionReason, "recheck_failed");
+    await assertServiceAudit("interrupted", false);
 
     // 2) Re-grant binding, then revoke during streamed SSE reply -> [DONE] withheld and socket reset.
     const reBinding = await fixture.agentApp.inject(
@@ -268,6 +297,7 @@ test(
     const streamReply = await pendingStream;
     assert.equal(streamReply.reset, true);
     assert.ok(!streamReply.body.toString("utf8").includes("[DONE]"));
+    await assertServiceAudit("interrupted", true);
     assert.ok(
       fixture.lines.some(
         (line) =>

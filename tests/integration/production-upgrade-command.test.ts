@@ -21,6 +21,10 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
+import {
+  clusterExclusions,
+  exclusionCandidateCases,
+} from "../helpers/production-upgrade-exclusion-candidates.ts";
 
 const repository = fileURLToPath(new URL("../..", import.meta.url));
 const command = join(repository, "scripts/upgrade-production");
@@ -148,6 +152,80 @@ function run(action: string, f: Fixture, extra: string[] = [], options: RunOptio
     },
   );
 }
+
+test("upgrade plans allow only the complete Agent chat conversion for a reviewed Installation", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const installation = join(f.rendered, "candidate-installation.yaml");
+  const receipt = join(f.rendered, "compatibility.json");
+  const candidateController = f.input.images.controller.split("@")[1];
+  assert.ok(candidateController);
+  await writeFile(
+    receipt,
+    JSON.stringify(
+      postgresCompatibilityReport("sha256:" + "b".repeat(64), candidateController, "current"),
+    ),
+    { mode: 0o600 },
+  );
+  const iam = {
+    ownerRole: "owner",
+    roles: [
+      { id: "owner", permissions: ["agent:read", "agent:operate"] },
+      { id: "old", permissions: ["agent:operate", "namespace:read"] },
+      { id: "source", permissions: ["credential_source:operate"] },
+    ],
+  };
+  await writeFile(join(f.rendered, "installation.yaml"), JSON.stringify({ iam }));
+  const converted = [
+    { id: "owner", permissions: ["agent:read", "agent:operate", "agent:interact"] },
+    { id: "old", permissions: ["agent:operate", "namespace:read", "agent:interact"] },
+    iam.roles[2],
+  ];
+  const plan = async (candidate: object) => {
+    await writeFile(installation, JSON.stringify({ iam: candidate }), { mode: 0o600 });
+    return run("plan", f, [
+      "--",
+      "--candidate-installation",
+      installation,
+      "--controller-compatibility-results",
+      receipt,
+    ]);
+  };
+  const accepted = await plan({ ...iam, roles: converted });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /agent:interact/);
+  assert.match(accepted.stdout, /pending/i);
+  // The offline command must not guess whether an operations-only Role was intentional.
+  const unchanged = run("plan", f);
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.match(unchanged.stdout, /agent:operate/);
+  for (const candidate of [
+    { ...iam, roles: [converted[0], ...iam.roles.slice(1)] },
+    {
+      ...iam,
+      roles: [
+        ...converted.slice(0, 2),
+        { id: "source", permissions: ["credential_source:operate", "agent:interact"] },
+      ],
+    },
+    {
+      ...iam,
+      roles: [
+        {
+          id: "owner",
+          permissions: ["agent:read", "agent:operate", "agent:interact", "agent:interact"],
+        },
+        ...converted.slice(1),
+      ],
+    },
+    { ...iam, ownerRole: "old", roles: converted },
+    { ...iam, defaultUserGroups: ["everyone"], roles: converted },
+  ]) {
+    const rejected = await plan(candidate);
+    assert.equal(rejected.status, 2);
+    assert.match(rejected.stderr, /protected setting/);
+  }
+});
 
 test("upgrade plans accept only equivalent Gateway conversions across both protected files", async (t) => {
   const f = await fixture(t);
@@ -285,6 +363,48 @@ test("upgrade plans accept only equivalent Gateway conversions across both prote
     gatewayRouting: { gatewayClassName: "eg", private: { apiKeySecretName: "key" } },
   });
   assert.equal(plan().status, 0);
+});
+
+// A release that requires network.excludedCidrs follows one that refuses the key, so
+// only the upgrade can add it. Existing exclusions stay protected: Compute saves
+// their digest when it admits a deployment.
+test("upgrade plans accept only newly added cluster exclusions in the candidate Installation", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const candidate = join(f.rendered, "candidate-installation.yaml");
+  for (const selected of exclusionCandidateCases) {
+    await t.test(selected.name, async () => {
+      const installation = (configuration: object, plugin?: object) => ({
+        drivers: {
+          ...(plugin && { plugin }),
+          compute: { id: "compute-kubernetes", configuration },
+        },
+      });
+      await writeFile(
+        join(f.rendered, "installation.yaml"),
+        JSON.stringify(installation(selected.baseline, selected.plugin?.baseline)),
+      );
+      await writeFile(
+        candidate,
+        JSON.stringify(installation(selected.candidate, selected.plugin?.candidate)),
+        { mode: 0o600 },
+      );
+      const plan = run("plan", f, ["--", "--candidate-installation", candidate]);
+      if (selected.allowed) {
+        assert.equal(plan.status, 0, plan.stderr);
+        assert.match(plan.stdout, /Installation change: Kubernetes Compute cluster exclusions/);
+        assert.doesNotMatch(plan.stdout, /Installation change: other settings/);
+        // The preview names the change and withholds the reviewed ranges.
+        for (const cidr of clusterExclusions) {
+          assert.ok(!plan.stdout.includes(cidr));
+        }
+      } else {
+        assert.equal(plan.status, 2, plan.stdout);
+        assert.match(plan.stderr, /candidate Installation changes a protected setting/);
+        assert.equal(plan.stdout, "");
+      }
+    });
+  }
 });
 
 test("operations hand off the selected profile and mode without changing the canonical options", async (t) => {

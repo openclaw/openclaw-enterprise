@@ -8,10 +8,7 @@ import {
   admitRepositoryNetworkPolicy,
   RepositoryNetworkPolicyAdmissionError,
 } from "./repository-network-policy.ts";
-import type {
-  RepositoryNetworkGrant,
-  RepositoryNetworkPolicy,
-} from "./repository-network-policy.ts";
+import type { RepositoryNetworkPolicy } from "./repository-network-policy.ts";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { ConfigurationValidationError, requireConfiguration } from "./configuration-definition.ts";
@@ -412,7 +409,6 @@ export interface SandboxPolicy {
   readonly agentId: string;
   readonly version: number;
   readonly additions: readonly SandboxNetworkGrant[];
-  readonly repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[];
   readonly application?: SandboxPolicyApplication;
   readonly applied?: {
     readonly revisionId: string;

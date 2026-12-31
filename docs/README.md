@@ -13,10 +13,12 @@ Choose where to install:
 
 - [Local k3d](guides/deploy/local-setup.md)
 - [Kubernetes](guides/deploy/kubernetes-setup.md)
-- [Amazon EKS](guides/deploy/eks-openshell-setup.md)
+- [Amazon EKS](guides/deploy/aws.md)
 - [Argo CD](guides/deploy/argocd.md)
 
-After installation, [deploy your first Agent](guides/deploy/deploy-first-agent.md), complete browser onboarding, and save the operator session. Use the shared [Add Git](guides/repository-credentials/openshell-git-push.md), [Add Plugin](guides/integrations/codex-plugins.md), and [Delete Agent](guides/deploy/quickstart-delete-agent.md) instructions. Installation cleanup is separate for each platform.
+For an OpenShell quickstart, [deploy your first Agent](guides/deploy/deploy-first-agent.md), complete browser onboarding, and save the operator session. Use the shared [Add Git](guides/repository-credentials/openshell-git-push.md), [Add Plugin](guides/integrations/codex-plugins.md), and [Delete Agent](guides/deploy/quickstart-delete-agent.md) instructions. Installation cleanup is separate for each platform.
+
+For a custom Helm installation, [check Agent deployment requirements](guides/deploy/production-agents.md).
 
 If you are still learning the product, start with [Concepts](guides/concepts.md).
 
@@ -42,3 +44,7 @@ If you are still learning the product, start with [Concepts](guides/concepts.md)
 Contributors can start with [Contribute](contributing/README.md), which links
 the [platform architecture](design.md), remaining design work, runtime flows, and
 historical specifications.
+
+For Microsoft Teams, see [Agent setup](guides/integrations/teams.md),
+[callback execution](flows/agent-channel-ingress.md), and
+[verification limits](testing/teams.md).

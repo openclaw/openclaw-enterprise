@@ -1,10 +1,16 @@
-import type {
-  ConfigurationValidationOptions,
-  ModelProvider,
-  ResolvedModelProvider,
-  OpenClawConfigurationDocument,
+import {
+  isModelProviderModelId,
+  type ConfigurationValidationOptions,
+  type ModelProvider,
+  type ResolvedModelProvider,
+  type OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
-import { asRecord, isNonEmptyString, splitModelRef } from "@openclaw-enterprise/utils";
+import {
+  asRecord,
+  isNonEmptyString,
+  isPositiveSafeInteger,
+  splitModelRef,
+} from "@openclaw-enterprise/utils";
 
 import { canSpell } from "./configuration-settings.ts";
 import {
@@ -598,7 +604,7 @@ export function requireAgentsShape(values: Readonly<OpenClawConfigurationDocumen
 
 export interface ConfiguredHarness {
   readonly harnessId: string;
-  readonly modelIds: ReadonlySet<string>;
+  readonly selectedModels: ReadonlyMap<string, CatalogRow[0] | undefined>;
   readonly values: Readonly<OpenClawConfigurationDocument>;
 }
 
@@ -773,9 +779,9 @@ function resolveModelPolicy(
     codexRuns,
   );
 
-  const modelIds = new Set<string>();
+  const selectedModels = new Map<string, CatalogRow[0] | undefined>();
   if (primary === undefined) {
-    return draft ? undefined : { harnessId: "openclaw", modelIds, values };
+    return draft ? undefined : { harnessId: "openclaw", selectedModels, values };
   }
   const resolved = new Set<string>();
   const catalogs = new Map<string, CatalogIndex>();
@@ -794,12 +800,12 @@ function resolveModelPolicy(
   ): string | undefined => {
     // All candidates share a provider. Keep native IDs in selection order, including entry fallbacks.
     const { provider: providerId, id } = splitModelRef(model);
-    modelIds.add(id!);
     const provider = asRecord(providerConfigurations?.[providerId]);
     const providerModel =
       provider === undefined
         ? undefined
         : providerModelEntry(providerId, provider, model, catalogs);
+    selectedModels.set(id!, providerModel?.[0]);
     const providerPath = () => keyedSettingPath("models.providers", providerId);
     const entryPolicyPath = () => keyedSettingPath(entryModelsPath(entryKey!), model);
     // Each policy and its setting path, in precedence order. Every one is read before a conflict
@@ -978,7 +984,7 @@ function resolveModelPolicy(
     );
   }
   const [harnessId] = resolved;
-  return harnessId === undefined ? undefined : { harnessId, modelIds, values };
+  return harnessId === undefined ? undefined : { harnessId, selectedModels, values };
 }
 
 /**
@@ -993,20 +999,30 @@ export function resolveConfiguredHarness(
   return resolveModelPolicy(values, false, agent)!;
 }
 
-/** Select only the administrator's metadata for the models admitted by the Agent's policy. */
+/** Resolve the saved selections without querying the model endpoint during deployment. */
 export function resolveModelProvider(
   provider: Readonly<ModelProvider>,
-  modelIds: ReadonlySet<string>,
+  { selectedModels, harnessId }: ConfiguredHarness,
 ): ResolvedModelProvider {
   const catalog = new Map(provider.models.map((row) => [row.id, row]));
-  const models = Array.from(modelIds, (id) => {
+  const models = Array.from(selectedModels, ([id, configured]) => {
     const row = catalog.get(id);
     if (!row) {
-      throw new ConfigurationHarnessError(
-        "Each selected model must be offered by the named Model Provider.",
-      );
+      if (provider.discovery !== "all") {
+        throw new ConfigurationHarnessError(
+          "Each selected model must be offered by the named Model Provider.",
+        );
+      }
+      if (!isModelProviderModelId(id)) {
+        throw new ConfigurationHarnessError("The selected Model Provider model ID is invalid.");
+      }
     }
-    return row;
+    const model = row ?? { id };
+    const limit =
+      harnessId === "openclaw" && provider.discovery ? configured?.contextWindow : undefined;
+    return model.contextWindow === undefined && isPositiveSafeInteger(limit)
+      ? { ...model, contextWindow: limit }
+      : model;
   });
   return { baseUrl: provider.baseUrl, protocol: provider.protocol, models };
 }

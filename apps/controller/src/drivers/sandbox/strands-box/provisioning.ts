@@ -75,6 +75,7 @@ export interface PolicyRefreshParams {
   readonly driverId: string;
   readonly options: StrandsBoxOptions;
   readonly excludedCidrs: readonly string[];
+  readonly verifyBeforeWrite?: ((context: ExecutionContext) => Promise<void>) | undefined;
 }
 
 export interface ProvisionHarnessParams extends PolicyRefreshParams {
@@ -352,10 +353,12 @@ export async function refreshEndpointPolicy(
   hash: string,
   current: { uid: string; resourceVersion: string; egress: unknown[] },
   desired: StrandsBoxPolicySpec,
+  verifyBeforeWrite?: () => Promise<void>,
 ): Promise<void> {
   if (isDeepStrictEqual(current.egress, desired.egress)) {
     return;
   }
+  await verifyBeforeWrite?.();
   const patch = {
     apiVersion: "networking.k8s.io/v1",
     kind: "NetworkPolicy",
@@ -386,7 +389,7 @@ export async function refreshRetainedPolicy(
   hash: string,
   networkPolicy: ReturnType<typeof strandsBoxStaticNetworkPolicySpec>,
 ): Promise<void> {
-  const { driverId } = params;
+  const { driverId, verifyBeforeWrite } = params;
   const policy = await read(context, {
     apiVersion: "networking.k8s.io/v1",
     kind: "NetworkPolicy",
@@ -398,10 +401,15 @@ export async function refreshRetainedPolicy(
   requireAdoptable(driverId, context, policy, hash);
   const endpoints = await networkEndpointEgress(params, context);
   const current = checkEndpointPolicy(policy, networkPolicy, endpoints);
-  await refreshEndpointPolicy(driverId, context, ref, hash, current, {
-    ...networkPolicy,
-    egress: [...networkPolicy.egress, ...endpoints.fixed, ...endpoints.pins],
-  });
+  await refreshEndpointPolicy(
+    driverId,
+    context,
+    ref,
+    hash,
+    current,
+    { ...networkPolicy, egress: [...networkPolicy.egress, ...endpoints.fixed, ...endpoints.pins] },
+    verifyBeforeWrite ? () => verifyBeforeWrite(context) : undefined,
+  );
 }
 
 // An existing revision may predate the diagnostic Service. Its immutable setup
@@ -411,6 +419,7 @@ export async function ensureDiagnosticService(
   context: SandboxHarnessContext,
   ref: SandboxResourceRef,
   hash: string,
+  verifyBeforeWrite?: () => Promise<void>,
 ): Promise<void> {
   const desired = strandsBoxService(
     context,
@@ -421,6 +430,7 @@ export async function ensureDiagnosticService(
   );
   let current = await read(context, desired);
   if (!current) {
+    await verifyBeforeWrite?.();
     try {
       current = await api(context).create(desired);
     } catch (error) {
@@ -510,7 +520,8 @@ export async function provisionHarnessResources(
   params: ProvisionHarnessParams,
   context: SandboxHarnessContext,
 ): Promise<SandboxResourceRef> {
-  const { driverId, options, dns, routing, excludedCidrs, resolveGatewayRoute } = params;
+  const { driverId, options, dns, routing, excludedCidrs, resolveGatewayRoute, verifyBeforeWrite } =
+    params;
   const ref = harnessResourceRef(driverId, context);
   assertExecutionAdmission(context.revision);
   if (context.requirements.credentialAttachments.length !== 0) {
@@ -545,7 +556,13 @@ export async function provisionHarnessResources(
   if (existing) {
     requireAdoptable(driverId, context, existing, hash);
     await refreshRetainedPolicy(params, context, ref, hash, networkPolicy);
-    await ensureDiagnosticService(driverId, context, ref, hash);
+    await ensureDiagnosticService(
+      driverId,
+      context,
+      ref,
+      hash,
+      verifyBeforeWrite ? () => verifyBeforeWrite(context) : undefined,
+    );
     return ref;
   }
   if (context.existingHarnessOnly) {
@@ -588,6 +605,7 @@ export async function provisionHarnessResources(
     let current = await read(context, resource);
     let created = false;
     if (!current) {
+      await verifyBeforeWrite?.(context);
       try {
         current = await api(context).create(networkPolicyToSdk(resource));
         created = true;
@@ -604,7 +622,15 @@ export async function provisionHarnessResources(
         requireAppliedPolicy(current, resolvedPolicy);
       } else {
         const policy = checkEndpointPolicy(current, networkPolicy, endpoints);
-        await refreshEndpointPolicy(driverId, context, ref, hash, policy, resolvedPolicy);
+        await refreshEndpointPolicy(
+          driverId,
+          context,
+          ref,
+          hash,
+          policy,
+          resolvedPolicy,
+          verifyBeforeWrite ? () => verifyBeforeWrite(context) : undefined,
+        );
       }
     }
   }
