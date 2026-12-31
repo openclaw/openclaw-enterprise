@@ -61,9 +61,10 @@ graph TD
 `apps/controller/src/worker-startup.ts:startWorker`,
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-`startWorker` validates settings, clears stale readiness and creates `ControllerWorker`
-with an application-role pool. Development without `OCC_CONFIG_PATH` preflights
-Docker. Production requires explicit configuration.
+`startWorker` rejects shared marker targets before cleanup and rechecks after
+writing liveness to catch Windows short names before connecting to PostgreSQL.
+Readiness requires queue health.
+Development without `OCC_CONFIG_PATH` preflights Docker.
 
 `start()` loads the Installation, validates IAM, attaches lifecycle hooks and
 checks Compute support before `worker.started`. Unsupported selections abort.
@@ -433,6 +434,10 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 ## Changelog
 
 - 2026-12-17 23:40: Clarify which repository grants require permission checks at dispatch. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
+
+- 2026-12-16 19:29: Reject shared worker marker files. (authoring-run/f266108c-a542-4474-89bd-b68aedb14e7d - 5ff4c6c94cf298c68ef4d75f7161abfbfab1adf7)
+
+- 2026-12-16 18:45: Separate worker health markers at startup. (authoring-run/09979aa7-3f6d-4759-8f4e-49804c7b5e6c - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 
 - 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
