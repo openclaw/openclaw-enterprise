@@ -298,10 +298,12 @@ responses direct the operator to recover the original receipt after uncertainty,
 then inspect current binding, Configuration, or deployment state. Existing history
 requires a deliberate later deployment through ordinary `deploy`, not a blind retry.
 
-`internal/occcli/cli.go:application.firstDeploymentRecoveryNotice` preserves the
-original POST error and prints a read-only recovery command for an uncertain
-transport result, invalid receipt, HTTP `408`, or `5xx`. A typed network dial
-failure omits this hint. `internal/occclient/client.go:validateFirstDeploymentReceipt`
+`internal/occcli/cli.go:application.firstDeploymentRecoveryNotice` prints a
+read-only recovery command for uncertain transport results, invalid receipts,
+HTTP `408`, `5xx` or unreadable `2xx` responses. It preserves the POST error.
+`internal/occclient/client.go:Client.postCreation` preserves status,
+`Retry-After` and read or receipt errors without recommending retries. A typed dial
+failure omits the hint. `internal/occclient/client.go:validateFirstDeploymentReceipt`
 validates the receipt's
 six fields and matches its Namespace, Agent, Configuration, and generation to the
 request for POST and non-null recovery GET replies. A null GET remains a receipt

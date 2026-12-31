@@ -214,7 +214,10 @@ func (client *Client) get(segments ...string) (any, error) {
 }
 
 func (client *Client) send(method string, segments []string, body any) (any, error) {
-	status, header, responseBody, err := client.execute(method, segments, body)
+	return client.handleResponse(client.execute(method, segments, body))
+}
+
+func (client *Client) handleResponse(status int, header http.Header, responseBody []byte, err error) (any, error) {
 	if err != nil {
 		return nil, err
 	}

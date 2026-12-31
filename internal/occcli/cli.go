@@ -196,7 +196,8 @@ func (app *application) namespaceCommand() *cobra.Command {
 			}
 			namespace, err := client.CreateNamespace(args[0], existingNamespace)
 			if err != nil {
-				if lostMutationReply(err) {
+				var unconfirmed *occclient.UnconfirmedMutationError
+				if errors.As(err, &unconfirmed) || lostMutationReply(err) {
 					notices := command.ErrOrStderr()
 					fmt.Fprintln(notices, "Namespace creation outcome is unconfirmed. Do not resend the create request.")
 					fmt.Fprintln(notices, "Keep the same connection options. Run occ namespace list, then use occ namespace get ID with the ID of a matching Namespace.")
@@ -1127,7 +1128,7 @@ func lostMutationReply(err error) bool {
 }
 
 func ordinaryDeployFailure(notices io.Writer, namespace, agentID string, err error) error {
-	var unconfirmed *occclient.UnconfirmedDeployError
+	var unconfirmed *occclient.UnconfirmedMutationError
 	if !errors.As(err, &unconfirmed) && !lostMutationReply(err) && !errors.Is(err, occclient.ErrInvalidDeploymentResponse) {
 		return err
 	}
@@ -1146,7 +1147,8 @@ func (app *application) firstDeploymentRecoveryNotice(notices io.Writer, namespa
 		return
 	}
 	var apiErr *occclient.APIError
-	if errors.As(err, &apiErr) && apiErr.Status < http.StatusInternalServerError && apiErr.Status != http.StatusRequestTimeout {
+	var unconfirmed *occclient.UnconfirmedMutationError
+	if errors.As(err, &apiErr) && !errors.As(err, &unconfirmed) {
 		return
 	}
 	// A lost or unreadable reply, timeout, or server failure does not establish
