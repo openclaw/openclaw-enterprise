@@ -13,6 +13,7 @@ export type PrepareFile = (input: {
   lane: Pick<RunnerLane, "name" | "env" | "requiredEnv">;
   file: RunnerLane["files"][number];
   statePath: string;
+  testName?: string | undefined;
   modelSelectors: {
     OCC_TEST_OPENSHELL_HARNESS: string | undefined;
     OCC_TEST_OPENSHELL_MODEL_BASE_URL: string | undefined;

@@ -15,6 +15,7 @@ import {
   type loadRunnerManifest,
 } from "./runner-inputs.ts";
 import { isRecord } from "./records.ts";
+import { stripUnusedOpenShellModelInputs } from "./openshell-model-inputs.ts";
 import { cleanupAllowanceMs, laneDeadlineMs } from "./runner-preparation.ts";
 import { forwardedSignals } from "./runner-process.ts";
 
@@ -109,12 +110,14 @@ async function lifecyclePhase(
   let timedOut = false;
   let child: ReturnType<typeof fork>;
   try {
+    const phaseEnv = { ...process.env };
+    stripUnusedOpenShellModelInputs(phaseEnv, request.lane, request.file, request.testName);
     child = fork(fileURLToPath(entryURL), ["__lifecycle-phase"], {
       cwd: request.root,
       // The run phase must apply the same cutoff when a file is selected,
       // when its queued preparation starts, and when its test is admitted.
       env: {
-        ...process.env,
+        ...phaseEnv,
         OPENCLAW_CI_COMPLETE_PHASE: "1",
         ...(runDeadline === undefined ? {} : { CI_RUNNER_DEADLINE_MS: String(runDeadline) }),
       },

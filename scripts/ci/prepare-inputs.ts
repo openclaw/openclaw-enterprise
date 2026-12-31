@@ -20,12 +20,14 @@ export type PrepareLaneOptions = {
   lane: LaneSelection;
   statePath?: string | undefined;
   file?: FileSelection | undefined;
+  testName?: string | undefined;
   cleanupOwner?: string | undefined;
 };
 
 export type PrepareFileOptions = {
   lane: LaneSelection;
   file: FileSelection;
+  testName?: string | undefined;
   statePath?: string | undefined;
   template?: string | undefined;
   modelSelectors?: Environment | undefined;
@@ -244,8 +246,13 @@ export function validateLaneInputsBeforeSideEffects(
   name: string,
   {
     file,
+    testName,
     modelSelectors,
-  }: { file?: string | undefined; modelSelectors?: Environment | undefined } = {},
+  }: {
+    file?: string | undefined;
+    testName?: string | undefined;
+    modelSelectors?: Environment | undefined;
+  } = {},
 ) {
   const lane = laneDefinition(name);
   const { prepare } = lane;
@@ -299,7 +306,7 @@ export function validateLaneInputsBeforeSideEffects(
             ),
           ),
         ]
-      : openShellRequiredEnv(name, file, prepare.requireEnv, modelEnv);
+      : openShellRequiredEnv(name, file, prepare.requireEnv, modelEnv, testName);
   requireEnv(requiredInputs, effectiveEnv);
   if (isOpenShellLane(name) && requiredInputs.includes("OCC_TEST_OPENAI_MODEL")) {
     assertOpenShellModelId(normalizeOpenShellModelId(effectiveEnv.OCC_TEST_OPENAI_MODEL ?? ""));
