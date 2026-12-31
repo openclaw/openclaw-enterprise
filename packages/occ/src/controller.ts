@@ -177,6 +177,7 @@ import {
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { DeploymentStatusResult } from "./controller-work.ts";
+import type { ProvisionGatewayImportInput } from "./gateway-import.ts";
 import { type ProvisionAgentInput, type ProvisionAgentResult } from "./agent-provisioning.ts";
 
 import {
@@ -764,9 +765,45 @@ export class OpenClawController {
     );
   }
 
+  createGatewayImportPreview(
+    actorId: string,
+    namespaceId: string,
+    metadata: import("@openclaw-enterprise/contracts").GatewayImportTarget,
+    prepareArchive: () => (active: AbortSignal) => AsyncIterable<Uint8Array>,
+    signal: AbortSignal,
+    audit: (previewId: string) => AuditEvent,
+    declaredBytes?: number,
+    transportLimit?: number,
+  ) {
+    return this.composition.provisioningRequests.createGatewayImportPreview(
+      actorId,
+      namespaceId,
+      metadata,
+      prepareArchive,
+      signal,
+      audit,
+      declaredBytes,
+      transportLimit,
+    );
+  }
+
+  getGatewayImportPreview(
+    actorId: string,
+    namespaceId: string,
+    previewId: string,
+    signal: AbortSignal,
+  ) {
+    return this.composition.provisioningRequests.getGatewayImportPreview(
+      actorId,
+      namespaceId,
+      previewId,
+      signal,
+    );
+  }
+
   async provisionAgent(
     principalId: string,
-    input: ProvisionAgentInput,
+    input: ProvisionAgentInput | ProvisionGatewayImportInput,
     auditEvent?: (result: Readonly<ProvisionAgentResult>) => AuditEvent,
     configurationPreparation?: {
       readonly key: string;

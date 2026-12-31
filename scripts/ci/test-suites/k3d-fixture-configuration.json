@@ -21,6 +21,7 @@
   },
   "fileConcurrency": 2,
   "parallelFiles": [
+    "tests/integration/kubernetes-configuration-import-real.test.ts",
     "tests/integration/kubernetes-compute-real.test.ts",
     "tests/integration/kubernetes-plugin-status-real.test.ts",
     "tests/integration/installation-handoff-k3d-real.test.ts",
@@ -28,6 +29,15 @@
     "tests/integration/installation-prerequisite-transport.test.ts"
   ],
   "files": [
+    {
+      "path": "tests/integration/kubernetes-configuration-import-real.test.ts",
+      "expectedTests": [
+        "real Kubernetes Configuration import recovers only its original write and deletes only its unchanged version"
+      ],
+      "ownership": {
+        "scenario": "drivers/configuration/apply"
+      }
+    },
     {
       "path": "tests/integration/channel-egress-envoy-authority-real.test.ts",
       "env": { "OCC_TEST_CHANNEL_ENVOY_REAL": "1" },

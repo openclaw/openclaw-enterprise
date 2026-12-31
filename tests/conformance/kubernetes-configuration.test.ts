@@ -4,6 +4,7 @@ import {
   type Configuration,
   type OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
+import { InstalledDriver } from "../../packages/occ/src/index.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test, { mock } from "node:test";
@@ -128,6 +129,29 @@ function errorMessage(error: unknown): string {
   );
   return error.message;
 }
+
+test("a Configuration package cannot advertise partial Gateway import recovery", () => {
+  // Malformed external package view, not a mutation of the bundled Driver.
+  const driver = Object.create(createDriver()) as KubernetesConfigurationDriver;
+  const registration = () =>
+    new InstalledDriver(
+      { id: driver.id, implementation: driver.implementation, configuration: {} },
+      { capabilities: { configuration: driver } },
+    );
+  const owner = registration();
+  assert.equal(owner.require("configuration"), driver);
+  // An installed JavaScript implementation can violate the TypeScript declaration.
+  // This must fail both at registration and when selecting a previously complete view.
+  for (const missing of ["create", "inspect", "compensate"] as const) {
+    const partial = { ...createDriver().gatewayImportRecovery, [missing]: undefined };
+    Object.defineProperty(driver, "gatewayImportRecovery", { configurable: true, value: partial });
+    assert.throws(registration, /exact selected capability contracts/);
+    assert.throws(() => owner.require("configuration"), /no longer supplies/);
+  }
+  // Opting out is legitimate for ordinary Configuration storage.
+  Object.defineProperty(driver, "gatewayImportRecovery", { value: undefined });
+  assert.equal(registration().require("configuration"), driver);
+});
 
 test("Kubernetes configuration implementations expose a closed preconstruction schema", () => {
   const schema = KubernetesConfigurationDriver.configurationSchema;

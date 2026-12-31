@@ -9,6 +9,7 @@ import type {
 import {
   DRIVER_CAPABILITIES,
   HARNESS_EXECUTION_MODES,
+  isGatewayConfigurationRecovery,
   SANDBOX_FACETS,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
@@ -72,8 +73,12 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     );
   }
   if (driver.capability === "configuration") {
-    return ["create", "read", "update", "delete", "validate"].every(
-      (operation) => typeof candidate[operation] === "function",
+    return (
+      ["create", "read", "update", "delete", "validate"].every(
+        (operation) => typeof candidate[operation] === "function",
+      ) &&
+      (candidate.gatewayImportRecovery === undefined ||
+        isGatewayConfigurationRecovery(candidate.gatewayImportRecovery))
     );
   }
   if (driver.capability === "secret") {

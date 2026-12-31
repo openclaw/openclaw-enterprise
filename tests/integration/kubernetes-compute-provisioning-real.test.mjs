@@ -1,3 +1,4 @@
+import { initialStateReference } from "../helpers/compute-initial-state.ts";
 import { slackChannelDrivers } from "../helpers/channel-egress.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -664,7 +665,23 @@ test(
     const ctx = revisionContext(candidate);
     const gatewayDeploymentName = gatewayName(agentId);
 
-    // 3) The first pass creates the Gateway. Its fields must belong to Compute on later applies.
+    // A separate Agent requests an import. Neither launch path may fall back to empty storage.
+    const importAgentId = `agt_${randomUUID()}`;
+    const importCandidate = revision(driver, readyOwner, importAgentId, 1);
+    const restoreContext = {
+      ...revisionContext(importCandidate),
+      initialState: initialStateReference(owner.id, importAgentId),
+    };
+    const refusal = /does not have protected storage for Gateway initial-state restore/;
+    await assert.rejects(driver.prepareRevision(importCandidate, restoreContext), refusal);
+    await assert.rejects(driver.activateRevision(importCandidate, restoreContext), refusal);
+    assert.equal(await missing("deployment", gatewayName(importAgentId), tenantNamespace), true);
+    assert.equal(
+      await missing("pvc", harnessWorkspaceClaimName(importAgentId), tenantNamespace),
+      true,
+    );
+
+    // 3) The first ordinary pass creates the Gateway. Compute must own its fields on later applies.
     await driver.prepareRevision(candidate, ctx);
     const readDeploymentWithManagedFields = async (name) =>
       JSON.parse(

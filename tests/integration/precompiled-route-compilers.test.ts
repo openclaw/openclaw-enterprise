@@ -22,6 +22,7 @@ import {
   writePrecompiledRouteCompilers,
 } from "../../apps/controller/src/http/route-compilers.ts";
 import { createRouteGenerationApp } from "../../apps/controller/src/route-generation-app.ts";
+import { occApiRoutes } from "../../packages/contracts/src/api/routes.ts";
 import { perturbValue, sampleValue, seededRandom } from "../helpers/json-schema-samples.ts";
 import { fileTemporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -227,6 +228,7 @@ test("precompiled validators accept, reject and rewrite requests like run-time o
   let accepted = 0;
   let rejected = 0;
   const oneSided: string[] = [];
+  let provisioningCompared = false;
   const entries = generated.inputs.filter((entry) => entry.kind === "validator");
   for (const [index, entry] of entries.entries()) {
     const { externalSchemas, options, schema } = validatorSettings(entry);
@@ -248,7 +250,33 @@ test("precompiled validators accept, reject and rewrite requests like run-time o
     // ajv generates the same code in both modes; standalone only moves its helpers to require.
     assert.equal(precompiled.toString(), runtime.toString(), `${describe(entry)} source`);
     const outcomes = new Set<boolean>();
-    for (const value of corpus(entry, 1000 + index)) {
+    // The generic sampler cannot choose between the conditional request bodies.
+    // Check each branch against an independent verdict as well as its compiled twin.
+    const examples = new Map<unknown, boolean>();
+    if (method === "POST" && part === "body" && url?.endsWith("/agents/provision")) {
+      const requestId = "req_123e4567-e89b-42d3-a456-426614174000";
+      const ordinary = {
+        requestId,
+        name: "Documentation assistant",
+        configuration: { kind: "agent", values: {} },
+      };
+      const confirmed = {
+        kind: "gatewayImport",
+        requestId,
+        previewId: "preview:reviewed",
+        inventoryDigest: "a".repeat(64),
+        optionIds: ["omit:1"],
+        development: false,
+      };
+      examples.set(ordinary, true);
+      examples.set(confirmed, true);
+      examples.set({ ...ordinary, previewId: confirmed.previewId }, false);
+      examples.set({ ...confirmed, name: ordinary.name }, false);
+      // Apply references a frozen preview; callers cannot replace its reviewed exclusions.
+      examples.set({ ...confirmed, sourceReview: { sha256: "b".repeat(64) } }, false);
+      provisioningCompared = true;
+    }
+    for (const value of [...examples.keys(), ...corpus(entry, 1000 + index)]) {
       const expected = validate(runtime, value);
       const actual = validate(precompiled, value);
       if (!isDeepStrictEqual(actual, expected)) {
@@ -256,6 +284,9 @@ test("precompiled validators accept, reject and rewrite requests like run-time o
           `${describe(entry)} differs for ${JSON.stringify(value)}:\n` +
             `run time ${JSON.stringify(expected)}\nprecompiled ${JSON.stringify(actual)}`,
         );
+      }
+      if (examples.has(value)) {
+        assert.equal(expected.valid, examples.get(value), "provisioning request shape");
       }
       outcomes.add(expected.valid);
       if (expected.valid) {
@@ -272,6 +303,7 @@ test("precompiled validators accept, reject and rewrite requests like run-time o
   t.diagnostic(
     `validators: ${accepted} accepted, ${rejected} rejected; one verdict only: ${oneSided.join(", ")}`,
   );
+  assert.ok(provisioningCompared, "both provisioning bodies reached the compiled validators");
   // The corpus must exercise both verdicts, or the comparison proves little.
   assert.ok(accepted > entries.length * 10, `${accepted} accepted`);
   assert.ok(rejected > entries.length * 10, `${rejected} rejected`);
@@ -323,6 +355,60 @@ test("precompiled serializers write the same bodies and errors as run-time ones"
   assert.ok(failures > 0, "some perturbed bodies fail to serialize");
 });
 
+test("Gateway import preview serializers return counts and commitment, not private source data", () => {
+  assert.ok(loadedArtifact);
+  // Identical response schemas share an artifact entry; exercise both public operations
+  // even if the generator recorded only one of their URLs.
+  const entry = generated.inputs.find(
+    (input) =>
+      input.kind === "serializer" &&
+      String(input.route.url).includes("/agents/import-preview") &&
+      ["200", "201"].includes(String(input.route.part)),
+  );
+  assert.ok(entry, "the preview success response is registered");
+  assertSharedSchemas(entry.externalSchemas);
+  const review = {
+    version: 1,
+    sha256: "c".repeat(64),
+    excludedMetadata: 2,
+    excludedRows: { agent: 1, shared: 3, client: 2, daemon: 0, quarantine: 1 },
+  };
+  for (const [operationId, status] of [
+    ["createGatewayImportPreview", 201],
+    ["getGatewayImportPreview", 200],
+  ] as const) {
+    const route = occApiRoutes.find((candidate) => candidate.operationId === operationId);
+    assert.ok(route, `${operationId} is registered`);
+    const responses: Readonly<Record<number, unknown>> = route.schema.response;
+    const schema = responses[status];
+    assert.ok(schema);
+    const envelope = sampleValue(seededRandom(7), schema, entry.externalSchemas);
+    assert.ok(isRecord(envelope) && isRecord(envelope.data));
+    const serializer = compileSerializer(loadedArtifact, entry.externalSchemas, entry.options, {
+      method: route.method,
+      url: route.path,
+      httpStatus: String(status),
+      schema,
+    });
+    // Only exclusion counts and their digest may leave protected history processing.
+    const body: unknown = JSON.parse(
+      serializer({
+        ...envelope,
+        data: {
+          ...envelope.data,
+          sourceReview: {
+            ...review,
+            metadataKeys: ["private-key"],
+            excludedRows: { ...review.excludedRows, privateTable: 7 },
+          },
+        },
+      }),
+    );
+    assert.ok(isRecord(body) && isRecord(body.data));
+    assert.deepEqual(body.data.sourceReview, review, operationId);
+  }
+});
+
 test("inputs the artifact lacks compile at run time", () => {
   assert.ok(loadedArtifact);
   const artifact = loadedArtifact;
@@ -355,8 +441,15 @@ test("inputs the artifact lacks compile at run time", () => {
 });
 
 test("an input that differs from a recorded one in any compile setting misses the artifact", () => {
+  // maxProperties has no effect on an upload's binary string marker.
   const entry = generated.inputs.find(
-    (input) => input.kind === "validator" && input.route.part === "body",
+    (input) =>
+      input.kind === "validator" &&
+      input.route.part === "body" &&
+      isRecord(input.schema) &&
+      input.schema.type === "object" &&
+      Array.isArray(input.schema.required) &&
+      input.schema.required.length > 0,
   );
   assert.ok(entry);
   const { externalSchemas, options, customOptions, schema } = validatorSettings(entry);
@@ -410,7 +503,11 @@ test("an input that differs from a recorded one in any compile setting misses th
   let body: unknown;
   for (let seed = 1; seed < 50 && body === undefined; seed += 1) {
     const candidate: unknown = sampleValue(seededRandom(seed), entry.schema, externalSchemas);
-    if (Object.keys(candidate ?? {}).length > 0 && recorded(structuredClone(candidate))) {
+    if (
+      isRecord(candidate) &&
+      Object.keys(candidate).length > 0 &&
+      recorded(structuredClone(candidate))
+    ) {
       body = candidate;
     }
   }

@@ -27,6 +27,7 @@ import {
 import { assertApiError } from "../helpers/api-error.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -118,8 +119,12 @@ interface ComputeGatewayDependencies extends ProvisioningDependencies {
 const missingCodexPluginCatalog =
   "No Plugin Driver is enabled for the codex Harness. Remove the Agent's plugins or enable its catalog.";
 
-// These requests need the real Sandbox and Proxy pair. Admission ends before runtime creation.
-async function openShellDelivery(context: TestContext, userNamespaces: boolean) {
+// These requests need the real Sandbox and Proxy pair.
+export async function openShellDelivery(
+  context: TestContext,
+  userNamespaces: boolean,
+  gatewayClient?: OpenShellGatewayClient,
+) {
   const installation = buildSandboxInstallation();
   Object.assign(installation.drivers, {
     token_service: { id: "occ", configuration: {} },
@@ -129,7 +134,8 @@ async function openShellDelivery(context: TestContext, userNamespaces: boolean) 
   const runtime = await loadInstallationFile(context, installation, {
     createOpenShellBackend: (definition) =>
       createOpenShellBackend(definition, {
-        gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
+        gatewayClient:
+          gatewayClient ?? completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
       }),
   });
   assert.ok(runtime?.credentialDeliveryRegistration && runtime.sandboxDriver);
@@ -432,47 +438,6 @@ export function registerProvisioningDependencyCases({
         jobs: 0,
         agents: 0,
       });
-    },
-  );
-
-  test(
-    "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work",
-    { ...requiresPostgres, timeout: 60_000 },
-    async (context) => {
-      // Managed OpenShell initializes the workspace inside the Sandbox. Enabling user
-      // namespaces must not prevent the API from persisting a dedicated provisioning request.
-      const drivers = {
-        configurationDriver: createProvisioningConfigurationDriver({
-          id: "configuration-provisioning-openshell-openclaw",
-        }),
-      };
-      const fixture = await createFixture(context, {
-        ...drivers,
-        openShell: await openShellDelivery(context, true),
-      });
-      const namespace = await fixture.bootstrapNamespace();
-      const sourceId = await createModelSource(fixture, namespace.id, "openai");
-      const body = provisioningBody(sourceId);
-      body.configuration.values = createHarnessConfiguration("openclaw", "gpt-5");
-      const admitted = fixture.readResponse(
-        AgentProvisioningResponse,
-        await fixture.request("POST", `/namespaces/${namespace.id}/agents/provision`, { body }),
-      );
-      assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
-      assert.ok(admitted.data);
-      // No worker runs here; a later test's worker must not run this job with its Drivers.
-      fixture.cancelQueuedWorkAtTeardown(
-        admitted.data.provisioning.workId,
-        "OpenShell admission case ends at the status read",
-      );
-      const status = await fixture.requestChecked(
-        AgentProvisioningStatusResponse,
-        "GET",
-        admitted.data.provisioning.url,
-      );
-      assert.equal(status.status, 200, JSON.stringify(status.body));
-      assert.ok(status.data);
-      assert.equal(status.data.workId, admitted.data.provisioning.workId);
     },
   );
 

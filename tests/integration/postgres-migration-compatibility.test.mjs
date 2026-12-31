@@ -1943,6 +1943,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preGatewayImportPreviews"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -4009,6 +4010,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preGatewayImportPreviews"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -7074,6 +7076,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preGatewayImportPreviews"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7331,6 +7334,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preGatewayImportPreviews"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -8191,6 +8195,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preGatewayImportPreviews"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8271,6 +8276,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [163, "ALTER TABLE"],
                 [162, "CREATE FUNCTION"],
                 [161, "ALTER TABLE"],
                 [160, "GRANT"],
@@ -8446,6 +8452,13 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preGatewayImportPreviews") {
+          // Abort after the final constraint, so the preview table and its grants roll back too.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_provisioning_work'::regclass
+            AND conname='agent_provisioning_restore_plan'
+          ) THEN RETURN; END IF;`;
         } else if (history === "preRepositoryMetadataReads") {
           rollbackEvent = "ddl_command_end";
           failAt = "";

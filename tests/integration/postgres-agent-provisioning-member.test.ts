@@ -11,8 +11,9 @@ import {
   NamespaceAgentCapabilitiesResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { assertApiError } from "../helpers/api-error.ts";
-import { signInToControllerApp } from "../helpers/auth-session.ts";
+import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
+import { previewBeforeUpload } from "../helpers/gateway-import-preview.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import {
@@ -87,6 +88,64 @@ function as(fixture: Fixture, session: Session) {
       })) as Fixture["requestChecked"],
   };
 }
+
+test(
+  "drivers/iam/grant-access refuses another member's Source on Gateway import preview",
+  { ...requiresPostgres, timeout: 60_000 },
+  async (context) => {
+    const { fixture, namespace } = await memberFixture(context);
+    const owner = await member(fixture, "source-owner");
+    const reviewer = await member(fixture, "reviewer");
+    const sourceId = await createModelSource(as(fixture, owner.session), namespace.id, "openai");
+    // Both members can create Agents in this Namespace. The Source belongs to the other
+    // member; an archive upload must not become a way to discover its preset or staging.
+    const address = await fixture.app.listen({ host: "127.0.0.1", port: 0 });
+    const preview = (session: Session, id: string) =>
+      previewBeforeUpload({
+        address,
+        namespaceId: namespace.id,
+        session,
+        signal: context.signal,
+        metadata: { name: "Gateway", model: "openai/gpt-5.1", sourceId: id },
+      });
+    // Rule out a blanket refusal (e.g. session/CSRF): the authorized owner reaches the
+    // development Compute's unsupported-staging gate, still without a readiness hint.
+    const ownerResponse = await preview(owner.session, sourceId);
+    assertApiError(ownerResponse, 409, "RESOURCE_CONFLICT");
+    assert.equal(provisioningError(ownerResponse).details?.[0]?.message, "unavailable");
+    // PostgreSQL can freeze the preview: the unavailable part here is protected staging.
+    assert.match(
+      provisioningError(ownerResponse).message,
+      /verify protected staging and restore support/,
+    );
+    for (const id of [sourceId, `cs_${randomUUID()}`]) {
+      const denied = await preview(reviewer.session, id);
+      assertApiError(denied, 403, "FORBIDDEN");
+      assert.equal(
+        provisioningError(denied).message,
+        "Not authorized: this needs CredentialSource operate on a CredentialSource this request uses. Ask an Installation administrator to grant it.",
+      );
+      assert.doesNotMatch(JSON.stringify(denied.body), /openai|protected staging|provider preset/i);
+    }
+    // Even an eager client that sends bytes without the hint gets no archive content back.
+    const eager = await fixture.app.inject({
+      method: "POST",
+      url: `/namespaces/${namespace.id}/agents/import-preview`,
+      remoteAddress: "127.0.0.1",
+      headers: {
+        ...authenticatedHeaders(reviewer.session),
+        host: new URL(reviewer.session.origin).host,
+        "content-type": "application/gzip",
+        "x-occ-import-metadata": Buffer.from(
+          JSON.stringify({ name: "Gateway", model: "openai/gpt-5.1", sourceId }),
+        ).toString("base64url"),
+      },
+      payload: Buffer.from("not an archive"),
+    });
+    assertApiError(eager, 403, "FORBIDDEN");
+    assert.doesNotMatch(eager.body, /not an archive|openai|protected staging|provider preset/i);
+  },
+);
 
 test(
   "a Default user provisions an Agent and owns what the worker creates",

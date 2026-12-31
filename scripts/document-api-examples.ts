@@ -123,8 +123,13 @@ export function documentApiExamples<T>(document: T): T {
           ? undefined
           : record(operation.requestBody, `${name} request body`);
       const requestContent = record(requestBody?.content ?? {}, `${name} request content`);
-      for (const rawContent of Object.values(requestContent)) {
+      for (const [mediaType, rawContent] of Object.entries(requestContent)) {
         const content = record(rawContent, `${name} request media`);
+        // Raw binary requests do not have a JSON example. Sending illustrative text would
+        // change the bytes the client must stream and Compute must verify.
+        if (name === "createGatewayImportPreview" && mediaType === "application/gzip") {
+          continue;
+        }
         if (!Object.hasOwn(requestExamples, name)) {
           throw new Error(`Missing request example: ${name}`);
         }

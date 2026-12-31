@@ -1,0 +1,409 @@
+package occcli
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Ordinary settings scans accept tar padding; workspace review requires the
+// pinned backup writer's two-block terminator exactly. Use non-aligned data
+// so a member's padding cannot be mistaken for either end block.
+func TestWorkspaceReviewTarTerminator(t *testing.T) {
+	var archive bytes.Buffer
+	w := tar.NewWriter(&archive)
+	if err := w.WriteHeader(&tar.Header{Name: "backup/data", Size: 3, Mode: 0600}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := archive.Bytes()
+	for _, tc := range []struct {
+		name string
+		end  []byte
+		ok   bool
+	}{
+		{"complete", data, true},
+		{"missing", data[:len(data)-1024], false},
+		{"one block", data[:len(data)-512], false},
+		{"extra padding", append(bytes.Clone(data), make([]byte, 512)...), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var compressed bytes.Buffer
+			z := gzip.NewWriter(&compressed)
+			if _, err := z.Write(tc.end); err != nil {
+				t.Fatal(err)
+			}
+			if err := z.Close(); err != nil {
+				t.Fatal(err)
+			}
+			archive := filepath.Join(t.TempDir(), "backup.tar.gz")
+			if err := os.WriteFile(archive, compressed.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			visit := func(*tar.Header, io.Reader) error { return nil }
+			if err := scanGatewayMembers(context.Background(), archive, visit); err != nil {
+				t.Fatalf("ordinary scan: %v", err)
+			}
+			err := scanGatewayArchive(context.Background(), archive, true, visit)
+			if tc.ok && err != nil || !tc.ok && !errors.Is(err, errWorkspaceTerminator) {
+				t.Fatalf("workspace scan: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkspaceReviewHTMLAttributes(t *testing.T) {
+	for _, input := range []string{
+		`<input @change="refresh">`,
+		"<note\n [status] = ready #label />",
+		`<note 2nd='Phase > 1' open?>`,
+		`<note title="2 < 3" (summary)>`,
+		`<note && assigned>`, // Operator-shaped names in a standalone tag.
+	} {
+		if !hasExcludedDocumentSyntax([]byte(input)) {
+			t.Errorf("did not omit %q", input)
+		}
+	}
+}
+
+func TestWorkspaceReviewPairedComparisons(t *testing.T) {
+	for _, input := range []string{
+		"Apply both limits: 0<x && y>10.",
+		"| Latency |\n| --- |\n| 0<x && y>10 |",
+		" A \\| B | Rule \r\n :--- | ---: \r\n queued | 0<x || y>=max(2, 4)\t|\r\n",
+		"| 0<x && y>10 | Next |\n| --- | --- |\n| queued | slow |",
+		"Limit | State\n--- | ---\n0<x && y>10|(queued or busy)\n0<x && y>12|retry",
+		"| Limit |\n| --- |\n| 0<x && y>10\n| retry |",
+		"| Limit |\n| --- |\n0<x && y>10\n| retry |",
+		"State | Limit\n--- | ---\nready | 0<x && y>10\n+ 2 * | pending", // The next row has an internal separator.
+		"| Limit |\n| --- |\n| 0<x && y>10 |\n+ 2 *",
+		"| Limit |\n| --- |\n| 0<x\n|| y>10 |",        // A leading logical OR continues the expression.
+		"A \\\\| B\n--- | ---\n0<x && y>10 | retry |", // An even backslash run leaves the separator active.
+		"| Limit | Notes |\n| --- | --- |\n| 0<x && y>10 ||",
+		"Limit | Notes\n:--- | ---:\n0<x || y>10||\n", // Logical OR and an empty final cell in one row.
+		"|| Limit | Notes |\n| --- | --- | --- |\n|| 0<x && y>10 | (retry now) |",
+		"Limit | Spare | Notes\n--- | :---: | ---:\n0<x && y>10||(wait for disk)",
+		"> | Limit |\n> | :---: |\n> | 0<x && y>10 |\n",
+		">> | Limit |\r\n> > | ---: |\r\n>> | 0<x\r\n> > || y>10 |", // The connector stays inside this quote.
+		"Rule | Spare | Notes\n--- | --- | ---\n0<x && y>(mask || fallback)||(wait for disk)",
+		"| Limit | Notes |\n| --- | --- |\n| 0<x && y>10\n|| mask * 2 ||", // Continue OR but close with an empty cell.
+		"Outside the window: now<start||now>end.",
+		"Warn when depth<minimum\n|| height>maximum.",
+		"Apply both limits: 0<x && y>=10.",
+		"Outside the window: now<start || now>=end.",
+		"Check bounds: -12<temperature\n\t&& margin >= -2.5.",
+		"Check the positive bound: start<now && now>=+10.",
+		"Ratio: 0<x && margin > .5.",
+		"Bounds: 0<x && (margin >= 10).",
+		"Alternate: -2<score\n\t|| (marge) >= (-.25).",
+		"Nested: start<now && ((+métrique) >= ( +.75 )).",
+		"Limits: low<level && level > (cutoff + delta).",
+		"Bounds: 0<x && (margin >= 1e+3).",
+		"Tolerance: low<sample || ((ratio) > (-.75E-2)).",
+		"Range: -2<score || (+1.25E+2) > (-.5).",
+		"Distance: 0<x && (length >= +2.4e6).",
+		"Ratio: low<sample && (.25e-1 >= (-3.E2)).",
+		"Capacity: 0<x && (margin >= 1_000).",
+		"Queues: low<sample || (2nd-limit >= 2faEnabled).",
+		"Tolerance: low<sample || ((ratio) > (-.12_50E+3)).",
+		"Limits: low<x && (1east >= 2.5_75).",
+		"Buckets: low<x && (2_west >= 1.2east).",
+		"Queues: 0<x && (margin >= 12_items).",
+		"Queues: low<x && (1e_mail >= _1_000).", // Name, not a decimal or an exponent.
+		"Limits: low<x && (.west >= __east).",
+		"Signal: 0<x && (+1_250.12_50e-2) >= 1east.",
+		"Range: low<x && (.1_25e-1_0 >= 0).",
+		"Limits: 0<x && (2faEnabled) >= (-1_000.0_25).",
+		"Use this rule, 0<x && delay >= 1e-3:",
+		"Ranges: 0<x && delay >= 1e-3:next step.",
+		"Wait: 0<x && delay >= 1e-3...then continue.",
+		"Next: 0<x && delay >= 1e-3.Now retry.",
+		"Alternatives: 0<x && delay >= 1e-3…then wait; 0<x && rate > 2E+4—continue.",
+		"Units: 0<x && (2nd:queue >= 12_items.per-hour), then wait.",
+		"Latency: 0<x && delay >= (max(limit, offset)^2): continue.",
+		"Waiting: min<load || rate > +.75E-2...",
+		"If min<load || retries > 2E+4: check the queue.",
+		"Signal: 0<x && delay >= .25e+3. Proceed.",
+		"Signal: 0<x && delay >= -1_000.25E-2, then wait.",
+		"Signal: 0<x && (rate >= 1e-3): wait.",
+		"Signal: 0<x && (2nd:queue.level >= 12_items.per-hour).",
+		"Signal: 0<x && delay >= ((1e-3 + delta) / count): wait.",
+		"0<x && elapsed > (timeout ** 2).",
+		"Choose if low<sample || ticks >= (max(base, delta)//-2).",
+		"Wait if min<load || flags > ((active && ready) || paused).",
+		"0<x && ((elapsed) > (budget ** (-.12_50E+3))).",
+		"0<x && (elapsed) > (sample() != limit).",
+		"0<x && ticks > (cycles >> 2).",
+		"0<x && ticks > (base ** +.25e-2).",
+		"0<x && (elapsed > timeout + 2).",
+		"low<sample || (rate >= max(base, drift) ** 2).",
+		"min<load && ((ticks) > (delay + (offset * 2)) / count).",
+		"0<x && (elapsed + 2 > timeout).",
+		"low<sample || max(base, drift) ** 2 >= limit.",
+		"min<load && (ticks + -.5E-2) * scale >= budget + 2 * factor.",
+		"0<x && (max(base, ticks()) + 2) >= limit * (base - .25).",
+		"0<x && (cycles >> 2) >= (2 * count).",
+		"0<x && ((.west + 2nd-limit) >= 2faEnabled + 1e-3): check the queue.",
+		"0<x && elapsed >= timeout + 2!",
+		"0<x && elapsed >= timeout + 2?",
+		"0<x && elapsed >= timeout + 2, then continue.",
+		"0<x && elapsed > timeout (see queue notes).",
+		"0<x && elapsed > timeout\n- **Action:** Retry",
+		"Rate: low<sample || rate >= max (base, drift) * 2 (during peak hours).",
+		"min<load || (rate + 2 >= target)\r\n  + [ ] Recheck.",
+		"0<x && elapsed >= timeout (d’après les notes, 50% of runs).",
+		"0<x && elapsed >= max (base - 1, drift)\n- 2 * factor.",
+		"0<x && elapsed >= timeout\n- _offset + 2.",
+		"0<x && elapsed > timeout (voir (section 2)).",
+		"0<x && elapsed > timeout (備考：再確認。).",
+		"0<x && elapsed > timeout\r\n  * «Relancer une fois».",
+		"0<x && elapsed > timeout (Check *disk!*).",
+		"0<x && elapsed > timeout (Check *I/O* and **disk & queue**).",
+		"0<x && elapsed > timeout\n- Check **disk & queue**.",
+		"0<x && elapsed > timeout (Review, **storage** and [queues](notes.md)).",
+		"0<x && elapsed > timeout (***Recheck*** the queue).",
+		"0<x && elapsed > timeout (Check **2.5 GiB**).",
+		"0<x && elapsed > timeout\n- Check *95%*, then *09:30*.",
+	} {
+		if hasExcludedDocumentSyntax([]byte(input)) {
+			t.Errorf("omitted comparison %q", input)
+		}
+	}
+	for _, input := range []string{
+		"0<x && y>10. Form: <input [name]=summary>",
+		"0<x && y>10 |",                         // Outside a table the pipe still needs an operand.
+		"| Limit |\n| --- |\n| 0<x && y>10 ||",  // Logical OR is not a cell boundary.
+		"| Limit |\n| --- |\n| 0<x && y>10 |||", // A dangling OR before the outer pipe.
+		"Rule | Spare | Notes\n--- | --- | ---\n0<x && y>10 *||2",
+		"Rule | Spare | Notes\n--- | --- | ---\n0<x && y>max(2,||4)",
+		"| State | Limit |\n| --- | --- |\n| ready\n|| <x && y>10 |", // The empty first cell starts a new row.
+		"> | Rule | Notes |\n> | --- | --- |\n> | 0<x && y>10\n> || mask * | next |",
+		"> | Limit |\n> | --- |\n| 0<x && y>10 |", // A row outside the quote is not in its table.
+		"> | Limit |\n>> | --- |\n>> | 0<x && y>10 |",
+		"> | Limit |\n> | --- |\n> | 0<x && y>10 *\n2", // No factor from outside the quote.
+		"> | Limit |\n> | --- |\n> | 0<x && y>10 |\n> | <details open> |",
+		"| Limit | Next |\n| --- |\n| 0<x && y>10 |", // Mismatched header and divider.
+		"| Limit |\n| --x |\n| 0<x && y>10 |",
+		"| Limit |\n| --- |\n| 0<x && y>10\n+ 2 *\n", // No separator before the unfinished continuation.
+		"| Limit |\n| --- |\n| 0<x && y>10\n|| 2 *",
+		"| Limit |\n| --- |\n| 0<x && y>10\n\n+ 2 *",                   // Blank lines do not supply an endpoint outside quotes.
+		"> | Limit |\n> | --- |\n> | <details\n> | next |",             // The original quote marker can close an actual tag.
+		"State | Limit\n--- | ---\nready | 0<x && y>10 *\n2 | pending", // Do not take a factor from a new row.
+		"| Limit |\n| --- |\n\n0<x && y>10 |",
+		"A | B\n--- | ---\n0<x && y>max(2, | 4)",
+		"A | B\n--- | ---\n0<x && y>10 *| 2",
+		"A | B\n--- | ---\n0<x && y>10 | <details open>",
+		"| Limit |\n| --- |\n| ok\n<x && ready>10 |", // Do not borrow a left operand across rows.
+		`0<x && y>=10. Form: <note [limit]=">=10">`,
+		"Form: <note && ready>=10",
+		"Form: <x && (margin >= 10).", // Same suffix, but no left operand.
+		"0<x && margin > .5. Later: <input @change=refresh>",
+		"0<x && (margin >= 10). Draft: <note title=\"unfinished; <details open>",
+		"0<x && margin > .",     // A decimal point alone is not a bound.
+		"0<x && margin > .end",  // Nor is punctuation followed by a name.
+		"0<x && (margin >= 10",  // A group started before the bound must close.
+		"0<x && (margin) >= ()", // Empty parentheses are not an operand.
+		"0<x && y> =10",         // A separated equals sign cannot start a bound.
+		"0<x && y>=",            // Nor can a missing operand.
+		"Form: <x && (margin >= 1e+3).",
+		`0<x && (margin >= 1e+3). Later: <note [limit]="1e+3">`,
+		"0<x && (margin >= 1e).",     // An exponent requires at least one digit.
+		"0<x && margin >= .25E-.",    // An ungrouped bound has the same rule.
+		"0<x && (1e+ 2) > 10.",       // The exponent cannot contain whitespace.
+		"0<x && (margin >= (.E+3)).", // Nor can the exponent replace the mantissa.
+		"Form: <x && (margin >= 1_000).",
+		"Limits: low<sample || (2nd-limit >= 2faEnabled). Later: <input @change=\"refresh\">",
+		"0<x && margin >= 1e+",
+		"0<x && margin >= 1__000.",
+		"0<x && margin >= 1_.25.",
+		"0<x && margin >= 1._25.",
+		"0<x && margin >= .12_5_.",
+		"0<x && (1_e3) > 2.",
+		"0<x && margin >= 1e_2.",
+		"0<x && margin >= 1e+_2.",
+		"0<x && margin >= 1e-foo.",
+		"0<x && margin >= 1e2e.",
+		"0<x && (._25) > 2.",
+		"Form: <x && delay >= 1e-3:",
+		"Use this rule, 0<x && delay >= 1e-3: see <details open>.",
+		"0<x && delay >= 1e-:",
+		"0<x && delay >= 1__000:",
+		"0<x && delay >= 2E+4_...",
+		"0<x && delay >= 2E+4.5:",
+		"0<x && delay >= 2E+4._5:",
+		"0<x && delay >= 2E+4items:",
+		"0<x && delay >= 1e-3:continue <input @change=refresh>",
+		"0<x && (1e-3:) >= 2.",
+		"0<x && (1e-3...) >= 2.",
+		"0<x && (delay >= 1e-3:)",
+		"0<x && delay >= (1e-3:)",
+		"0<x && delay >= (1e-3 + )",
+		"0<x && delay >= (1e-3",
+		"0<x && delay >= (1e-3 < cutoff)",
+		"0<x && elapsed > (timeout **).",
+		"0<x && elapsed > (timeout ** 2). Later: <details open>.",
+		"0<x && elapsed > (timeout * * 2).",
+		"0<x && elapsed > (timeout ** -.5E-).",
+		"0<x && elapsed > (timeout ** -1__000).",
+		"0<x && elapsed > (timeout ** ()).",
+		"0<x && elapsed > (max(base,,2)).",
+		"0<x && elapsed > (timeout ** 2 < limit).",
+		"0<x && (elapsed > (timeout ** 2).",
+		"0<x && (elapsed > timeout + ).",
+		"0<x && (elapsed > timeout + 2",
+		"0<x && (elapsed > timeout + 2). Later: <details open>.",
+		"0<x && (elapsed > timeout + 2 < maximum).",
+		"0<x && (elapsed > max(base,)).",
+		"0<x && elapsed +> timeout.",
+		"0<x && elapsed **>= timeout.",
+		"0<x && max(base,) + 2 > timeout.",
+		"0<x && max(base, drift > timeout).",
+		"0<x && (elapsed + 2 > timeout.",
+		"0<x && elapsed >= timeout +",
+		"0<x && elapsed >= timeout ** -",
+		"0<x && elapsed >= timeout * * 2.",
+		"0<x && elapsed >= timeout + (limit * 2",
+		"0<x && elapsed >= max(base,).",
+		"0<x && elapsed >= timeout + .end.",
+		"0<x && elapsed >= timeout + .25E-.",
+		"0<x && elapsed >= timeout + <details open>.",
+		"0<x && (elapsed + 2 > timeout). Later: <details open>.",
+		"Form: <x && (elapsed + 2 > timeout).",
+		"word<x && field=value>next",
+		"word<x && field?name>next",
+		"0<x && elapsed > max (base,) (see queue notes).",
+		"0<x && elapsed > timeout\n- **Action:** Open <details open>.",
+		"0<x && elapsed > timeout (see queue notes in <details open>).",
+		"0<x && elapsed > timeout +\n- **Action:** Retry",
+		"0<x && elapsed > timeout(see queue notes).",
+		"0<x && elapsed > timeout (see queue notes",
+		"0<x && elapsed > timeout + (see queue notes).",
+		"0<x && (elapsed > timeout (see queue notes)).",
+		"0<x && elapsed > max (base- drift) +",
+		"0<x && elapsed > timeout\n- _offset +",
+		"0<x && elapsed > timeout\n- 2 *",
+		"0<x && elapsed > timeout - **Action:** Retry",
+		"0<x && elapsed > timeout (see queue notes). Later: <details open>.",
+		"Form: <x && elapsed > timeout (see queue notes).",
+		"0<x && elapsed > max (base + drift notes).",
+		"0<x && elapsed > max (base, drift notes).",
+		"0<x && elapsed > max (base..).",
+		"0<x && elapsed > timeout\n- **",
+		"0<x && elapsed > timeout\n- (2 +).",
+		"0<x && elapsed > timeout\n- scale *gain +",
+		"0<x && elapsed > timeout\n- scale *gain*(2 +)",
+		"0<x && elapsed > timeout\n- scale *gain*.25E-",
+		"0<x && elapsed > timeout\n- scale *24h*(rate +)",
+		"0<x && elapsed > timeout\n- scale *24* 2 +",
+		"0<x && elapsed > timeout\n- scale *24* rate +",
+		"0<x && elapsed > timeout\n- scale *24* rate *2*(base +)",
+		"0<x && elapsed > timeout\n- scale *(2 +)*",
+		"0<x && elapsed > timeout\n (Check **disk**)",
+	} {
+		if !hasExcludedDocumentSyntax([]byte(input)) {
+			t.Errorf("did not omit markup %q", input)
+		}
+	}
+}
+
+func TestWorkspaceReviewIncompleteTags(t *testing.T) {
+	for _, input := range []string{`<input @change="draft`, "<note open", "<note label=>"} {
+		if hasExcludedDocumentSyntax([]byte(input)) {
+			t.Errorf("treated incomplete syntax as a tag: %q", input)
+		}
+	}
+	if !hasExcludedDocumentSyntax([]byte(`<note title="unfinished; <details open>`)) {
+		t.Error("an incomplete tag must not hide a later complete tag")
+	}
+}
+
+func TestWorkspaceReviewShellEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name, env string
+		accepted  bool
+	}{
+		{"vars only", `{"vars":{"LANG":"C"}}`, true},
+		{"explicitly disabled", `{"shellEnv":{"enabled":false}}`, true},
+		{"disabled with timeout and vars", `{"vars":{"LANG":"C"},"shellEnv":{"timeoutMs":923,"enabled":false}}`, true},
+		{"zero timeout", `{"shellEnv":{"enabled":false,"timeoutMs":0}}`, true},
+		{"maximum safe timeout", `{"shellEnv":{"enabled":false,"timeoutMs":9007199254740991}}`, true},
+		{"enabled", `{"shellEnv":{"enabled":true}}`, false},
+		{"missing enabled", `{"shellEnv":{"timeoutMs":0}}`, false},
+		{"empty shell settings", `{"shellEnv":{}}`, false},
+		{"nonboolean enabled", `{"shellEnv":{"enabled":"false"}}`, false},
+		{"null settings", `{"shellEnv":null}`, false},
+		{"nonobject settings", `{"shellEnv":false}`, false},
+		{"unknown shell option", `{"shellEnv":{"enabled":false,"other":0}}`, false},
+		{"negative timeout", `{"shellEnv":{"enabled":false,"timeoutMs":-1}}`, false},
+		{"fractional timeout", `{"shellEnv":{"enabled":false,"timeoutMs":1.5}}`, false},
+		{"unsafe timeout", `{"shellEnv":{"enabled":false,"timeoutMs":9007199254740992}}`, false},
+		{"null timeout", `{"shellEnv":{"enabled":false,"timeoutMs":null}}`, false},
+		{"string timeout", `{"shellEnv":{"enabled":false,"timeoutMs":"251"}}`, false},
+		{"direct environment setting", `{"shellEnv":{"enabled":false},"LANG":"C"}`, false},
+		{"nonobject vars", `{"shellEnv":{"enabled":false},"vars":[]}`, false},
+		{"nonstring variable", `{"shellEnv":{"enabled":false},"vars":{"LANG":false}}`, false},
+		{"explicit shell env variable", `{"shellEnv":{"enabled":false},"vars":{"OPENCLAW_LOAD_SHELL_ENV":"1"}}`, false},
+		{"normalized layout variable", `{"shellEnv":{"enabled":false},"vars":{"\ufeff home ":"/other"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var env map[string]any
+			if err := json.Unmarshal([]byte(tc.env), &env); err != nil {
+				t.Fatal(err)
+			}
+			err := checkWorkspaceConfig(map[string]any{"env": env}, workspaceManifest{})
+			if tc.accepted && err != nil || !tc.accepted && !errors.Is(err, errWorkspaceLayout) {
+				t.Fatalf("workspace layout: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkspaceReviewAuthoredRoster(t *testing.T) {
+	// checkLayout has already matched the canonical roots before the config is read.
+	var manifest workspaceManifest
+	if err := json.Unmarshal([]byte(`{"paths":{"workspaceDirs":["/home/example/.openclaw/workspace"],"agentRoots":[{"agentId":"main","sourcePath":"/home/example/.openclaw/agents/main/agent"}]}}`), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, agents string
+		accepted     bool
+	}{
+		{"absent entries", `{}`, true},
+		{"empty entries", `{"entries":{},"defaults":{"workspace":"~/.openclaw/workspace"}}`, true},
+		{"explicit main", `{"ownership":"explicit","entries":{"main":{}}}`, true},
+		{"normalized main", `{"entries":{" MAIN ":{"agentDir":"~/.openclaw/agents/main/agent"}}}`, true},
+		{"null entries", `{"entries":null}`, false},
+		{"array entries", `{"entries":[]}`, false},
+		{"malformed main", `{"entries":{"main":null}}`, false},
+		{"other agent", `{"entries":{"main-":{}}}`, false},
+		{"colliding keys", `{"entries":{"Main":{},"main":{}}}`, false},
+		{"absent explicit roster", `{"ownership":"explicit"}`, false},
+		{"empty explicit roster", `{"ownership":"explicit","entries":{}}`, false},
+		{"legacy roster", `{"entries":{},"list":[]}`, false},
+		{"custom default workspace", `{"entries":{},"defaults":{"workspace":"~/other"}}`, false},
+		{"custom main directory", `{"entries":{"main":{"agentDir":"~/other"}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var agents map[string]any
+			if err := json.Unmarshal([]byte(tc.agents), &agents); err != nil {
+				t.Fatal(err)
+			}
+			err := checkWorkspaceConfig(map[string]any{"agents": agents}, manifest)
+			if tc.accepted && err != nil || !tc.accepted && !errors.Is(err, errWorkspaceLayout) {
+				t.Fatalf("workspace layout: %v", err)
+			}
+		})
+	}
+}

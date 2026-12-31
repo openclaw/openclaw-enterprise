@@ -27775,6 +27775,802 @@
         ]
       }
     },
+    "/namespaces/{namespaceId}/agents/import-preview": {
+      "post": {
+        "description": "Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires operate permission on the exact model Credential Source bound to the preview.",
+        "operationId": "createGatewayImportPreview",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unpadded base64url UTF-8 JSON: {name,model,sourceId}.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "eyJuYW1lIjoiSW1wb3J0ZWQgQWdlbnQiLCJtb2RlbCI6Im9wZW5haS9ncHQtNS4xIiwic291cmNlSWQiOiJjc18xMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAifQ"
+              }
+            },
+            "in": "header",
+            "name": "x-occ-import-metadata",
+            "required": true,
+            "schema": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/gzip": {
+              "schema": {
+                "description": "A single raw gzip backup, not JSON, a path, URL, or multipart form. Send headers first; send bytes only after HTTP 103 with x-occ-import-ready: reserved.",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "A single raw gzip backup, not JSON, a path, URL, or multipart form. Send headers first; send bytes only after HTTP 103 with x-occ-import-ready: reserved.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "actorId": "principal-administrator",
+                        "archiveDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "expiresAt": "2026-10-01T12:00:00.000Z",
+                        "imageDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "installationId": "ins_123e4567-e89b-42d3-a456-426614174000",
+                        "inventory": [],
+                        "inventoryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+                        "model": "openai/gpt-5.1",
+                        "name": "Imported Agent",
+                        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+                        "previewId": "123e4567-e89b-42d3-a456-426614174000",
+                        "report": [
+                          {
+                            "decision": "omitted",
+                            "field": "credentials",
+                            "reason": "Not transferred by Gateway import.",
+                            "remedy": "Configure separately if needed."
+                          }
+                        ],
+                        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000",
+                        "sourceReview": {
+                          "excludedMetadata": 3,
+                          "excludedRows": { "agent": 0, "client": 1, "shared": 1 },
+                          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                          "version": 1
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "actorId": { "type": "string" },
+                        "archiveDigest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                        "expiresAt": { "format": "date-time", "type": "string" },
+                        "imageDigest": { "pattern": "^sha256:[a-f0-9]{64}$", "type": "string" },
+                        "installationId": {
+                          "pattern": "^ins_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "inventory": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "options": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "action": {
+                                      "anyOf": [
+                                        { "const": "omit", "type": "string" },
+                                        { "const": "copy", "type": "string" },
+                                        { "const": "activate", "type": "string" }
+                                      ]
+                                    },
+                                    "destination": {
+                                      "maxLength": 1024,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "optionId": {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "pattern": "^[A-Za-z0-9._:-]+$",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": ["optionId", "action"],
+                                  "type": "object"
+                                },
+                                "maxItems": 8,
+                                "minItems": 1,
+                                "type": "array"
+                              },
+                              "path": { "maxLength": 1024, "minLength": 1, "type": "string" },
+                              "sha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                              "size": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": ["path", "size", "sha256", "options"],
+                            "type": "object"
+                          },
+                          "maxItems": 1024,
+                          "type": "array"
+                        },
+                        "inventoryDigest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                        "model": {
+                          "maxLength": 200,
+                          "pattern": "^openai/[A-Za-z0-9][A-Za-z0-9._-]*$",
+                          "type": "string"
+                        },
+                        "name": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                          "type": "string"
+                        },
+                        "namespaceId": {
+                          "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "previewId": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9._:-]+$",
+                          "type": "string"
+                        },
+                        "report": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "decision": {
+                                "anyOf": [
+                                  { "const": "kept", "type": "string" },
+                                  { "const": "replaced", "type": "string" },
+                                  { "const": "omitted", "type": "string" }
+                                ]
+                              },
+                              "field": {
+                                "anyOf": [
+                                  { "const": "model", "type": "string" },
+                                  { "const": "thinkingDefault", "type": "string" },
+                                  { "const": "verboseDefault", "type": "string" },
+                                  { "const": "gateway.bind", "type": "string" },
+                                  { "const": "gateway.auth", "type": "string" },
+                                  { "const": "channels", "type": "string" },
+                                  { "const": "credentials", "type": "string" },
+                                  { "const": "plugins", "type": "string" },
+                                  { "const": "workspace", "type": "string" },
+                                  { "const": "other", "type": "string" }
+                                ]
+                              },
+                              "reason": {
+                                "anyOf": [
+                                  { "const": "Supported destination setting.", "type": "string" },
+                                  { "const": "Controlled by the destination.", "type": "string" },
+                                  {
+                                    "const": "Not transferred by Gateway import.",
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "remedy": {
+                                "anyOf": [
+                                  { "const": "Review before Apply.", "type": "string" },
+                                  {
+                                    "const": "Confirm destination settings before Apply.",
+                                    "type": "string"
+                                  },
+                                  { "const": "Configure separately if needed.", "type": "string" }
+                                ]
+                              }
+                            },
+                            "required": ["field", "decision", "reason", "remedy"],
+                            "type": "object"
+                          },
+                          "maxItems": 32,
+                          "type": "array"
+                        },
+                        "sourceId": {
+                          "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "sourceReview": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "excludedMetadata": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "excludedRows": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "agent": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "client": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "daemon": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "quarantine": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "shared": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                }
+                              },
+                              "required": ["agent", "shared"],
+                              "type": "object"
+                            },
+                            "sha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "version": { "const": 1, "type": "number" }
+                          },
+                          "required": ["version", "sha256", "excludedMetadata", "excludedRows"],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "previewId",
+                        "installationId",
+                        "namespaceId",
+                        "actorId",
+                        "expiresAt",
+                        "name",
+                        "model",
+                        "sourceId",
+                        "imageDigest",
+                        "archiveDigest",
+                        "inventoryDigest",
+                        "sourceReview",
+                        "report",
+                        "inventory"
+                      ],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request body exceeds the permitted size."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request content type is not supported."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "summary": "Stream a gzip backup to protected Compute staging for owner review; create no Agent",
+        "tags": ["Agents"],
+        "x-openclaw-permissions": [
+          { "action": "create", "resourceKind": "agent", "scope": "namespace" },
+          { "action": "create", "resourceKind": "configuration", "scope": "namespace" },
+          {
+            "action": "operate",
+            "condition": "bound_credential_source",
+            "resourceKind": "credential_source",
+            "scope": "requested"
+          }
+        ]
+      }
+    },
+    "/namespaces/{namespaceId}/agents/import-preview/{previewId}": {
+      "get": {
+        "description": "Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires operate permission on the exact model Credential Source bound to the preview.",
+        "operationId": "getGatewayImportPreview",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "previewId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "actorId": "principal-administrator",
+                        "archiveDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "expiresAt": "2026-10-01T12:00:00.000Z",
+                        "imageDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "installationId": "ins_123e4567-e89b-42d3-a456-426614174000",
+                        "inventory": [],
+                        "inventoryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+                        "model": "openai/gpt-5.1",
+                        "name": "Imported Agent",
+                        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+                        "previewId": "123e4567-e89b-42d3-a456-426614174000",
+                        "report": [
+                          {
+                            "decision": "omitted",
+                            "field": "credentials",
+                            "reason": "Not transferred by Gateway import.",
+                            "remedy": "Configure separately if needed."
+                          }
+                        ],
+                        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000",
+                        "sourceReview": {
+                          "excludedMetadata": 3,
+                          "excludedRows": { "agent": 0, "client": 1, "shared": 1 },
+                          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                          "version": 1
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "actorId": { "type": "string" },
+                        "archiveDigest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                        "expiresAt": { "format": "date-time", "type": "string" },
+                        "imageDigest": { "pattern": "^sha256:[a-f0-9]{64}$", "type": "string" },
+                        "installationId": {
+                          "pattern": "^ins_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "inventory": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "options": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "action": {
+                                      "anyOf": [
+                                        { "const": "omit", "type": "string" },
+                                        { "const": "copy", "type": "string" },
+                                        { "const": "activate", "type": "string" }
+                                      ]
+                                    },
+                                    "destination": {
+                                      "maxLength": 1024,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "optionId": {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "pattern": "^[A-Za-z0-9._:-]+$",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": ["optionId", "action"],
+                                  "type": "object"
+                                },
+                                "maxItems": 8,
+                                "minItems": 1,
+                                "type": "array"
+                              },
+                              "path": { "maxLength": 1024, "minLength": 1, "type": "string" },
+                              "sha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                              "size": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": ["path", "size", "sha256", "options"],
+                            "type": "object"
+                          },
+                          "maxItems": 1024,
+                          "type": "array"
+                        },
+                        "inventoryDigest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                        "model": {
+                          "maxLength": 200,
+                          "pattern": "^openai/[A-Za-z0-9][A-Za-z0-9._-]*$",
+                          "type": "string"
+                        },
+                        "name": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                          "type": "string"
+                        },
+                        "namespaceId": {
+                          "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "previewId": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9._:-]+$",
+                          "type": "string"
+                        },
+                        "report": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "decision": {
+                                "anyOf": [
+                                  { "const": "kept", "type": "string" },
+                                  { "const": "replaced", "type": "string" },
+                                  { "const": "omitted", "type": "string" }
+                                ]
+                              },
+                              "field": {
+                                "anyOf": [
+                                  { "const": "model", "type": "string" },
+                                  { "const": "thinkingDefault", "type": "string" },
+                                  { "const": "verboseDefault", "type": "string" },
+                                  { "const": "gateway.bind", "type": "string" },
+                                  { "const": "gateway.auth", "type": "string" },
+                                  { "const": "channels", "type": "string" },
+                                  { "const": "credentials", "type": "string" },
+                                  { "const": "plugins", "type": "string" },
+                                  { "const": "workspace", "type": "string" },
+                                  { "const": "other", "type": "string" }
+                                ]
+                              },
+                              "reason": {
+                                "anyOf": [
+                                  { "const": "Supported destination setting.", "type": "string" },
+                                  { "const": "Controlled by the destination.", "type": "string" },
+                                  {
+                                    "const": "Not transferred by Gateway import.",
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "remedy": {
+                                "anyOf": [
+                                  { "const": "Review before Apply.", "type": "string" },
+                                  {
+                                    "const": "Confirm destination settings before Apply.",
+                                    "type": "string"
+                                  },
+                                  { "const": "Configure separately if needed.", "type": "string" }
+                                ]
+                              }
+                            },
+                            "required": ["field", "decision", "reason", "remedy"],
+                            "type": "object"
+                          },
+                          "maxItems": 32,
+                          "type": "array"
+                        },
+                        "sourceId": {
+                          "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "sourceReview": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "excludedMetadata": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "excludedRows": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "agent": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "client": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "daemon": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "quarantine": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "shared": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                }
+                              },
+                              "required": ["agent", "shared"],
+                              "type": "object"
+                            },
+                            "sha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "version": { "const": 1, "type": "number" }
+                          },
+                          "required": ["version", "sha256", "excludedMetadata", "excludedRows"],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "previewId",
+                        "installationId",
+                        "namespaceId",
+                        "actorId",
+                        "expiresAt",
+                        "name",
+                        "model",
+                        "sourceId",
+                        "imageDigest",
+                        "archiveDigest",
+                        "inventoryDigest",
+                        "sourceReview",
+                        "report",
+                        "inventory"
+                      ],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "summary": "Read the original owner's unexpired verified Gateway import and private workspace inventory",
+        "tags": ["Agents"],
+        "x-openclaw-permissions": [
+          { "action": "create", "resourceKind": "agent", "scope": "namespace" },
+          { "action": "create", "resourceKind": "configuration", "scope": "namespace" },
+          {
+            "action": "operate",
+            "condition": "bound_credential_source",
+            "resourceKind": "credential_source",
+            "scope": "requested"
+          }
+        ]
+      }
+    },
     "/namespaces/{namespaceId}/agents/models": {
       "post": {
         "description": "Requires create permission for Agent resources in the requested Namespace.",
@@ -28886,107 +29682,45 @@
                 }
               },
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "backendId": {
-                    "anyOf": [
-                      {
-                        "maxLength": 200,
-                        "minLength": 1,
-                        "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
-                        "type": "string"
-                      },
-                      { "type": "null" }
-                    ]
-                  },
-                  "configuration": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "kind": { "const": "agent", "type": "string" },
-                      "secretBindings": {
-                        "additionalProperties": {
-                          "additionalProperties": false,
-                          "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
-                          "properties": {
-                            "delivery": {
-                              "additionalProperties": false,
-                              "description": "Gateway delivery mode. Only `{ \"type\": \"env\" }` is supported.",
-                              "properties": { "type": { "const": "env", "type": "string" } },
-                              "required": ["type"],
-                              "type": "object"
-                            },
-                            "source": {
-                              "additionalProperties": false,
-                              "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                              "properties": {
-                                "id": {
-                                  "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                },
-                                "kind": { "const": "credential_source", "type": "string" },
-                                "namespaceId": {
-                                  "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                }
-                              },
-                              "required": ["kind", "namespaceId", "id"],
-                              "type": "object"
-                            }
-                          },
-                          "required": ["source"],
-                          "type": "object"
+                "else": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "backendId": {
+                      "anyOf": [
+                        {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                          "type": "string"
                         },
-                        "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
-                        "maxProperties": 64,
-                        "type": "object"
-                      },
-                      "values": {
-                        "additionalProperties": { "$ref": "#/components/schemas/def-0" },
-                        "description": "A native OpenClaw configuration document.",
-                        "properties": {},
-                        "type": "object"
-                      }
+                        { "type": "null" }
+                      ]
                     },
-                    "required": ["kind", "values"],
-                    "type": "object"
-                  },
-                  "development": {
-                    "default": false,
-                    "description": "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
-                    "type": "boolean"
-                  },
-                  "executionMode": {
-                    "anyOf": [
-                      { "const": "embedded", "type": "string" },
-                      { "const": "dedicated", "type": "string" }
-                    ]
-                  },
-                  "gatewayManagedMode": {
-                    "description": "Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment.",
-                    "type": "boolean"
-                  },
-                  "harnessAuth": {
-                    "anyOf": [
-                      {
-                        "anyOf": [
-                          {
+                    "configuration": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": { "const": "agent", "type": "string" },
+                        "secretBindings": {
+                          "additionalProperties": {
                             "additionalProperties": false,
-                            "properties": { "method": { "const": "runtime", "type": "string" } },
-                            "required": ["method"],
-                            "type": "object"
-                          },
-                          {
-                            "additionalProperties": false,
+                            "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                             "properties": {
-                              "method": { "const": "codex_pat", "type": "string" },
+                              "delivery": {
+                                "additionalProperties": false,
+                                "description": "Gateway delivery mode. Only `{ \"type\": \"env\" }` is supported.",
+                                "properties": { "type": { "const": "env", "type": "string" } },
+                                "required": ["type"],
+                                "type": "object"
+                              },
                               "source": {
                                 "additionalProperties": false,
+                                "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
                                 "properties": {
                                   "id": {
-                                    "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
                                   },
-                                  "kind": { "const": "service_account", "type": "string" },
+                                  "kind": { "const": "credential_source", "type": "string" },
                                   "namespaceId": {
                                     "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -28996,152 +29730,259 @@
                                 "type": "object"
                               }
                             },
-                            "required": ["method", "source"],
+                            "required": ["source"],
                             "type": "object"
                           },
-                          {
+                          "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
+                          "maxProperties": 64,
+                          "type": "object"
+                        },
+                        "values": {
+                          "additionalProperties": { "$ref": "#/components/schemas/def-0" },
+                          "description": "A native OpenClaw configuration document.",
+                          "properties": {},
+                          "type": "object"
+                        }
+                      },
+                      "required": ["kind", "values"],
+                      "type": "object"
+                    },
+                    "development": {
+                      "default": false,
+                      "description": "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
+                      "type": "boolean"
+                    },
+                    "executionMode": {
+                      "anyOf": [
+                        { "const": "embedded", "type": "string" },
+                        { "const": "dedicated", "type": "string" }
+                      ]
+                    },
+                    "gatewayManagedMode": {
+                      "description": "Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment.",
+                      "type": "boolean"
+                    },
+                    "harnessAuth": {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": { "method": { "const": "runtime", "type": "string" } },
+                              "required": ["method"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "method": { "const": "codex_pat", "type": "string" },
+                                "source": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "id": {
+                                      "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "type": "string"
+                                    },
+                                    "kind": { "const": "service_account", "type": "string" },
+                                    "namespaceId": {
+                                      "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": ["kind", "namespaceId", "id"],
+                                  "type": "object"
+                                }
+                              },
+                              "required": ["method", "source"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "method": { "const": "credential_source", "type": "string" },
+                                "sourceId": {
+                                  "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["method", "sourceId"],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        { "type": "null" }
+                      ],
+                      "description": "Use `credential_source` with the ID of a ready Source that the caller can operate and the deployment supports. For an issued ServiceAccount, select its Source. Passing the same-Namespace ServiceAccount directly as `codex_pat` returns 409. A missing value, null, `runtime` or a cross-Namespace account returns 400."
+                    },
+                    "initialWorkspaceFiles": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "AGENTS.md": {
+                          "maxLength": 16384,
+                          "pattern": "^[^\\u0000]*$",
+                          "type": "string"
+                        },
+                        "IDENTITY.md": {
+                          "maxLength": 16384,
+                          "pattern": "^[^\\u0000]*$",
+                          "type": "string"
+                        },
+                        "SOUL.md": {
+                          "maxLength": 16384,
+                          "pattern": "^[^\\u0000]*$",
+                          "type": "string"
+                        },
+                        "USER.md": {
+                          "maxLength": 16384,
+                          "pattern": "^[^\\u0000]*$",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "modelProviderId": {
+                      "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                      "type": "string"
+                    },
+                    "nativeAdmin": {
+                      "description": "Opt in to native admin UI access on this Agent's exact OCE HTTPS origin before its first deployment. Requires native admin access enabled on the Installation. Defaults to false.",
+                      "type": "boolean"
+                    },
+                    "networkProxy": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "credentialSourceId": {
+                          "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "url": {
+                          "description": "HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials.",
+                          "maxLength": 2048,
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": ["url"],
+                      "type": "object"
+                    },
+                    "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
+                    "plugins": { "$ref": "#/components/schemas/def-6" },
+                    "repositoryAccess": {
+                      "additionalProperties": false,
+                      "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                      "properties": {
+                        "defaultProfile": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                          "type": "string"
+                        },
+                        "githubAppClientId": {
+                          "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "githubInstallationId": {
+                          "pattern": "^[1-9][0-9]{0,15}$",
+                          "type": "string"
+                        },
+                        "repositories": {
+                          "items": {
                             "additionalProperties": false,
                             "properties": {
-                              "method": { "const": "credential_source", "type": "string" },
-                              "sourceId": {
-                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "access": {
+                                "anyOf": [
+                                  { "const": "read", "type": "string" },
+                                  { "const": "write", "type": "string" }
+                                ]
+                              },
+                              "profile": {
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                                "type": "string"
+                              },
+                              "repository": {
+                                "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                                "type": "string"
+                              },
+                              "repositoryRef": {
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                                "type": "string"
+                              },
+                              "review": {
+                                "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                "pattern": "^[a-f0-9]{64}$",
                                 "type": "string"
                               }
                             },
-                            "required": ["method", "sourceId"],
+                            "required": ["repositoryRef"],
                             "type": "object"
-                          }
-                        ]
+                          },
+                          "maxItems": 16,
+                          "type": "array"
+                        }
                       },
-                      { "type": "null" }
-                    ],
-                    "description": "Use `credential_source` with the ID of a ready Source that the caller can operate and the deployment supports. For an issued ServiceAccount, select its Source. Passing the same-Namespace ServiceAccount directly as `codex_pat` returns 409. A missing value, null, `runtime` or a cross-Namespace account returns 400."
-                  },
-                  "initialWorkspaceFiles": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "AGENTS.md": {
-                        "maxLength": 16384,
-                        "pattern": "^[^\\u0000]*$",
-                        "type": "string"
-                      },
-                      "IDENTITY.md": {
-                        "maxLength": 16384,
-                        "pattern": "^[^\\u0000]*$",
-                        "type": "string"
-                      },
-                      "SOUL.md": {
-                        "maxLength": 16384,
-                        "pattern": "^[^\\u0000]*$",
-                        "type": "string"
-                      },
-                      "USER.md": {
-                        "maxLength": 16384,
-                        "pattern": "^[^\\u0000]*$",
-                        "type": "string"
-                      }
+                      "required": ["defaultProfile", "repositories"],
+                      "type": "object"
                     },
-                    "type": "object"
-                  },
-                  "modelProviderId": {
-                    "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                    "type": "string"
-                  },
-                  "name": {
-                    "maxLength": 200,
-                    "minLength": 1,
-                    "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
-                    "type": "string"
-                  },
-                  "nativeAdmin": {
-                    "description": "Opt in to native admin UI access on this Agent's exact OCE HTTPS origin before its first deployment. Requires native admin access enabled on the Installation. Defaults to false.",
-                    "type": "boolean"
-                  },
-                  "networkProxy": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "credentialSourceId": {
-                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "type": "string"
-                      },
-                      "url": {
-                        "description": "HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials.",
-                        "maxLength": 2048,
-                        "minLength": 1,
-                        "type": "string"
-                      }
+                    "requestId": {
+                      "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
                     },
-                    "required": ["url"],
-                    "type": "object"
+                    "workspaceDefaultsId": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                   },
-                  "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
-                  "plugins": { "$ref": "#/components/schemas/def-6" },
-                  "repositoryAccess": {
-                    "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
-                    "properties": {
-                      "defaultProfile": {
+                  "required": ["requestId", "name", "configuration"],
+                  "type": "object"
+                },
+                "if": { "properties": { "kind": {} }, "required": ["kind"], "type": "object" },
+                "then": {
+                  "additionalProperties": false,
+                  "description": "Apply a reviewed Gateway import. Submit the preview's inventory digest and selected option IDs. OCC resolves the Agent name, Configuration and credential bindings.",
+                  "properties": {
+                    "development": { "type": "boolean" },
+                    "inventoryDigest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                    "kind": { "const": "gatewayImport", "type": "string" },
+                    "optionIds": {
+                      "items": {
                         "maxLength": 128,
                         "minLength": 1,
-                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                        "pattern": "^[A-Za-z0-9._:-]+$",
                         "type": "string"
                       },
-                      "githubAppClientId": {
-                        "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "type": "string"
-                      },
-                      "githubInstallationId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
-                      "repositories": {
-                        "items": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "access": {
-                              "anyOf": [
-                                { "const": "read", "type": "string" },
-                                { "const": "write", "type": "string" }
-                              ]
-                            },
-                            "profile": {
-                              "maxLength": 128,
-                              "minLength": 1,
-                              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-                              "type": "string"
-                            },
-                            "repository": {
-                              "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
-                              "not": { "pattern": "\\.git$|\\s", "type": "string" },
-                              "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
-                              "type": "string"
-                            },
-                            "repositoryRef": {
-                              "maxLength": 128,
-                              "minLength": 1,
-                              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-                              "type": "string"
-                            },
-                            "review": {
-                              "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
-                              "pattern": "^[a-f0-9]{64}$",
-                              "type": "string"
-                            }
-                          },
-                          "required": ["repositoryRef"],
-                          "type": "object"
-                        },
-                        "maxItems": 16,
-                        "type": "array"
-                      }
+                      "type": "array",
+                      "uniqueItems": true
                     },
-                    "required": ["defaultProfile", "repositories"],
-                    "type": "object"
+                    "previewId": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z0-9._:-]+$",
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
+                    }
                   },
-                  "requestId": {
-                    "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                    "type": "string"
-                  },
-                  "workspaceDefaultsId": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                  "required": [
+                    "kind",
+                    "requestId",
+                    "previewId",
+                    "inventoryDigest",
+                    "optionIds",
+                    "development"
+                  ],
+                  "type": "object"
                 },
-                "required": ["requestId", "name", "configuration"],
                 "type": "object"
               }
             }

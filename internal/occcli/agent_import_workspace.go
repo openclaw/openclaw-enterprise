@@ -1,0 +1,1079 @@
+package occcli
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+type workspaceManifest struct {
+	gatewayArchiveOwnership
+	Paths struct {
+		gatewayCoveredPaths
+		SharedDatabase string `json:"sharedDatabaseSourcePath"`
+	} `json:"paths"`
+	Schema    int    `json:"schemaVersion"`
+	Platform  string `json:"platform"`
+	Snapshots []struct {
+		Role   string `json:"role"`
+		Agent  string `json:"agentId"`
+		Source string `json:"sourcePath"`
+	} `json:"sqliteSnapshots"`
+}
+
+var errWorkspaceConfig = errors.New("workspace review requires one JSON configuration object without includes; consolidate the configuration before capture")
+var errWorkspaceTerminator = errors.New("workspace review requires the backup to end at the tar terminator")
+var errWorkspaceLayout = errors.New("workspace review requires one default main Agent, its default POSIX workspace inside the state directory, and an unambiguous full backup")
+var errWorkspacePath = errors.New("workspace review refuses unsupported, duplicate or conflicting archive paths and entry types")
+
+// The shared scanner bounds the whole archive. Workspace review also limits
+// its path index and selected content.
+const (
+	maxReviewNameBytes    = 4 << 20
+	maxWorkspaceEntries   = 1_024
+	maxWorkspaceBytes     = 16 << 20
+	maxWorkspaceFileBytes = 1 << 20
+	// Keep the four bootstrap candidates within packages/contracts/src/workspace-setup.ts.
+	maxBootstrapBytes = 16 << 10
+)
+
+type reviewEntry struct {
+	name string
+	dir  bool
+	size int64
+}
+
+type reviewArchiveIndex struct {
+	entries   map[string]reviewEntry
+	nameBytes int
+}
+
+func (index *reviewArchiveIndex) add(h *tar.Header) error {
+	dir := h.Typeflag == tar.TypeDir
+	if (!dir && h.Typeflag != tar.TypeReg) || h.Linkname != "" || (dir && h.Size != 0) {
+		return errWorkspacePath
+	}
+	for key := range h.PAXRecords {
+		switch key {
+		case "path", "size", "mtime", "atime", "ctime", "uid", "gid", "uname", "gname":
+		default:
+			return errWorkspacePath
+		}
+	}
+	name := h.Name
+	if dir {
+		name = strings.TrimSuffix(name, "/")
+	}
+	if len(index.entries) >= maxGatewayArchiveEntries || len(name) > 1024 || len(name) > maxReviewNameBytes-index.nameBytes {
+		return errors.New("backup exceeds workspace review entry or path limits")
+	}
+	if name == "." || name == "" || path.IsAbs(name) || path.Clean(name) != name || strings.Count(name, "/") > 31 {
+		return errWorkspacePath
+	}
+	// Restrict this portable POSIX subset rather than reinterpret Unicode,
+	// Windows aliases, control characters, or trailing spaces at a destination.
+	for part := range strings.SplitSeq(name, "/") {
+		if part == ".." || len(part) > 255 || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+			return errWorkspacePath
+		}
+		for _, c := range part {
+			if c < 0x20 || c > 0x7e || c == '\\' || c == ':' {
+				return errWorkspacePath
+			}
+		}
+	}
+	key := strings.ToLower(name)
+	if _, exists := index.entries[key]; exists {
+		return errWorkspacePath
+	}
+	index.entries[key] = reviewEntry{name, dir, h.Size}
+	index.nameBytes += len(name)
+	return nil
+}
+
+// The pinned producer includes the default state asset and records its workspace
+// as skipped(reason=covered). coveredBy is a display label, not an archive path.
+// The shared verified snapshot has already excluded PostgreSQL captures.
+func (index *reviewArchiveIndex) checkLayout(m workspaceManifest, resolvedIncludes bool) error {
+	state := m.Paths.State
+	workspace, agent := state+"/workspace", state+"/agents/main/agent"
+	if m.Schema != 1 || (m.Platform != "linux" && m.Platform != "darwin") || !m.Options.IncludeWorkspace ||
+		!path.IsAbs(state) || path.Clean(state) != state || path.Base(state) != ".openclaw" ||
+		m.Paths.Config != state+"/openclaw.json" || m.Paths.Source != m.Paths.Config ||
+		(m.Paths.SharedDatabase != "" && m.Paths.SharedDatabase != state+"/state/openclaw.sqlite") ||
+		m.Paths.OAuth != state+"/credentials" || !slices.Equal(m.Paths.Workspaces, []string{workspace}) ||
+		len(m.Paths.Agents) != 1 || m.Paths.Agents[0].ID != "main" || m.Paths.Agents[0].Source != agent ||
+		len(m.Assets) != 1 || m.Assets[0].Kind != "state" || m.Assets[0].Source != state || m.Assets[0].Archive != m.payload(state) {
+		return errWorkspaceLayout
+	}
+	for _, snapshot := range m.Snapshots {
+		if (snapshot.Role != "global" && snapshot.Role != "agent") ||
+			(snapshot.Role == "global" && snapshot.Source != state+"/state/openclaw.sqlite") ||
+			(snapshot.Role == "agent" && (snapshot.Agent != "main" || snapshot.Source != agent+"/openclaw-agent.sqlite")) {
+			return errWorkspaceLayout
+		}
+	}
+	covered := false
+	seen := make(map[string]bool)
+	for _, s := range m.Skipped {
+		key := strings.ToLower(s.Source)
+		if seen[key] || path.Clean(s.Source) != s.Source || !strings.HasPrefix(s.Source, state+"/") {
+			return errWorkspaceLayout
+		}
+		seen[key] = true
+		if (s.Kind == "workspace" || s.Kind == "agent") && !slices.Contains([]string{state, "~/.openclaw", "$OPENCLAW_HOME/.openclaw"}, s.CoveredBy) {
+			return errWorkspaceLayout
+		}
+		switch s.Kind {
+		case "workspace":
+			if s.Source != workspace || s.Reason != "covered" {
+				return errWorkspaceLayout
+			}
+			covered = true
+		case "agent":
+			if s.Source != agent || s.Reason != "covered" {
+				return errWorkspaceLayout
+			}
+		case "config":
+			// Only activation can corroborate these rows against the verified
+			// archive using readArchivedIncludes. Offline review stays strict.
+			if !resolvedIncludes {
+				return errWorkspaceLayout
+			}
+		case "state", "credentials":
+			return errWorkspaceLayout
+		default:
+			if s.Source == workspace || strings.HasPrefix(s.Source, workspace+"/") {
+				return errWorkspaceLayout
+			}
+		}
+	}
+	if !covered {
+		return errWorkspaceLayout
+	}
+	return index.checkTree(m, m.payload(workspace))
+}
+
+func (index *reviewArchiveIndex) checkTree(m workspaceManifest, workspace string) error {
+	state := m.payload(m.Paths.State)
+	isDir := func(name string) bool {
+		e := index.entries[strings.ToLower(name)]
+		return e.name == name && e.dir
+	}
+	if !isDir(state) || !isDir(workspace) {
+		return errWorkspaceLayout
+	}
+	count := 0
+	var size int64
+	for _, e := range index.entries {
+		if e.name == m.Root+"/manifest.json" || e.name == state {
+			continue
+		}
+		relative, ok := strings.CutPrefix(e.name, state+"/")
+		if !ok || !isDir(path.Dir(e.name)) {
+			return errWorkspacePath
+		}
+		lower := strings.ToLower(relative)
+		if strings.HasPrefix(lower, "workspace-") || (strings.HasPrefix(lower, "agents/") && relative != "agents/main" && !strings.HasPrefix(relative, "agents/main/")) {
+			return errWorkspaceLayout
+		}
+		if !strings.HasPrefix(e.name, workspace+"/") {
+			continue
+		}
+		// Directories count toward the tree limit regardless of their suffix.
+		// Only the regular file pass determines document eligibility.
+		count++
+		if count > maxWorkspaceEntries || e.size > maxWorkspaceFileBytes || e.size > maxWorkspaceBytes-size {
+			return errors.New("workspace exceeds 1024 entries, 1 MiB per file or 16 MiB in total")
+		}
+		size += e.size
+	}
+	return nil
+}
+
+func workspaceObject(m map[string]any, key string) (map[string]any, bool) {
+	value, exists := m[key]
+	if !exists {
+		return nil, true
+	}
+	object, ok := value.(map[string]any)
+	return object, ok
+}
+
+func onlyWorkspaceKeys(m map[string]any, allowed ...string) bool {
+	for key := range m {
+		if !slices.Contains(allowed, key) {
+			return false
+		}
+	}
+	return true
+}
+
+// Inspect archived JSON only. Do not apply environment substitutions, profiles,
+// plugins or legacy roster migrations.
+func checkWorkspaceConfig(config map[string]any, m workspaceManifest) error {
+	// Unrelated settings (for example, logging and channel options) do
+	// not change ownership. Reject legacy layout declarations instead.
+	for _, key := range []string{"agent", "workspace", "workspaceDir", "agentDir"} {
+		if _, exists := config[key]; exists {
+			return errWorkspaceLayout
+		}
+	}
+	environment, ok := workspaceObject(config, "env")
+	if !ok || !onlyWorkspaceKeys(environment, "shellEnv", "vars") {
+		return errWorkspaceLayout
+	}
+	shell, ok := workspaceObject(environment, "shellEnv")
+	if !ok {
+		return errWorkspaceLayout
+	}
+	if shell != nil {
+		if shell["enabled"] != false || !onlyWorkspaceKeys(shell, "enabled", "timeoutMs") {
+			return errWorkspaceLayout
+		}
+		if raw, exists := shell["timeoutMs"]; exists {
+			// Stock accepts nonnegative JavaScript safe integers. Never use this timeout.
+			n, ok := raw.(float64)
+			if !ok || n < 0 || n > 1<<53-1 || math.Trunc(n) != n {
+				return errWorkspaceLayout
+			}
+		}
+	}
+	vars, ok := workspaceObject(environment, "vars")
+	if !ok {
+		return errWorkspaceLayout
+	}
+	for name, value := range vars {
+		if _, ok := value.(string); !ok {
+			return errWorkspaceLayout
+		}
+		// Stock trims variable names with JavaScript String.trim before applying them.
+		name = strings.ToUpper(strings.TrimFunc(name, func(r rune) bool {
+			return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r))
+		}))
+		if strings.HasPrefix(name, "OPENCLAW_") || strings.HasPrefix(name, "CLAWDBOT_") || slices.Contains([]string{"HOME", "USERPROFILE", "PREFIX", "ANDROID_DATA"}, name) {
+			return errWorkspaceLayout
+		}
+	}
+	agents, ok := workspaceObject(config, "agents")
+	if !ok || !onlyWorkspaceKeys(agents, "defaults", "entries", "ownership") {
+		return errWorkspaceLayout
+	}
+	defaults, ok := workspaceObject(agents, "defaults")
+	if !ok {
+		return errWorkspaceLayout
+	}
+	main, ok := gatewayMainEntry(agents)
+	// Stock supplies main for absent or empty entries, but not for JSON null.
+	if entries, present := agents["entries"]; !ok || (present && entries == nil) {
+		return errWorkspaceLayout
+	}
+	if ownership, exists := agents["ownership"]; exists && (ownership != "explicit" || main == nil) {
+		return errWorkspaceLayout
+	}
+	if declared, exists := main["agentDir"]; exists && declared != m.Paths.Agents[0].Source && declared != "~/.openclaw/agents/main/agent" {
+		return errWorkspaceLayout
+	}
+	if _, exists := defaults["agentDir"]; exists {
+		return errWorkspaceLayout
+	}
+	for _, settings := range []map[string]any{defaults, main} {
+		if w, exists := settings["workspace"]; exists && w != m.Paths.Workspaces[0] && w != "~/.openclaw/workspace" {
+			return errWorkspaceLayout
+		}
+		system, ok := workspaceObject(settings, "systemAgent")
+		if !ok || (system != nil && (system["agentId"] != "main" || !onlyWorkspaceKeys(system, "agentId"))) {
+			return errWorkspaceLayout
+		}
+	}
+	return nil
+}
+
+type workspaceCandidate struct {
+	source, destination, disposition string
+	limit                            int64
+}
+
+// Only list document metadata in the operator's private report. A file suffix
+// never grants consent to place a file or activate instructions.
+var documentPart = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 _-]*$`)
+
+func classifyWorkspaceFile(name string) (workspaceCandidate, bool) {
+	switch name {
+	case "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md":
+		return workspaceCandidate{name, "", "bootstrap-omitted", maxBootstrapBytes}, true
+	}
+	dir, rel, ok := strings.Cut(name, "/")
+	ext := path.Ext(rel)
+	stemPath := strings.TrimSuffix(rel, ext)
+	if !ok || (dir != "docs" && dir != "memory") ||
+		!slices.Contains([]string{".md", ".txt"}, strings.ToLower(ext)) || len(path.Base(stemPath)) > 96 {
+		return workspaceCandidate{}, false
+	}
+	// Do not offer nested startup files, Skills, hooks or hidden directories
+	// as inert documents. Names do not establish sensitivity.
+	for part := range strings.SplitSeq(stemPath, "/") {
+		if !documentPart.MatchString(part) || strings.TrimSpace(part) != part {
+			return workspaceCandidate{}, false
+		}
+		switch strings.ToLower(part) {
+		case "agents", "claude", "gemini", "soul", "identity", "user", "bootstrap", "boot", "heartbeat", "tools", "memory", "skill", "skills", "hooks", "plugins", "extensions", "node_modules":
+			return workspaceCandidate{}, false
+		}
+	}
+	return workspaceCandidate{name, "imported/" + rel, "document-not-selected", maxWorkspaceFileBytes}, true
+}
+
+// Element names follow the existing tag grammar. HTML attribute names end at
+// delimiters, not at punctuation used by templates or custom attributes.
+const (
+	reviewMarkupName = `[\pL_:][\pL\pM\pN_.:-]*`
+	reviewAttrName   = `[^\s/"'=<>\x00]+`
+	reviewAttrValue  = `(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+)`
+	reviewURILink    = `<[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>]*>`
+	reviewEmailLink  = `<[^\s<>]+@[^\s<>]+>`
+)
+
+var (
+	reviewOtherMarkup = regexp.MustCompile(`<[!?]|</` + reviewMarkupName + `\s*>|` + reviewURILink + `|` + reviewEmailLink)
+	reviewTagStart    = regexp.MustCompile(`^` + reviewMarkupName)
+	reviewTagEnd      = regexp.MustCompile(`^\s*/?>`)
+	reviewAttribute   = regexp.MustCompile(`^\s+` + reviewAttrName + `(?:\s*=\s*` + reviewAttrValue + `)?`)
+	// Punctuation can join parts of a name. End at its last word character
+	// so trailing prose stays available to the surrounding grammar.
+	reviewMiddleName = regexp.MustCompile(`^[\pL\pM\pN_.:-]*[\pL\pM\pN_]`)
+	reviewBoundName  = regexp.MustCompile(`^[\pL\pN_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?`)
+)
+
+// Classify the whole name-shaped token before reading a decimal. A word
+// such as 1east or 2nd-limit is a name. A token made of numeric notation,
+// or a signed exponent after a numeric prefix, must parse as a number.
+func reviewOperandSize(data []byte, name *regexp.Regexp) int {
+	if len(data) == 0 {
+		return 0
+	}
+	digit := func(i int) bool { return i < len(data) && data[i] >= '0' && data[i] <= '9' }
+	spelling := name.Find(data)
+	if !digit(0) && data[0] != '.' {
+		return len(spelling)
+	}
+nameScan:
+	for i, c := range spelling {
+		switch {
+		case c >= '0' && c <= '9', c == '.', c == 'e', c == 'E', c == '_':
+		case c == '-' && i > 0 && (spelling[i-1] == 'e' || spelling[i-1] == 'E'):
+			break nameScan
+		default:
+			return len(spelling)
+		}
+	}
+
+	i := 0
+	digits := func() bool {
+		start := i
+		for digit(i) {
+			i++
+			if i < len(data) && data[i] == '_' && digit(i+1) {
+				i++
+			}
+		}
+		return i > start
+	}
+	integer := digits()
+	if i < len(data) && data[i] == '.' {
+		i++
+		if !digits() && !integer {
+			return 0
+		}
+	} else if !integer {
+		return 0
+	}
+	if i < len(data) && (data[i] == 'e' || data[i] == 'E') {
+		i++
+		if i < len(data) && (data[i] == '+' || data[i] == '-') {
+			i++
+		}
+		if !digits() {
+			return 0
+		}
+	}
+	// Only an adjacent word character, or a dot that continues numeric
+	// notation, belongs to this numeric token. Never scan across punctuation
+	// into the next word. The caller still requires any open group to close.
+	if i < len(data) {
+		next, _ := utf8.DecodeRune(data[i:])
+		if unicode.IsLetter(next) || unicode.IsMark(next) || unicode.IsNumber(next) || next == '_' ||
+			(next == '.' && i+1 < len(data) && (digit(i+1) || data[i+1] == '_')) {
+			return 0
+		}
+	}
+	return i
+}
+
+func reviewOperator(c rune) bool {
+	return c != '<' && (unicode.Is(unicode.Sm, c) || strings.ContainsRune("!%&*/?^-|", c))
+}
+
+// A mark at a detached prose boundary is literal text, not an arithmetic
+// operand. Inspect only its first same-line span; a failed match consumes
+// nothing. Parentheses inside the span cannot close the surrounding note.
+func reviewMarkedSpanSize(data []byte) int {
+	stars := len(data) - len(bytes.TrimLeft(data, "*"))
+	if stars == 0 || stars == len(data) {
+		return 0
+	}
+	first, _ := utf8.DecodeRune(data[stars:])
+	if unicode.IsSpace(first) {
+		return 0
+	}
+	hasText := false
+	linkDepth := 0
+	fieldStart := stars
+	var prev rune
+	for i := stars; i < len(data); {
+		c, size := utf8.DecodeRune(data[i:])
+		switch c {
+		case '<', '\r', '\n', '\f', '\u2028', '\u2029':
+			return 0
+		case '(':
+			// Keep expression groups on the arithmetic path. A Markdown
+			// link destination belongs to its preceding bracketed label.
+			if linkDepth == 0 && prev != ']' {
+				return 0
+			}
+			linkDepth++
+		case ')':
+			if linkDepth == 0 {
+				return 0
+			}
+			linkDepth--
+		case '*':
+			rest := bytes.TrimLeft(data[i:], "*")
+			end := len(data) - len(rest)
+			if !hasText || linkDepth != 0 || unicode.IsSpace(prev) || end-i != stars {
+				return 0
+			}
+			// A separated operator still needs an operand; ! and ? alone can end prose.
+			if fieldStart > stars {
+				field := data[fieldStart:i]
+				if len(bytes.TrimLeftFunc(field, reviewOperator)) == 0 && len(bytes.Trim(field, "!?")) != 0 {
+					return 0
+				}
+			}
+			return end
+		default:
+			hasText = hasText || unicode.IsLetter(c) || unicode.IsNumber(c)
+		}
+		if unicode.IsSpace(c) {
+			fieldStart = i + size
+		}
+		prev = c
+		i += size
+	}
+	return 0
+}
+
+// Decide whether the closing stars end text or continue a product. For
+// example, "Check *2*." ends at punctuation, while "scale *2* rate +"
+// still needs an operand. A later marked span is not an infix operator.
+func reviewMarkedTextSize(data []byte) int {
+	for at := 0; ; {
+		n := reviewMarkedSpanSize(data[at:])
+		if n == 0 {
+			return 0
+		}
+		end := at + n
+		rest := data[end:]
+		after := bytes.TrimLeft(rest, " \t")
+		next, _ := utf8.DecodeRune(after)
+		fraction := next == '.' && len(after) > 1 && after[1] >= '0' && after[1] <= '9'
+		if next == '(' || next >= '0' && next <= '9' || fraction || bytes.HasPrefix(after, []byte("!=")) {
+			return 0
+		}
+		if len(after) == len(rest) {
+			if len(rest) == 0 || unicode.IsSpace(next) || next != '_' && unicode.IsPunct(next) &&
+				(!reviewOperator(next) || next == '!' || next == '?') {
+				return end
+			}
+			return 0
+		}
+		// A named factor followed by another operator or call stays arithmetic.
+		if size := reviewOperandSize(after, reviewBoundName); size != 0 {
+			after = bytes.TrimLeft(after[size:], " \t")
+			next, _ = utf8.DecodeRune(after)
+		}
+		if next == '*' {
+			at = len(data) - len(after)
+			continue
+		}
+		if next == '(' || bytes.HasPrefix(after, []byte("!=")) || reviewOperator(next) && next != '!' && next != '?' {
+			return 0
+		}
+		return end
+	}
+}
+
+// Once a token cannot continue the expression, require text in the list
+// item or balanced note. Start at that token, never at an earlier offset.
+func reviewDetachedText(data []byte, depth int, hasText bool) bool {
+	for len(data) != 0 {
+		c, size := utf8.DecodeRune(data)
+		data = data[size:]
+		switch {
+		case c == '<', depth == 0 && (c == '\r' || c == '\n'):
+			return false
+		case depth > 0 && c == '(':
+			depth++
+		case depth > 0 && c == ')':
+			depth--
+			if depth == 0 {
+				return hasText
+			}
+		case unicode.IsLetter(c) || unicode.IsNumber(c):
+			if depth == 0 {
+				return true
+			}
+			hasText = true
+		}
+	}
+	return false
+}
+
+// Read just the tokens that distinguish a paired comparison from a start
+// tag. The cursor moves forward, never past another '<'. Parentheses need
+// only a depth counter, not a recursive expression parser.
+func reviewPairedTail(data []byte) bool {
+	const space = " \t\n\f\r"
+	// Keep the gap after each token: spaces can separate a note, while a
+	// Markdown list starts on a new line. Failed matches leave it untouched.
+	var gap []byte
+	advance := func(size int) {
+		rest := data[size:]
+		data = bytes.TrimLeft(rest, space)
+		gap = rest[:len(rest)-len(data)]
+	}
+	advance(0)
+	take := func(token string) bool {
+		if !bytes.HasPrefix(data, []byte(token)) {
+			return false
+		}
+		advance(len(token))
+		return true
+	}
+	term := func(name *regexp.Regexp) bool {
+		size := reviewOperandSize(data, name)
+		if size == 0 {
+			return false
+		}
+		advance(size)
+		return true
+	}
+	if !take("&&") && !take("||") {
+		return false
+	}
+	skipSign := func() bool { return take("+") || take("-") }
+	// Only leading groups on the left can wrap the entire comparison.
+	// Groups opened in a call or after an infix operator must close on that side.
+	wrappers := 0
+	readSide := func(name *regexp.Regexp, left bool) bool {
+		depth := 0
+		first := true
+		// A spaced note or new list item is ambiguous only after a complete
+		// top-level bound. Keep a name on the expression path until ordinary
+		// text or a delimited span distinguishes prose. Bare numbers, groups,
+		// and arithmetic continuations do not get that fallback.
+		possibleProse := false
+	operand:
+		for {
+			if skipSign() {
+				possibleProse = false
+			}
+			for take("(") {
+				possibleProse = false
+				if left && first {
+					wrappers++
+				} else {
+					depth++
+				}
+				skipSign()
+			}
+			if len(data) != 0 && (data[0] == '.' || data[0] >= '0' && data[0] <= '9') {
+				possibleProse = false
+			}
+			if !term(name) {
+				// A failed numeric token or missing argument is never prose.
+				c, _ := utf8.DecodeRune(data)
+				if possibleProse && c == '*' {
+					n := reviewMarkedTextSize(data)
+					return n > 0 && (depth == 0 || reviewDetachedText(data[n:], depth, true))
+				}
+				return possibleProse && c != ',' && c != ')' &&
+					(depth == 0 || !reviewOperator(c)) && reviewDetachedText(data, depth, false)
+			}
+			first = false
+			for {
+				grouped := depth > 0 || wrappers > 0
+				spaced := len(gap) != 0
+				horizontal := spaced && !bytes.ContainsAny(gap, "\r\n\f")
+				if possibleProse {
+					// A separator can follow the word, as in "Review, *95%*".
+					mark := data
+					separated := horizontal
+					if len(data) != 0 && strings.ContainsRune(",!?", rune(data[0])) {
+						mark = bytes.TrimLeft(data[1:], " \t")
+						separated = !bytes.ContainsAny(gap, "\r\n\f") && len(mark) < len(data)-1
+					}
+					if separated {
+						if n := reviewMarkedTextSize(mark); n != 0 {
+							return depth == 0 || reviewDetachedText(mark[n:], depth, true)
+						}
+					}
+				}
+				switch {
+				case grouped && take(")"):
+					if depth > 0 {
+						depth--
+						if depth == 0 {
+							possibleProse = false
+						}
+					} else {
+						wrappers--
+					}
+				case left && take(">>"):
+					continue operand
+				case left && len(data) > 0 && data[0] == '>':
+					return depth == 0
+				case take("("): // Argument list after a complete term.
+					possibleProse = !left && horizontal && (!grouped || possibleProse)
+					if !take(")") {
+						depth++
+						continue operand
+					}
+					possibleProse = false
+				case grouped && take(","):
+					possibleProse = false
+					continue operand
+				default:
+					// A question or exclamation can end a sentence after a
+					// complete bound. Inside a group it is not prose.
+					if !left && !grouped && len(data) > 0 && (data[0] == '?' || data[0] == '!') &&
+						!bytes.HasPrefix(data, []byte("!=")) {
+						return true
+					}
+					// On the left, reserve the comparator and tag attribute
+					// delimiters. Neither side can scan across a new '<'.
+					tail := bytes.TrimLeftFunc(data, func(c rune) bool {
+						return !(left && strings.ContainsRune(">=!?", c)) && reviewOperator(c)
+					})
+					size := len(data) - len(tail)
+					if size == 0 {
+						return (!left && !grouped) || (possibleProse && reviewDetachedText(data, depth, false))
+					}
+					// At the start of a line a standalone bullet can introduce
+					// text instead of an operand. Keep numeric and grouped starts
+					// on the expression path, including malformed ones.
+					bullet := !left && !grouped && size == 1 && strings.ContainsRune("-+*", rune(data[0])) &&
+						bytes.ContainsAny(gap, "\r\n")
+					advance(size)
+					possibleProse = bullet && len(gap) != 0 && !bytes.ContainsAny(gap, "\r\n\f")
+					continue operand
+				}
+			}
+		}
+	}
+	return readSide(reviewMiddleName, true) && (take(">=") || take(">")) && readSide(reviewBoundName, false)
+}
+
+type reviewCell struct{ start, end int }
+
+var (
+	reviewTableDivider = regexp.MustCompile("^:?-+:?$")
+	reviewBeforeOr     = regexp.MustCompile("<" + reviewMarkupName + "[ \\t]*$")
+)
+
+type reviewTableRow struct {
+	line, content, depth int
+	text                 []byte
+}
+
+func readReviewTableRow(data []byte, line, end int) reviewTableRow {
+	row := reviewTableRow{line: line, content: line}
+	for {
+		for row.content < end && (data[row.content] == ' ' || data[row.content] == '\t') {
+			row.content++
+		}
+		if row.content == end || data[row.content] != '>' {
+			break
+		}
+		row.depth++
+		row.content++
+	}
+	row.text = bytes.TrimRight(data[row.content:end], " \t")
+	return row
+}
+
+func (row reviewTableRow) dividerWidth() int {
+	text := bytes.TrimSuffix(bytes.TrimPrefix(row.text, []byte("|")), []byte("|"))
+	width := 0
+	for field := range bytes.SplitSeq(text, []byte("|")) {
+		if !reviewTableDivider.Match(bytes.Trim(field, " \t")) {
+			return 0
+		}
+		width++
+	}
+	return width
+}
+
+// A double pipe can be an operator or two delimiters around an empty cell.
+// Use the divider width to distinguish them. A comparison's opening OR is
+// not optional. Prefer OR inside groups when adjacent pipes elsewhere fit.
+func (row reviewTableRow) boundaries(width int, continuesName, openCell bool) ([]int, int) {
+	text := row.text
+	if len(text) == 0 {
+		return nil, 0
+	}
+	// Prefer operators, then separators at edges, between fields, and
+	// finally inside groups. Each pipe is visited a constant number of times.
+	const edge, field, group, continuation = 1, 2, 3, 4
+	var shapes [5][]int
+	last, depth := 0, 0
+	for i := 0; i < len(text); {
+		if text[i] == '\\' {
+			i += 2
+			continue
+		}
+		if text[i] != '|' {
+			switch text[i] {
+			case '(':
+				depth++
+			case ')':
+				if depth > 0 {
+					depth--
+				}
+			case '<':
+				depth = 0
+			}
+			i++
+			continue
+		}
+		start := i
+		for i < len(text) && text[i] == '|' {
+			i++
+		}
+		kind := field
+		if start == 0 && openCell {
+			kind = continuation // prefer remaining in the preceding comparison
+		} else if start == 0 || i == len(text) {
+			kind = edge
+		} else if depth > 0 {
+			kind = group
+		}
+		if (i-start)%2 != 0 {
+			depth = 0 // every interpretation has a delimiter
+		}
+		if i-start >= 2 && (start == 0 && continuesName || reviewBeforeOr.Match(text[last:start])) {
+			start += 2 // the required logical connector after <name
+		}
+		for mode := range shapes {
+			from := start
+			if mode < kind {
+				from = i - (i-start)%2 // pairs are ORs; an odd final pipe is a delimiter
+			}
+			for j := from; j < i; j++ {
+				shapes[mode] = append(shapes[mode], row.content+j)
+			}
+		}
+		last = i
+	}
+	columns := func(pipes []int) int {
+		n := len(pipes) + 1
+		if len(pipes) != 0 {
+			if pipes[0] == row.content {
+				n--
+			}
+			if pipes[len(pipes)-1] == row.content+len(text)-1 {
+				n--
+			}
+		}
+		return n
+	}
+	for _, pipes := range shapes {
+		if columns(pipes) == width {
+			return pipes, width
+		}
+	}
+	return shapes[0], columns(shapes[0])
+}
+
+// Only the comparison view treats quote prefixes in a confirmed table as
+// whitespace. Its offsets still address the original document for tag review.
+func reviewTableCells(data []byte) ([]reviewCell, []byte) {
+	var cells []reviewCell
+	var quoted []byte
+	maskPrefix := func(row reviewTableRow) {
+		if row.depth != 0 {
+			if quoted == nil {
+				quoted = bytes.Clone(data)
+			}
+			for i := row.line; i < row.content; i++ {
+				quoted[i] = ' '
+			}
+		}
+	}
+	begin := 0
+	cut := func(end, next int) {
+		if bytes.IndexByte(data[begin:end], '<') >= 0 {
+			cells = append(cells, reviewCell{begin, end})
+		}
+		begin = next
+	}
+	cutPipes := func(pipes []int) {
+		for _, at := range pipes {
+			cut(at, at+1)
+		}
+	}
+	var prev reviewTableRow
+	width := 0
+	unmarked := false
+	for line := 0; line < len(data); {
+		end := len(data)
+		if n := bytes.IndexAny(data[line:], "\r\n"); n >= 0 {
+			end = line + n
+		}
+		next := end
+		if next < len(data) {
+			next++
+			if data[end] == '\r' && next < len(data) && data[next] == '\n' {
+				next++
+			}
+		}
+		row := readReviewTableRow(data, line, end)
+		if width != 0 && row.depth != prev.depth {
+			cut(line, line)
+			width = 0
+		}
+		if width == 0 {
+			if w := row.dividerWidth(); w != 0 && prev.depth == row.depth {
+				pipes, columns := prev.boundaries(w, false, false)
+				if columns == w && (len(pipes) != 0 || bytes.ContainsRune(row.text, '|')) {
+					cut(prev.line, prev.line)
+					maskPrefix(prev)
+					cutPipes(pipes)
+					cut(line, next)
+					width, unmarked = w, false
+				}
+			}
+		} else {
+			openCell := bytes.HasPrefix(row.text, []byte("||")) && bytes.IndexByte(data[begin:line], '<') >= 0
+			pipes, _ := row.boundaries(width, openCell && reviewBeforeOr.Match(prev.text), openCell)
+			if len(pipes) != 0 {
+				// A leading OR continues the open cell. Leading delimiters
+				// instead start a new row, including an empty first cell.
+				if !bytes.HasPrefix(row.text, []byte("||")) || pipes[0] == row.content {
+					cut(line, line)
+				}
+				cutPipes(pipes)
+				unmarked = false
+			} else if len(row.text) == 0 || unmarked {
+				// Outside a quote, leaving table mode does not terminate
+				// an ordinary multiline expression.
+				if row.depth != 0 {
+					cut(line, line)
+				}
+				width = 0
+			} else {
+				unmarked = true
+			}
+			if width != 0 {
+				maskPrefix(row)
+			}
+		}
+		prev = row
+		line = next
+	}
+	cut(len(data), len(data))
+	if quoted != nil {
+		return cells, quoted
+	}
+	return cells, data
+}
+
+func hasReviewMarkup(data []byte) bool {
+	if reviewOtherMarkup.Match(data) {
+		return true
+	}
+	var seen []bool
+	var cells []reviewCell
+	start := bytes.IndexByte(data, '<')
+	expression := data
+	if start >= 0 && bytes.IndexByte(data, '|') >= 0 {
+		cells, expression = reviewTableCells(data)
+	}
+	for start >= 0 {
+		i := start + 1
+		if name := reviewTagStart.FindIndex(data[i:]); name != nil {
+			i += name[1]
+			// A complete paired comparison also spells a tag with boolean
+			// attributes. Give the expression precedence between operands.
+			for len(cells) > 0 && cells[0].end <= start {
+				cells = cells[1:]
+			}
+			begin, end := 0, len(data)
+			if len(cells) > 0 && cells[0].start <= start {
+				begin, end = cells[0].start, cells[0].end
+			}
+			left, _ := utf8.DecodeLastRune(bytes.TrimRight(expression[begin:start], " \t\n\f\r"))
+			operand := unicode.IsLetter(left) || unicode.IsMark(left) || unicode.IsNumber(left) || strings.ContainsRune("_)]", left)
+			if !operand || !reviewPairedTail(expression[i:end]) {
+				if seen == nil {
+					seen = make([]bool, len(data)+1)
+				}
+				// Nested starts inside quoted values may reach the same
+				// suffix. Its result does not depend on the starting tag.
+				for !seen[i] {
+					seen[i] = true
+					if reviewTagEnd.Match(data[i:]) {
+						return true
+					}
+					attr := reviewAttribute.FindIndex(data[i:])
+					if attr == nil {
+						break
+					}
+					i += attr[1]
+				}
+			}
+		}
+		next := bytes.IndexByte(data[start+1:], '<')
+		if next < 0 {
+			break
+		}
+		start += next + 1
+	}
+	return false
+}
+
+// Both instructions and documents may contain ordinary line breaks and tabs,
+// but not other control characters or invisible formatting directives.
+func hasWorkspaceControls(data []byte) bool {
+	for _, c := range string(data) {
+		if (unicode.IsControl(c) && c != '\r' && c != '\n' && c != '\t') || unicode.Is(unicode.Cf, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// Keep ordinary Markdown headings, lists and tables. Exclude markup, code
+// blocks and key envelopes from ordinary documents. Text remains untrusted.
+func hasExcludedDocumentSyntax(data []byte) bool {
+	return hasReviewMarkup(data) || bytes.Contains(data, []byte("-----BEGIN")) ||
+		bytes.Contains(data, []byte("```")) || bytes.Contains(data, []byte("~~~"))
+}
+
+// The archive and proposed destinations must agree on the exact spelling
+// and type of every parent. No selected file can replace another file.
+func (index *reviewArchiveIndex) reserve(name string) error {
+	key := strings.ToLower(name)
+	if _, occupied := index.entries[key]; occupied {
+		return errWorkspacePath
+	}
+	for parent := path.Dir(name); parent != "." && parent != "/"; parent = path.Dir(parent) {
+		lower := strings.ToLower(parent)
+		if e, exists := index.entries[lower]; exists {
+			if !e.dir || e.name != parent {
+				return errWorkspacePath
+			}
+			break
+		}
+		index.entries[lower] = reviewEntry{name: parent, dir: true}
+	}
+	index.entries[key] = reviewEntry{name: name}
+	return nil
+}
+
+func (app *application) reviewGatewayWorkspace(ctx context.Context, archive string) error {
+	index := reviewArchiveIndex{entries: make(map[string]reviewEntry)}
+	files := make(map[string]map[string]any)
+	omitted := 0
+	_, err := withImportSnapshot(ctx, archive, &index, func(staged string, header gatewayArchiveHeader, data []byte) error {
+		var m workspaceManifest
+		if json.Unmarshal(data, &m) != nil {
+			return errWorkspaceLayout
+		}
+		if err := index.checkLayout(m, false); err != nil {
+			return err
+		}
+		root := m.payload(m.Paths.Workspaces[0])
+		config, _, err := readGatewayConfig(ctx, staged, header, data, false)
+		if err != nil {
+			return err
+		}
+		if err := checkWorkspaceConfig(config, m); err != nil {
+			return err
+		}
+
+		return scanGatewayMembers(ctx, staged, func(h *tar.Header, r io.Reader) error {
+			name, owned := strings.CutPrefix(h.Name, root+"/")
+			if !owned || h.Typeflag == tar.TypeDir {
+				return nil
+			}
+			c, ok := classifyWorkspaceFile(name)
+			if !ok || h.Mode&0o7111 != 0 {
+				omitted++
+				return nil
+			}
+			if h.Size > c.limit {
+				return errors.New("workspace candidate exceeds its file size limit")
+			}
+			// Only a recognized candidate is read as text. Nothing is interpreted
+			// or returned to the caller except byte length and digest.
+			data, err := io.ReadAll(io.LimitReader(r, c.limit+1))
+			if err != nil || int64(len(data)) != h.Size {
+				return errors.New("cannot read the complete workspace candidate")
+			}
+			if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+				return errors.New("workspace candidates must be UTF-8 text without NUL")
+			}
+			if hasWorkspaceControls(data) || (c.destination != "" && hasExcludedDocumentSyntax(data)) {
+				omitted++
+				return nil
+			}
+			if c.destination != "" {
+				if err := index.reserve(root + "/" + c.destination); err != nil {
+					return err
+				}
+			}
+			row := map[string]any{"path": c.source, "bytes": h.Size, "sha256": fmt.Sprintf("%x", sha256.Sum256(data)), "disposition": c.disposition}
+			if c.destination != "" {
+				row["proposedDestination"] = c.destination
+			}
+			files[c.source] = row
+			return nil
+		})
+	})
+	if err != nil {
+		return err
+	}
+	rows := make([]any, 0, len(files))
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		rows = append(rows, files[name])
+	}
+	if app.output != "table" {
+		return app.printStructured(map[string]any{"files": rows, "omittedFiles": omitted, "imported": false})
+	}
+	rows = append(rows, map[string]any{"disposition": fmt.Sprintf("other files omitted: %d", omitted)})
+	return app.printItems(rows, true, []column{{title: "RELATIVE PATH", key: "path"}, {title: "BYTES", key: "bytes"}, {title: "SHA-256", key: "sha256"}, {title: "PROPOSED DESTINATION", key: "proposedDestination"}, {title: "DISPOSITION", key: "disposition"}})
+}

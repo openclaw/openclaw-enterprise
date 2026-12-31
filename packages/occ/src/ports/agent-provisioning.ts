@@ -1,3 +1,8 @@
+import type {
+  AgentGatewayRestoreBinding,
+  FrozenGatewayImportPreview,
+  GatewayImportPreviewKey,
+} from "../gateway-import.ts";
 import type { ControllerWork, WorkClaim } from "../controller-work.ts";
 
 export type AgentProvisioningStatus = "queued" | "running" | "failed" | "succeeded" | "cancelled";
@@ -58,11 +63,21 @@ export interface AgentProvisioningReplay {
 }
 
 export interface AgentProvisioningWithWork {
+  /** Set only when protected staging has expired on the database clock. Status remains readable. */
+  readonly gatewayRestoreExpired?: true;
   readonly record: Readonly<AgentProvisioningRecord>;
   readonly work?: Readonly<ControllerWork>;
 }
 
 export interface AgentProvisioningReadRepository {
+  findGatewayImportPreview(
+    key: GatewayImportPreviewKey,
+  ): Promise<FrozenGatewayImportPreview | undefined>;
+  /** Absence means ordinary provisioning. Never look this up by candidate revision ID. */
+  findGatewayRestoreBinding(
+    namespaceId: string,
+    agentId: string,
+  ): Promise<AgentGatewayRestoreBinding | undefined>;
   findByWorkId(workId: string): Promise<Readonly<AgentProvisioningRecord> | undefined>;
   /** The job and its queue row from one statement, so both reflect the same commits. */
   findWithWork(workId: string): Promise<Readonly<AgentProvisioningWithWork> | undefined>;
@@ -83,6 +98,14 @@ export interface AgentProvisioningReadRepository {
 }
 
 export interface AgentProvisioningRepository extends AgentProvisioningReadRepository {
+  /** Whether this repository can freeze preview pins and consume them in Apply's transaction. */
+  supportsDurableGatewayImportPreviews(): Promise<boolean>;
+  /** Protected provider handoff only. No public route accepts these pins. */
+  insertGatewayImportPreview(preview: FrozenGatewayImportPreview): Promise<void>;
+  /** Rechecks database expiry. A rollback restores the unspent preview. */
+  consumeGatewayImportPreview(
+    key: GatewayImportPreviewKey,
+  ): Promise<FrozenGatewayImportPreview | undefined>;
   create(
     record: CreateAgentProvisioningRecord,
     requestId?: string,
@@ -94,6 +117,18 @@ export interface AgentProvisioningRepository extends AgentProvisioningReadReposi
   checkpoint(
     claim: WorkClaim,
     checkpoint: AgentProvisioningCheckpoint,
+  ): Promise<Readonly<AgentProvisioningRecord>>;
+  /** Fence a Gateway worker on its exact live claim, committed lifecycle and database deadline. */
+  requireLiveGatewayJob(claim: WorkClaim): Promise<number>;
+  importConfigurationEffect(
+    claim: WorkClaim,
+    operation: { owner: string; targetId: string },
+    step: import("../import-configuration-effect.ts").ImportEffectTransition,
+  ): Promise<Readonly<AgentProvisioningRecord>>;
+  /** Only after Compute verifies both receipts for the bound first revision. */
+  completeGatewayRestore(
+    claim: WorkClaim,
+    revisionId: string,
   ): Promise<Readonly<AgentProvisioningRecord>>;
   recordFailure(
     claim: WorkClaim,
@@ -129,6 +164,7 @@ export interface AgentProvisioningRepository extends AgentProvisioningReadReposi
     namespaceId: string,
     workId: string,
     actorId: string,
+    cleanupOnly?: boolean,
   ): Promise<Readonly<AgentProvisioningRecord>>;
   /**
    * Clears a succeeded record's Configuration once its Agent selects another one, so that
