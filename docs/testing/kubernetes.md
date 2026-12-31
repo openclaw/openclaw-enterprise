@@ -119,38 +119,49 @@ A fixture pass is not a model turn. See
 
 ### Develop with local containers and k3d
 
-Install k3d, `kubectl`, Helm, OpenSSL, and Docker Compose or `podman-compose`.
-Start the engine's API socket and set `OPENAI_API_KEY` privately. The helper
-builds the images and prepares its own cluster and database:
+Install k3d, `kubectl`, Helm, OpenSSL and Docker Compose or `podman-compose`.
+Start the engine socket. The helper prepares images, cluster and database.
 
 ```sh
 ./scripts/k3d --model-id gpt-6-astra
 ```
 
-The demo completes a model turn and serves Control UI at
-`http://127.0.0.1:18888` and OCC at `http://127.0.0.1:18889`. It prints a
-password-copy command. Keep the process running to use the interfaces. Without
-`OPENAI_API_KEY`, the interactive demo prompts without echo; `test` requires
-the variable. For a custom Codex Responses endpoint, use:
+Keep the demo running after the model turn. It prints a password-copy
+command and serves Control UI at `http://127.0.0.1:18888` and OCC at
+`http://127.0.0.1:18889`. The demo can prompt for `OPENAI_API_KEY` without
+echo. Set it privately for `test`, shown with a custom Codex Responses endpoint.
 
 ```sh
 ./scripts/k3d test --harness codex \
   --base-url https://openrouter.ai/api/v1 --model-id z-ai/glm-5.3-flash
 ```
 
-`./scripts/k3d info` shows connections. Reset retains images. After namespace
-removal, duplicate journal IDs stop database cleanup and preserve the journal.
-Preparation pins images against kubelet collection. To replace older environments, change images,
-or recover from failed preparation, delete the environment with
-`./scripts/k3d down --harness codex` (or `openclaw`), then prepare again.
-Default kubeconfig, context and unrelated resources stay intact.
-`OCC_K3D_CONTAINER_ENGINE` selects `docker`/`podman`; `OCC_K3D_STATE_DIR` selects its directory.
-See [local k3d image upgrades](../guides/deploy/local-k3d-image-upgrade.md).
+`./scripts/k3d info` shows connections. Preparation pins images. Reset retains them.
+For [image changes](../guides/deploy/local-k3d-image-upgrade.md) or failed setup,
+run `./scripts/k3d down --harness codex` (or `openclaw`) on the original engine,
+then prepare again. Cleanup preserves the default kubeconfig, context and unrelated resources.
+Duplicate journal IDs block database cleanup after namespace removal.
+
+Give each rootful Lima Harness on macOS a separate state directory.
+
+```sh
+socket=$(limactl list podman-rootful --format '{{.Dir}}/sock/podman.sock')
+if [ "${socket#/}" != "$socket" ] && [ -S "$socket" ]; then
+  unset CONTAINER_CONNECTION DOCKER_HOST OCC_K3D_PODMAN_SOCKET
+  export OCC_K3D_CONTAINER_ENGINE=podman CONTAINER_HOST="unix://$socket"
+  export OCC_K3D_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/openclaw-enterprise/k3d-lima-podman-rootful-codex"
+  ./scripts/k3d info
+else
+  printf '%s\n' 'Missing podman-rootful Lima socket.' >&2
+  false
+fi
+```
+
+See [engine selection and cleanup](../flows/local-k3d-launcher.md#1-select-the-engine).
 
 ### Run the real-runtime suite directly
 
-Import approved local gateway and Codex images into the fixture cluster and
-register their immutable references in k3s:
+Import approved gateway and Codex images. Register immutable references in k3s.
 
 ```sh
 k3d image import '<local-gateway-tag>' '<local-codex-tag>' -c oce
@@ -160,8 +171,8 @@ docker exec k3d-oce-server-0 ctr -n k8s.io images tag \
   '<imported-codex-image>' '<codex-image>@sha256:<digest>'
 ```
 
-Create a private environment file, set `OPENAI_API_KEY` privately, and select
-the actual API-server Pod-proxy source CIDR:
+Set `OPENAI_API_KEY` privately. Use the actual API-server Pod-proxy source CIDR
+in this private environment file.
 
 ```dotenv
 OCC_TEST_KUBERNETES_KUBECONFIG=/tmp/oce-k3d/kubeconfig

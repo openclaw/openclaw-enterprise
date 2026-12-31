@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
@@ -51,6 +51,8 @@ type StdoutAction = "get" | "info" | "reset" | "down";
 
 interface LauncherOptions {
   platform?: "Darwin" | "Linux";
+  podmanHost?: "forwarded" | "missing" | "alias";
+  podmanLog?: string;
   clipboardCommand?: "pbcopy" | "wl-copy";
   apiKey?: string;
   clipboardFails?: boolean;
@@ -71,11 +73,12 @@ interface LauncherOptions {
   namespaceListFailure?: boolean;
   afterReset?: boolean;
   realPreparationAdmission?: boolean;
-  stateContainerEndpoint?: string;
+  stateContainerEndpoint?: string | null;
   inheritedConnection?: string;
   stateDirOverride?: string;
   refuseBeforePrepare?: boolean;
-  corruptState?: boolean;
+  corruptState?: "truncated" | "non-object" | "invalid-utf8";
+  journalEntry?: "missing" | "directory" | "dangling";
 }
 
 interface ClipboardResult {
@@ -142,6 +145,8 @@ export async function runLauncher(
   args: readonly string[] = [],
   {
     platform = "Darwin",
+    podmanHost,
+    podmanLog,
     clipboardCommand = "pbcopy",
     apiKey = "test-only-value",
     clipboardFails = false,
@@ -166,7 +171,8 @@ export async function runLauncher(
     inheritedConnection,
     stateDirOverride,
     refuseBeforePrepare = false,
-    corruptState = false,
+    corruptState,
+    journalEntry,
   }: LauncherOptions = {},
 ): Promise<string | string[] | ClipboardResult | LauncherInvocation> {
   const root = await temporaryDirectory(context, `oce-k3d-${engine}-launcher-`);
@@ -193,9 +199,11 @@ export async function runLauncher(
   );
 
   let expectedDockerHost = "";
+  let containerHost = "";
   let expectedDockerSock = "";
   if (engine === "podman") {
     // After hooks run in registration order: close the server before its directory goes.
+    await writeCommand(bin, "docker", "exit 95\n");
     const server = createServer();
     context.after(
       () => new Promise<void>((resolvePromise) => server.close(() => resolvePromise())),
@@ -206,13 +214,25 @@ export async function runLauncher(
       server.listen(socket, resolvePromise);
     });
     expectedDockerHost = `unix://${socket}`;
+    const missingSocket = join(root, "absent.sock");
+    if (podmanHost === "alias") {
+      const alias = join(root, "active.sock");
+      await symlink(socket, alias);
+      containerHost = `unix://${alias}`;
+    } else if (podmanHost) {
+      containerHost = podmanHost === "forwarded" ? expectedDockerHost : `unix://${missingSocket}`;
+    }
     expectedDockerSock = socket;
     await writeCommand(
       bin,
       "podman",
-      `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf '%s\\n' '${socket}'; exit 0; fi
+      `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf '%s\\n' '${podmanHost === "forwarded" ? missingSocket : socket}'; exit 0; fi
 if [ "$1" = info ] && [ "$2" = --format ]; then printf '%s\\n' '${socket}'; exit 0; fi
-if [ "$*" = info ]; then [ -z "\${CONTAINER_CONNECTION:-}" ] || exit 97; exit 0; fi
+if [ "$*" = info ]; then
+  [ -z "\${CONTAINER_CONNECTION:-}" ] || exit 97
+  [ "$CONTAINER_HOST" = '${expectedDockerHost}' ] || exit 98
+  exit 0
+fi
 if [ "$1" = image ] && [ "$2" = inspect ]; then [ '${missingBaseImages}' = true ] && exit 1; exit 0; fi
 if [ "$1" = pull ]; then printf '%s\n' "$2" >> '${imagePulls}'; exit 0; fi
 if [ "$1" = ps ]; then
@@ -224,6 +244,7 @@ if [ "$1" = ps ]; then
 fi
 exit 90
 `,
+      podmanLog ? { log: podmanLog } : {},
     );
     await writeCommand(bin, "podman-compose", "exit 0\n");
   } else {
@@ -359,24 +380,36 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
   ) {
     await mkdir(state, { recursive: true });
     if (corruptState) {
-      // A truncated journal must fail with the recovery remediation, not a
+      // An unusable journal must fail with the recovery remediation, not a
       // parser stack trace; seed the unusable state behind a pending reset.
-      await writeFile(join(state, "state.json"), '{"version": 1, "resources": [');
+      const corruptJournals = {
+        truncated: '{"version": 1, "resources": [',
+        "non-object": "[]",
+        // Decoding with replacement would leave a valid object and matching endpoint.
+        "invalid-utf8": Buffer.concat([
+          Buffer.from('{"containerEndpoint":"docker-default","note":"'),
+          Buffer.from([255]),
+          Buffer.from('"}'),
+        ]),
+      };
+      await writeFile(join(state, "state.json"), corruptJournals[corruptState]);
       await writeFile(join(state, "reset"), "");
       await writeFile(prepareCount, "0\n");
     } else {
+      // An older launcher may have recorded the alias spelling instead of its target.
       const savedState = preparedState(
         foreignState ? join(root, "another-checkout") : repositoryRoot,
         stateVersion,
         resourceOwner,
         stateHarness === "openclaw" ? "openshell" : "gateway-routing",
-        stateContainerEndpoint ?? expectedEndpoint,
+        stateContainerEndpoint ?? (podmanHost === "alias" ? containerHost : expectedEndpoint),
       );
       const checkoutCommit = checkoutBuiltState ? "a".repeat(40) : undefined;
       await writeFile(
         join(state, "state.json"),
         `${JSON.stringify({
           ...savedState,
+          ...(stateContainerEndpoint === null ? { containerEndpoint: undefined } : {}),
           ...(checkoutCommit ? { env: { OCC_K3D_OPENCLAW_COMMIT: checkoutCommit } } : {}),
         })}\n`,
       );
@@ -439,12 +472,25 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     }
   }
 
+  const journal = join(state, "state.json");
+  if (journalEntry) {
+    await unlink(journal);
+    if (journalEntry === "directory") {
+      await mkdir(journal);
+    } else if (journalEntry === "dangling") {
+      await symlink(join(state, "absent.json"), journal);
+    }
+  }
+
   const { stdout } = await execute("scripts/k3d", args, {
     env: {
       ...process.env,
       // A clipboard failure must reach the launcher even when Bash runs the final pipeline step itself.
       BASHOPTS: clipboardFails ? "lastpipe" : process.env.BASHOPTS,
       DOCKER_HOST: "",
+      CONTAINER_HOST: containerHost,
+      OCC_K3D_CONTAINER_ENGINE: podmanHost ? "podman" : "",
+      OCC_K3D_PODMAN_SOCKET: "",
       OPENAI_API_KEY: apiKey,
       CODEX_ACCESS_TOKEN: "",
       OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE: "",
@@ -467,6 +513,17 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     } else if (action === "copy") {
       // A clipboard helper that reads an empty stream can clear the clipboard.
       await assert.rejects(access(clipboard), { code: "ENOENT" });
+    }
+    if (action === "down" && (journalEntry === "directory" || journalEntry === "dangling")) {
+      const entry = await lstat(journal);
+      assert.ok(journalEntry === "directory" ? entry.isDirectory() : entry.isSymbolicLink());
+      await access(join(state, "ready"));
+      if (staleDemo) {
+        assert.equal(
+          await readFile(join(state, "demo.json"), "utf8"),
+          '{"processId":"999999999"}\n',
+        );
+      }
     }
     if (namespaceListFailure) {
       await assert.rejects(access(resetCalled), { code: "ENOENT" });
@@ -557,16 +614,12 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     assert.equal(recorded.harness, selectedHarness);
   }
   assert.equal(recorded.dockerHost, expectedDockerHost);
-  // The socket exports exist only for a Linux Podman engine selection; the
-  // Docker engine and macOS podman-machine must stay unchanged.
+  // Only the Linux tools node needs a host socket bind-mount.
   assert.equal(
     recorded.dockerSock,
     engine === "podman" && platform === "Linux" ? expectedDockerSock : "",
   );
-  assert.equal(
-    recorded.containerHost,
-    engine === "podman" && platform === "Linux" ? expectedDockerHost : "",
-  );
+  assert.equal(recorded.containerHost, engine === "podman" ? expectedDockerHost : "");
   // A named Podman connection overrides CONTAINER_HOST, so a Linux Podman
   // selection clears an inherited selector to keep every command on the
   // pinned socket; other selections must not disturb it.
