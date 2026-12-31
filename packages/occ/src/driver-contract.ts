@@ -4,7 +4,6 @@ import type {
   Driver,
   DriverCapability,
   SandboxFacet,
-  SandboxWorkspaceRestore,
   SourceRegistrationInput,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -29,7 +28,21 @@ const WORKSPACE_RESTORE_OPERATIONS = [
   "enroll",
   "activate",
   "release",
-] as const satisfies readonly (keyof SandboxWorkspaceRestore)[];
+] as const;
+
+export function sandboxWorkspaceRestoreError(driver: Driver): string | undefined {
+  const declaration = "workspaceRestore" in driver ? driver.workspaceRestore : undefined;
+  if (declaration === undefined) {
+    return undefined;
+  }
+  const methods = asRecord(declaration);
+  const missing = WORKSPACE_RESTORE_OPERATIONS.find(
+    (name) => typeof methods?.[name] !== "function",
+  );
+  return missing === undefined
+    ? undefined
+    : `Sandbox workspaceRestore.${missing} must be a function.`;
+}
 
 const COMPUTE_LIFECYCLE_PHASES = [
   "beforeWorkloadStart",
@@ -59,7 +72,20 @@ function validClientScopes(value: unknown): boolean {
   );
 }
 
-export function driverHasCapabilityContract(driver: Driver): boolean {
+export function driverCapabilityContractError(
+  driver: Driver,
+  fallback: string,
+): string | undefined {
+  if (driver.capability === "sandbox") {
+    const error = sandboxWorkspaceRestoreError(driver);
+    if (error !== undefined) {
+      return error;
+    }
+  }
+  return driverHasCapabilityContract(driver) ? undefined : fallback;
+}
+
+function driverHasCapabilityContract(driver: Driver): boolean {
   const candidate = driver as unknown as Record<string, unknown>;
   if (driver.capability === "iam") {
     return (
@@ -140,8 +166,6 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
   if (driver.capability === "sandbox") {
     const support = asRecord(candidate.supportsHarnessExecutionMode);
     const openclaw = asRecord(support?.openclaw);
-    const workspaceRestore = candidate.workspaceRestore;
-    const restore = asRecord(workspaceRestore);
     return (
       support !== undefined &&
       Object.isFrozen(support) &&
@@ -161,8 +185,6 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
       }) &&
       sandboxFacets(candidate.facets) &&
       sandboxPolicyContract(candidate) &&
-      (workspaceRestore === undefined ||
-        WORKSPACE_RESTORE_OPERATIONS.every((name) => typeof restore?.[name] === "function")) &&
       (candidate.repositoryAccess === undefined ||
         [
           "verifyExecution",

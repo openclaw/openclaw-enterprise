@@ -89,6 +89,7 @@ export type {
   SkippedDefaultPresetRefresh,
   UpdatePresetInput,
 } from "./preset-operations.ts";
+export { sandboxWorkspaceRestoreError } from "./driver-contract.ts";
 export { InstalledDriver } from "./installed-driver.ts";
 export { DriverConfigurationRegistry } from "./configuration-registry.ts";
 export type { DriverConfigurationRegistration } from "./configuration-registry.ts";

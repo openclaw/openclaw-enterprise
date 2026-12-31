@@ -492,7 +492,10 @@ test("Sandbox workspace restore registration rechecks a Driver before replacing 
   };
   controller.registerDriver(candidate);
   Reflect.deleteProperty(candidate.workspaceRestore, "enroll");
-  assert.throws(() => controller.selectDriver("sandbox", candidate.id), DriverSelectionError);
+  assert.throws(() => controller.selectDriver("sandbox", candidate.id), {
+    name: DriverSelectionError.name,
+    message: "Sandbox workspaceRestore.enroll must be a function.",
+  });
   assert.equal(controller.selectedDriver("sandbox"), ordinary);
 });
 
@@ -513,11 +516,18 @@ for (const method of Object.keys(registrationOnlyWorkspaceRestore())) {
       const candidate = { ...createSandboxDriver({ id: "restore-candidate" }), workspaceRestore };
       assert.throws(
         () => controller.registerDriver(candidate),
-        DriverSelectionError,
+        {
+          name: DriverSelectionError.name,
+          message: `Sandbox workspaceRestore.${method} must be a function.`,
+        },
         `workspaceRestore.${method} is ${defect}`,
       );
       assert.throws(() => controller.selectDriver("sandbox", candidate.id), DriverSelectionError);
       assert.equal(controller.selectedDriver("sandbox"), ordinary);
+      const corrected = { ...candidate, workspaceRestore: registrationOnlyWorkspaceRestore() };
+      controller.registerDriver(corrected);
+      controller.selectDriver("sandbox", candidate.id);
+      assert.equal(controller.selectedDriver("sandbox"), corrected);
     });
   }
 }

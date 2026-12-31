@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { DriverSelectionError, OpenClawController } from "../../packages/occ/src/index.ts";
@@ -17,12 +18,15 @@ const installation = {
 };
 
 async function externalSandbox(t: TestContext) {
-  const { directory } = await installedDriverPackage(t, packageName, "external-sandbox-driver", [
-    "index",
-  ]);
+  const { directory, entry } = await installedDriverPackage(
+    t,
+    packageName,
+    "external-sandbox-driver",
+    ["index"],
+  );
   const configPath = join(directory, "installation.yaml");
   const base = createInstallationDriverConfiguration();
-  return async (malformed?: Record<string, unknown>) => {
+  async function load(configuration: Record<string, unknown> = {}) {
     // Load an ordinary standalone Sandbox through its installed package and startup settings.
     await writeFile(
       configPath,
@@ -34,7 +38,7 @@ async function externalSandbox(t: TestContext) {
           sandbox: {
             id: sandboxId,
             package: packageName,
-            configuration: malformed === undefined ? {} : { malformed },
+            configuration,
           },
         },
       }),
@@ -46,11 +50,12 @@ async function externalSandbox(t: TestContext) {
     });
     assert.ok(drivers?.sandboxDriver);
     return drivers;
-  };
+  }
+  return { entry, load };
 }
 
 test("production startup selects an installed external Sandbox package", async (t) => {
-  const load = await externalSandbox(t);
+  const { load } = await externalSandbox(t);
   const drivers = await load();
   const controller = new OpenClawController(installation);
   installSelectedSandboxDrivers(controller, drivers);
@@ -60,12 +65,26 @@ test("production startup selects an installed external Sandbox package", async (
   assert.equal(selected.implementation, `${packageName}@1.0.0`);
 });
 
+test("production startup closes a standalone Sandbox before refusing missing workspace restore recovery", async (t) => {
+  const { entry, load } = await externalSandbox(t);
+  const fixture = (await import(
+    pathToFileURL(join(entry, "index.mjs")).href
+  )) as typeof import("../fixtures/driver-packages/external-sandbox-driver/index.ts");
+
+  await assert.rejects(
+    load({ workspaceRestore: "missing-recover" }),
+    { name: "Error", message: "Sandbox workspaceRestore.recover must be a function." },
+    "the standalone loader accepted a factory result missing workspaceRestore.recover",
+  );
+  assert.equal(fixture.completedCloses, 1, "close must finish exactly once before refusal");
+});
+
 test("production startup refuses malformed installed Sandbox declarations", async (t) => {
-  const load = await externalSandbox(t);
+  const { load } = await externalSandbox(t);
   // Each malformed lifecycle hook must fail during composition, before registration.
   for (const member of ["ensureNamespace", "provisionHarness"]) {
     await assert.rejects(
-      load({ [member]: {} }),
+      load({ malformed: { [member]: {} } }),
       {
         name: "Error",
         message: "drivers.sandbox factory returned invalid optional lifecycle hooks.",
@@ -82,7 +101,7 @@ test("production startup refuses malformed installed Sandbox declarations", asyn
     ["observeHarness", {}],
     ["facets", ["networking", "networking"]],
   ] as const) {
-    const drivers = await load({ [member]: value });
+    const drivers = await load({ malformed: { [member]: value } });
     assert.ok(drivers.sandboxDriver);
     assert.deepEqual(drivers.sandboxDriver[member], value, member);
     const controller = new OpenClawController(installation);
