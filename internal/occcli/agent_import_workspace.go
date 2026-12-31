@@ -837,18 +837,19 @@ func reviewListText(text []byte) reviewItemText {
 	if percent {
 		rest = rest[1:]
 	}
-	if reviewQuantityCaption(rest, percent) {
+	if reviewCaptionText(rest, percent, false) {
 		return reviewCaptionItem
 	}
 	return reviewExpressionItem
 }
 
-func reviewQuantityCaption(text []byte, terminal bool) bool {
+func reviewCaptionText(text []byte, terminal, afterLineBreak bool) bool {
 	for len(text) != 0 {
 		tail := bytes.TrimLeft(text, " \t.,;:!?–—")
-		if len(tail) == len(text) {
+		if len(tail) == len(text) && !afterLineBreak {
 			return false
 		}
+		afterLineBreak = false
 		if len(tail) == 0 {
 			return terminal
 		}
@@ -1232,6 +1233,9 @@ func (state *reviewContainers) readRow(data []byte, line, end int, prev reviewTa
 		state.items[row.depth] = append(items, indent+marker+padding)
 	}
 	state.items = state.items[:row.depth+1]
+	if row.newItem {
+		row.itemText = reviewListText(row.text)
+	}
 	return row
 }
 
@@ -1447,11 +1451,26 @@ func (row reviewTableRow) boundaries(runs []reviewPipeRun, width int, continuesN
 	return pipes, columns
 }
 
+func (row reviewTableRow) sameContainer(prev reviewTableRow) bool {
+	return row.depth == prev.depth && !row.newItem && !row.leftItem && !row.newQuote
+}
+
+func (row reviewTableRow) leafText() []byte {
+	return row.text[min(row.leaf-row.content, len(row.text)):]
+}
+
+func (row reviewTableRow) interruptsParagraph(prev reviewTableRow) bool {
+	body := row.leafText()
+	return !row.lazy && row.leafIndent < 4 && (reviewTableBlock.Match(body) ||
+		prev.paragraph && row.sameContainer(prev) && reviewSetext.Match(body))
+}
+
 func (row *reviewTableRow) blockStart(prev reviewTableRow, table bool, raw []byte) (int, bool) {
-	body := row.text[min(row.leaf-row.content, len(row.text)):]
-	paragraph := prev.paragraph && row.depth == prev.depth && !row.newItem && !row.leftItem
-	block := !row.lazy && row.leafIndent < 4 && (reviewTableBlock.Match(body) || paragraph && reviewSetext.Match(body))
-	if d := prev.definition; d.part != noDefinition && d.part != definitionComplete && len(body) > 0 && !block && !row.lazy && !row.leftItem && !row.newItem && !row.ordered && !row.newQuote && row.depth == prev.depth {
+	body := row.leafText()
+	same := row.sameContainer(prev)
+	paragraph := prev.paragraph && same
+	block := row.interruptsParagraph(prev)
+	if d := prev.definition; d.part != noDefinition && d.part != definitionComplete && len(body) > 0 && same && !block {
 		if d.part == definitionLabel {
 			d.count += 1 + row.leafPadding
 		}
@@ -1464,9 +1483,6 @@ func (row *reviewTableRow) blockStart(prev reviewTableRow, table bool, raw []byt
 	}
 	row.standalone = block || row.definition.complete()
 	row.code = !row.standalone && !table && !paragraph && row.leafIndent >= 4 && len(body) != 0
-	if row.newItem {
-		row.itemText = reviewListText(row.text)
-	}
 	row.paragraph = !row.standalone && !row.code && len(body) != 0 && (!table || row.ordered || row.itemText != reviewExpressionItem || row.definition.part != noDefinition)
 	if row.ordered {
 		return max(row.leaf, row.orderedEnd), true
@@ -1550,7 +1566,7 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 		}
 	}
 	mayHaveTable := bytes.IndexByte(data, '|') >= 0
-	var prev reviewTableRow
+	var prev, caption reviewTableRow
 	var containers reviewContainers
 	width := 0
 	lastTag := -1
@@ -1569,9 +1585,15 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 			}
 		}
 		row := containers.readRow(data, line, end, prev)
-		if prev.itemText == reviewCaptionItem && (len(row.text) == 0 || row.leftItem || row.newQuote || row.depth != prev.depth ||
-			!row.lazy && row.leafIndent < 4 && (reviewTableBlock.Match(row.text) || reviewSetext.Match(row.text))) {
-			cutBefore(prev)
+		if caption.itemText == reviewCaptionItem {
+			switch {
+			case row.leftItem || row.newQuote || row.depth != prev.depth || len(row.leafText()) == 0 ||
+				row.interruptsParagraph(prev) || row.newItem && (row.ordered || row.itemText != reviewExpressionItem):
+				cutBefore(caption)
+				caption = reviewTableRow{}
+			case row.newItem || !reviewCaptionText(row.leafText(), false, true):
+				caption = reviewTableRow{}
+			}
 		}
 		tag := bytes.LastIndexByte(row.text, '<')
 		if row.depth != prev.depth || row.newQuote {
@@ -1598,6 +1620,9 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 			groupDepth > 0 && (bytes.HasPrefix(row.text, []byte("|")) || bytes.HasPrefix(row.text, []byte(`\|`))))
 		table := (width != 0 || pendingCell) && (!afterBlank || tableContinuation)
 		content, block := row.blockStart(prev, table, data[row.leaf:end])
+		if row.itemText == reviewCaptionItem {
+			caption = row
+		}
 		if row.joinsDefinition {
 			if d := row.definition; begin < d.line {
 				cut(d.line, d.line, d.column)
@@ -1656,8 +1681,8 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 		prev = row
 		line = next
 	}
-	if prev.itemText == reviewCaptionItem {
-		cutBefore(prev)
+	if caption.itemText == reviewCaptionItem {
+		cutBefore(caption)
 	}
 	cut(len(data), len(data), -1)
 	view := reviewProjectText(data, edits)

@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-31"
-last_updated_session: authoring-run/75832da3-581b-4de3-a6d9-029c66401bf1
+last_updated_session: authoring-run/38f7391c-0ad1-4afe-8af3-bbc6af2290f7
 ---
 
 # Gateway backup check flow
@@ -168,17 +168,16 @@ selects or restores files.
 - Under `docs/` and `memory/`, comparisons (`latency < 20 ms`) and paired bounds
   (`&&` or `||`, then `>` or `>=`) accept arithmetic, spaced calls, nested groups,
   digit-leading names and signed decimals with separators and exponents (`-.12_50E+3`).
-  Paragraphs, headings and quote changes bound operands. Nonempty list items can
-  contain paragraphs separated by blanks. Item-relative indentation of four columns
-  continues prose but starts code at a block boundary. Hyphens or equals signs
-  indented at most three columns can underline a paragraph. Neither indented code
-  nor a link definition supplies the next paragraph's operand. Definitions can
-  start items, not interrupt prose. Labels (999 characters) and titles may wrap
-  within one nonblank container; destinations may start on the next line.
-  Quantity captions like `* 50% **complete**` end complete comparisons. Labels
-  allow emphasis, links, quotes and code. Separated `%` needs an operand.
-  Signed numbers can wrap; ordered markers aren't operands.
-  Borrowed expressions end at siblings, new blocks or outdents after blanks.
+  Paragraphs, headings and quote changes bound operands. Nonempty items allow
+  paragraph breaks. Four item-relative columns continue prose or start code at
+  block boundaries. Hyphen or equals underlines allow three columns.
+  Neither code nor definitions supply the next operand. Definitions can start
+  items, not interrupt prose. Labels (999 characters) and titles wrap without
+  blanks or container changes; noninterrupting `2)` stays literal. Destinations
+  may start on the next line. Quantity captions allow emphasis, links, quotes,
+  code and folded prose, not dangling arithmetic. Separated `%` needs an operand.
+  Signed numbers wrap; ordered markers aren't operands. Siblings, new blocks
+  and outdents after blanks end borrowed expressions.
   Paired stars mark prose; attached factors multiply. Notes close before another `<`.
   Table headers and dividers match width and quote depth; trailing cells are optional.
   Borders end cells before grouping. Outside rows, a leading pipe in an open group
@@ -230,6 +229,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31 02:38: Keep folded captions and labels in their paragraph. (authoring-run/38f7391c-0ad1-4afe-8af3-bbc6af2290f7 - 094ce6a3)
 
 - 2026-12-31 01:35: Bound quantity captions and wrapped definitions. (authoring-run/75832da3-581b-4de3-a6d9-029c66401bf1 - 6ac29587)
 
