@@ -1803,6 +1803,15 @@ export type {
   IAMConfiguredPolicyChanges,
 } from "./drivers/iam/index.ts";
 export type { ServiceAccountDriver } from "./drivers/service-account/index.ts";
+export type {
+  SandboxApprovedWorkspaceFiles,
+  SandboxApprovedWorkspaceManifest,
+  SandboxWorkspaceReservation,
+  SandboxWorkspaceRestore,
+  SandboxWorkspaceRestoreLimits,
+  SandboxWorkspaceRestoreReceipt,
+  SandboxWorkspaceRestoreSetup,
+} from "./drivers/sandbox/workspace-restore.ts";
 export type { PrivateSecretRef, SecretDriver } from "./drivers/secret/index.ts";
 export type {
   CredentialSourceAttachment,

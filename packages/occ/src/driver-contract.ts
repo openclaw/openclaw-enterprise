@@ -4,6 +4,7 @@ import type {
   Driver,
   DriverCapability,
   SandboxFacet,
+  SandboxWorkspaceRestore,
   SourceRegistrationInput,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -19,6 +20,16 @@ const SOURCE_REGISTRATION_TYPES = {
   "github-app-installation": true,
   "gcp-workload-identity": true,
 } satisfies Record<SourceRegistrationInput["type"], true>;
+
+const WORKSPACE_RESTORE_OPERATIONS = [
+  "validate",
+  "reserve",
+  "stage",
+  "recover",
+  "enroll",
+  "activate",
+  "release",
+] as const satisfies readonly (keyof SandboxWorkspaceRestore)[];
 
 const COMPUTE_LIFECYCLE_PHASES = [
   "beforeWorkloadStart",
@@ -129,6 +140,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
   if (driver.capability === "sandbox") {
     const support = asRecord(candidate.supportsHarnessExecutionMode);
     const openclaw = asRecord(support?.openclaw);
+    const workspaceRestore = candidate.workspaceRestore;
+    const restore = asRecord(workspaceRestore);
     return (
       support !== undefined &&
       Object.isFrozen(support) &&
@@ -148,6 +161,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
       }) &&
       sandboxFacets(candidate.facets) &&
       sandboxPolicyContract(candidate) &&
+      (workspaceRestore === undefined ||
+        WORKSPACE_RESTORE_OPERATIONS.every((name) => typeof restore?.[name] === "function")) &&
       (candidate.repositoryAccess === undefined ||
         [
           "verifyExecution",

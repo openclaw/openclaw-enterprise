@@ -17,6 +17,7 @@ last_verified: "2026-10-27"
   - [`facets`](#property-facets)
   - [`harnessHome`](#property-harness-home)
   - [`repositoryAccess`](#property-repository-access)
+  - [`workspaceRestore`](#property-workspace-restore)
   - [`networkPolicy`](#property-network-policy)
   - [`supportsInlinePluginFiles`](#property-supports-inline-plugin-files)
   - [`managedMcpBinaries`](#property-managed-mcp-binaries)
@@ -65,6 +66,7 @@ The [exported interface](../../../packages/contracts/src/drivers/sandbox/index.t
 | <a id="property-facets"></a>`facets`                                                | Required    | Declare at least one distinct [containment facet](#containment-facets). Startup rejects unknown, duplicate, or empty declarations.                           |
 | <a id="property-harness-home"></a>`harnessHome`                                     | Optional    | Normalized absolute Harness user home. Compute uses it for Harness-local paths. Default: `/home/node`.                                                       |
 | <a id="property-repository-access"></a>`repositoryAccess`                           | Optional    | Verify repository execution and route readiness, retire access, and optionally assess [worker replacement](../repository-credentials/worker-replacement.md). |
+| <a id="property-workspace-restore"></a>`workspaceRestore`                           | Optional    | Implement every [restore operation](../../../packages/contracts/src/drivers/sandbox/workspace-restore.ts) or omit. No bundled Driver declares it.            |
 | <a id="property-network-policy"></a>`networkPolicy`                                 | Optional    | Declare support for [network policy operations](#optional-network-policy-operations).                                                                        |
 | <a id="property-supports-inline-plugin-files"></a>`supportsInlinePluginFiles`       | Optional    | Accept inline plugin files during provisioning.                                                                                                              |
 | <a id="property-managed-mcp-binaries"></a>`managedMcpBinaries`                      | Optional    | Allowed MCP credential recipients by Harness ID.                                                                                                             |
@@ -73,10 +75,9 @@ The [exported interface](../../../packages/contracts/src/drivers/sandbox/index.t
 
 ### Harness mode support
 
-Set `supportsHarnessExecutionMode.openclaw` entries for `embedded` and `dedicated`
-in the constructor. Each `HarnessExecutionModeSupport` is `{ supported: true }` or
-`{ supported: false, reason?: string }`. Registration checks the shape and
-requires `Object.freeze` on the support object, `openclaw` and both entries.
+In the constructor, set `supportsHarnessExecutionMode.openclaw` for `embedded` and
+`dedicated` to `{ supported: true }` or `{ supported: false, reason?: string }`.
+Registration requires valid entries and `Object.freeze` on both entries, `openclaw` and the support object.
 
 For Installation settings, keep `reason` to setting names and corrective actions.
 OCC uses it in `openclaw.settingRefusals` and admission, with a standard fallback.

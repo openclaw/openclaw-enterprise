@@ -457,6 +457,71 @@ test("the controller selects explicitly registered Sandbox Drivers with closed f
   }
 });
 
+function registrationOnlyWorkspaceRestore() {
+  const unexpected = () => assert.fail("Driver registration and selection must not run restore.");
+  return {
+    validate: unexpected,
+    reserve: unexpected,
+    stage: unexpected,
+    recover: unexpected,
+    enroll: unexpected,
+    activate: unexpected,
+    release: unexpected,
+  };
+}
+
+test("Sandbox workspace restore registration accepts a complete Driver for selection", () => {
+  const controller = new OpenClawController(installation);
+  const candidate = {
+    ...createSandboxDriver(),
+    workspaceRestore: registrationOnlyWorkspaceRestore(),
+  };
+  controller.registerDriver(candidate);
+  controller.selectDriver("sandbox", candidate.id);
+  assert.equal(controller.selectedDriver("sandbox"), candidate);
+});
+
+test("Sandbox workspace restore registration rechecks a Driver before replacing the selection", () => {
+  const controller = new OpenClawController(installation);
+  const ordinary = createSandboxDriver();
+  controller.registerDriver(ordinary);
+  controller.selectDriver("sandbox", ordinary.id);
+  const candidate = {
+    ...createSandboxDriver({ id: "restore-candidate" }),
+    workspaceRestore: registrationOnlyWorkspaceRestore(),
+  };
+  controller.registerDriver(candidate);
+  Reflect.deleteProperty(candidate.workspaceRestore, "enroll");
+  assert.throws(() => controller.selectDriver("sandbox", candidate.id), DriverSelectionError);
+  assert.equal(controller.selectedDriver("sandbox"), ordinary);
+});
+
+for (const method of Object.keys(registrationOnlyWorkspaceRestore())) {
+  for (const defect of ["missing", "non-callable"]) {
+    test(`Sandbox workspace restore registration rejects ${defect} ${method}`, () => {
+      const controller = new OpenClawController(installation);
+      const ordinary = createSandboxDriver();
+      controller.registerDriver(ordinary);
+      controller.selectDriver("sandbox", ordinary.id);
+
+      const workspaceRestore: Record<string, unknown> = registrationOnlyWorkspaceRestore();
+      if (defect === "missing") {
+        delete workspaceRestore[method];
+      } else {
+        workspaceRestore[method] = true;
+      }
+      const candidate = { ...createSandboxDriver({ id: "restore-candidate" }), workspaceRestore };
+      assert.throws(
+        () => controller.registerDriver(candidate),
+        DriverSelectionError,
+        `workspaceRestore.${method} is ${defect}`,
+      );
+      assert.throws(() => controller.selectDriver("sandbox", candidate.id), DriverSelectionError);
+      assert.equal(controller.selectedDriver("sandbox"), ordinary);
+    });
+  }
+}
+
 test("controller validates selected lifecycle hooks and registered Driver ownership", () => {
   for (const hooks of [
     null,

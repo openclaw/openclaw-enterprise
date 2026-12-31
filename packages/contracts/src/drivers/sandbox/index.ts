@@ -17,6 +17,7 @@ import type {
   RevisionHarnessDescriptor,
   SandboxFacet,
 } from "../../index.ts";
+import type { SandboxWorkspaceRestore } from "./workspace-restore.ts";
 import type { RepositoryExecutionIdentity } from "../repo/index.ts";
 import type { SandboxLogChunk, SandboxLogContext, SandboxLogRequest } from "../../runtime-logs.ts";
 import type {
@@ -264,6 +265,8 @@ export interface SandboxDriver extends Driver {
     readonly openclaw: Readonly<Record<HarnessExecutionMode, HarnessExecutionModeSupport>>;
   };
   readonly repositoryAccess?: SandboxRepositoryAccess;
+  /** Omit unless the Driver can enforce every phase of private workspace restore. */
+  readonly workspaceRestore?: SandboxWorkspaceRestore;
   /** A provider-owned Harness can receive plugin content inline in its workload files. */
   readonly supportsInlinePluginFiles?: true;
   /** Executables qualified for managed MCP credential injection, keyed by Harness ID. */
