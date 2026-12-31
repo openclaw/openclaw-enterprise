@@ -34,8 +34,9 @@ For either caller, `installation.administer` scoped to this Installation ID
 is sufficient for all SCIM settings and token operations.
 
 Grant this permission only to callers you trust to delegate provisioning.
-With group provisioning enabled, the bearer can change membership in any
-Installation Group, including groups that grant administrative access.
+By default, enabling group provisioning lets the bearer manage any Installation
+Group, including groups that grant administrative access. To limit this authority,
+[set a group allowlist](#limit-group-provisioning) before enabling Groups.
 
 ## Enable directory provisioning
 
@@ -53,15 +54,14 @@ Installation Group, including groups that grant administrative access.
    lose access. Sign-in stops creating accounts and adding memberships. The
    configured admission claim still applies. Recovery transfers are blocked.
 4. Select **Generate bearer token**. Copy the endpoint and token into the
-   provisioning application's protected settings. The token controls the entire
-   source. OCE stores only its digest and shows the token once.
+   provisioning application's protected settings. OCE stores only the token
+   digest and shows the token once.
 5. Provision a disposable user. Verify sign-in, updates, deactivation during an
    active session, reactivation and deletion. Compare directory receipts with
    OCE's account, session and audit records.
-6. Review existing group names, members and grants before selecting **Enable group
-   provisioning**. If OCE holds unlinked directory Groups, enabling provisioning
-   immediately replaces the matched groups' local membership with the saved
-   directory membership. Run a full sync and verify permissions.
+6. Review group names, members and grants before selecting **Enable group
+   provisioning**. Without an allowlist, first sync replaces a matched Group's local membership.
+   Run a full sync and verify permissions.
 
 ## Manage the bearer token and enablement
 
@@ -153,12 +153,20 @@ but `GET /Users/{id}` still returns `active: true`, stop pending retries.
 Send a SCIM PATCH to that ID replacing `active` with `false`. Read the User
 again and confirm `active: false` before relying on the withdrawal.
 
+## Limit group provisioning
+
+To restrict which Groups the directory can create, change or delete,
+[configure the SCIM Group allowlist](scim-group-allowlist.md).
+You can bind Roles to approved Groups before or after their first sync.
+
 ## Groups and memberships
 
-`/Groups` supports the same operations and pagination. On first sync, OCE
-compares Installation group names ignoring case and surrounding whitespace.
-OCE takes over the matching group or creates one if none match. Multiple
-matches return `409`. Renaming keeps both IDs and the group's role bindings.
+`/Groups` supports the same operations and pagination. Without an allowlist,
+OCE compares Installation Group names ignoring case and surrounding whitespace
+on first sync. It takes over the matching Group or creates one if none match.
+Multiple matches return `409`. A Group created under an allowlist stays
+protected from adoption even if you later omit the list.
+Renaming keeps both IDs and the Group's role bindings.
 
 First sync returns `409` if it would remove the
 recovery administrator's last Installation admin grant. Give that account
@@ -180,30 +188,90 @@ the same directory. Requests allow 100 PATCH operations and 1 MiB of JSON.
 Filter by `id`, `externalId`, `displayName` or `members.value`. Select
 `attributes` or `excludedAttributes` to limit responses.
 
-When OCE receives `DELETE /Groups/{id}`, it removes the group's memberships
+When OCE accepts `DELETE /Groups/{id}`, it removes the group's memberships
 and keeps the empty native group and its role bindings. Members lose access
 from that group on their next request, including in existing sessions.
 Direct grants and access through other groups still apply. Disabling group
 provisioning preserves existing memberships.
 
-For groups deleted under the previous behavior, review the native memberships
-and remove any grants that no longer apply.
+### Recover when a former member still has access
 
-After resuming Groups, compare OCE's membership with the directory, including
-anyone removed during the pause. A provider can lose its link to a Group on
-`404` and reconnect to the same ID without removing stale members. Request
-another full sync if needed and verify the removals before relying on access
-changes.
+Inspect the provider's last Group request and check the roster with
+`GET /Groups/{id}`.
+
+| Observation                                                                | What to check                                                                                                                                         |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No request arrived, or a PATCH returned `200` but only updated the profile | Does the OCE roster still include the former member? A profile-only update leaves membership unchanged.                                               |
+| A write returned `403`                                                     | Compare the audited target ID and the [allowlist entry](scim-group-allowlist.md) with the source Group.                                               |
+| A roster replacement was rejected                                          | Check the 5,000-member limit. It still applies when the replacement omits a departing member.                                                         |
+| The provider relinked a Group after `404`                                  | Check the original target ID. Relinking can leave stale memberships in place.                                                                         |
+| OCE confirms the member was removed                                        | Check direct grants and other Groups that authorize the same operation. For older deletions, inspect the Installation Group for leftover memberships. |
+
+If you need to withdraw an unexpected grant while you repair sync, use this procedure.
+
+1. [Remove the affected Role bindings](../../reference/authorization/default-users.md#group-membership).
+   This affects every member. Verify denial of the unwanted access.
+2. Keep those bindings removed while you fully sync each current or former
+   granting Group. If [Okta requires reactivation to repush](https://help.okta.com/oie/en-us/content/Topics/users-groups-profiles/usgp-group-push-troubleshoot.htm),
+   wait until you intend to reactivate the user.
+3. Compare each OCE roster with the directory, including anyone removed
+   during a pause. Restore only intended bindings.
+4. For active users, [verify which requests OCE allows](scim-group-allowlist.md#verify-access-after-removal).
+   Check both existing sessions and a fresh sign-in.
+
+### Recover from a Group update timeout
+
+After a `503`, read the Group and check the audit before retrying. A
+PostgreSQL statement timeout during the membership insert rolls back the
+whole update, including any removals.
+
+If the insert repeatedly times out after a large User import, check for
+lock waits. On older releases, a cached query can scan the provider’s
+Users for each new member. The database owner can refresh statistics
+for that lookup with `ANALYZE occ.scim_users;`.
+
+Retry the same update through the connector. Verify the roster and check
+that a removed member’s existing session has lost access granted only by
+that Group.
 
 ## Test a disposable staging Installation
 
 Run the [QA scenario](../../testing/ci/qa-advisory.md) only on a disposable Installation.
+
+On the test runner, check out the deployed release. With the Node.js and
+pnpm versions in [`package.json`](../../../package.json), run
+`pnpm install --frozen-lockfile` from the checkout root.
+
 Stop other directory writers. Enable SCIM and Groups with an empty directory,
 no active token and one verified HTTPS origin. Read the Installation ID at
 `GET /installation` and `sourceId` and `providerId` at `GET /api/auth/scim`.
 Set `origin`, `installation`, `source` and `provider` to these values.
 Set `email` to the recovery address and `file` to a runner-owned regular
-password file with mode `0600`. Run the scenario alone from the repository root.
+password file with mode `0600`.
+
+To test the [Group allowlist](./scim-group-allowlist.md), generate a values
+file in the test shell. It pins the Group’s original and new names to the
+same `externalId`.
+
+```sh
+qa=$(mktemp -d)
+export OCC_TEST_QA_SCIM_GROUP_VALUES_FILE="$qa/groups.json"
+node tests/helpers/qa-scim-group-values.ts "$OCC_TEST_QA_SCIM_GROUP_VALUES_FILE"
+```
+
+Deploy with `--values "$OCC_TEST_QA_SCIM_GROUP_VALUES_FILE"` in Helm.
+For other deployments, set `OCC_SCIM_GROUP_ALLOWLIST` to the file's
+`auth.scim.groupAllowlist` array on every Controller. Keep the file
+private and run the scenario below from the same shell. It checks that
+OCE rejects an unlisted name and a rename without proof, preserves the
+roster after both denials, and omits the pin from an ordinary Group read.
+The test deletes the Group, which reserves both names. Deploy fresh
+values for each run.
+Remove the file when you tear down the Installation.
+
+If you don't use an allowlist, leave the values file variable unset.
+
+Run the scenario alone from the repository root.
 
 ```sh
 unset OCC_TEST_QA_PRESET

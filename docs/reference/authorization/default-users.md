@@ -25,7 +25,7 @@ has four fields:
 | `ownerRole`         | The ID of a configured Role. OCC binds each creator to it on what it creates.                                                           |
 | `roleBindings`      | Entries of `group`, `role`, and `scope`. The scope is `installation`, or `{ namespace: <name> }` for each Namespace that has that name. |
 
-Role IDs and Group names are 1–63 lowercase letters, digits, `_`, or `-`. A
+Role IDs and local Group names are 1–63 lowercase letters, digits, `_`, or `-`. A
 permission must be one that some operation checks, as the
 [permissions cheat sheet](../cheatsheets/permissions.md) lists, and cannot be an
 `installation` permission. A binding names a configured Role. Only Groups in
@@ -113,14 +113,28 @@ its bindings and the Role, and update `ownerRole` if it named that Role.
 Grant only the [Source access](#grant-an-agent-its-credentials-at-deployment)
 each caller needs. Save the configuration before retrying startup.
 
+For a [Group created under the SCIM allowlist](../../guides/deploy/scim-group-allowlist.md#grant-a-role-to-an-approved-group),
+set `group` to `{ scim: <original displayName> }`. The selector accepts up to
+200 characters and matches the first name exactly after trimming. Only
+`roleBindings` accepts this selector. The binding waits for first sync and
+follows the same Group across renames. A new grant requires a live link to
+the configured directory, a listed current name and a matching `externalId`
+if pinned. Changing the list preserves existing grants. Removing the binding preserves the
+Group and its membership.
+
+When SCIM deletes the Group, its members lose the access it granted. OCE
+keeps the Group ID reserved. Existing bindings remain until you remove
+them. OIDC sign-in cannot enroll anyone into the deleted Group, even
+when provisioning is off. [Verify access after removal](../../guides/deploy/scim-group-allowlist.md#verify-access-after-removal).
+
 At startup, and right after Installation bootstrap, OCC writes the configuration
 to IAM policy in one transaction:
 
-| Configuration item | IAM policy row                                            |
-| ------------------ | --------------------------------------------------------- |
-| Role `<id>`        | Installation Role `role_config_<id>`, named `<id>`.       |
-| Group `<name>`     | Installation Group `group_config_<name>`, named `<name>`. |
-| Binding in a scope | Group binding `binding_config_<digest>` with no resource. |
+| Configuration item   | IAM policy row                                            |
+| -------------------- | --------------------------------------------------------- |
+| Role `<id>`          | Installation Role `role_config_<id>`, named `<id>`.       |
+| Local Group `<name>` | Installation Group `group_config_<name>`, named `<name>`. |
+| Binding in a scope   | Group binding `binding_config_<digest>` with no resource. |
 
 If the [chat upgrade](../../guides/deploy/one-off-upgrades.md#agent-chat-permissions)
 converted configured Roles, the first startup checks all
@@ -130,10 +144,13 @@ Use the same reviewed file on the API and worker. A mismatch stops startup and
 keeps the check pending. After a successful check you can change chat and
 operations independently.
 
-OCC adds the rows that are missing and updates a Role's permissions when they
-changed. It deletes each `binding_config_` binding that the configuration no
-longer lists, then each configured Role or Group that the configuration no
-longer lists. If a binding that OCC did not configure, such as an Owner
+If SCIM adopted a local Group, use its original name for any grant you
+want to keep, even after a directory rename. Removing its last binding
+leaves the Group's display name and SCIM roster intact.
+
+OCC adds missing rows and applies Role permission changes. It removes
+unlisted configured bindings first, then unlisted configured Roles and
+locally managed Groups. If a binding that OCC did not configure, such as an Owner
 binding, still uses a removed Role or Group, startup fails and lists up to
 three binding IDs. Restore the Role or Group in the configuration and restart the
 API and worker with the same `iam` value. Before retrying removal, verify any

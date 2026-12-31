@@ -8,7 +8,10 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { importUpgradeController } from "../helpers/import-upgrade-controller.ts";
 import { installedGatewayRpc } from "../helpers/installed-gateway-rpc.ts";
 import { nativeWorkerHistoryEvidence } from "../helpers/native-worker-history-proof.ts";
-import { applyPopulatedControllerUpgrade } from "../helpers/populated-openshell-controller-upgrade.ts";
+import {
+  applyPopulatedControllerUpgrade,
+  recordUpgradeFailure,
+} from "../helpers/populated-openshell-controller-upgrade.ts";
 import * as Qa from "../helpers/qa-installation.mjs";
 import { waitFor } from "../helpers/qa-wait.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -27,10 +30,13 @@ type Agent = Awaited<ReturnType<typeof Qa.createQaAgent>>;
 async function agentTurn(
   fixture: Fixture,
   agent: Agent,
+  progress: { phase: string },
+  operation: "write" | "read",
   command: string,
   instruction: string,
   expected: string,
 ) {
+  progress.phase = `send-workspace-${operation}`;
   const rpc = installedGatewayRpc(
     async (script) => (await fixture.execRole(agent, "gateway", ["node", "-e", script])).stdout,
     30_000,
@@ -41,6 +47,7 @@ async function agentTurn(
     asRecord(await rpc.call("chat.send", { sessionKey, message, idempotencyKey: randomUUID() })) ??
     {};
   assert.ok(typeof runId === "string" && runId);
+  progress.phase = `wait-for-workspace-${operation}`;
   await waitFor(
     "OpenShell Agent to finish the submitted turn",
     async () => {
@@ -53,6 +60,7 @@ async function agentTurn(
     },
     600_000,
   );
+  progress.phase = `verify-workspace-${operation}-reply`;
   await waitFor(
     "the submitted turn's exact final reply",
     async () => {
@@ -87,14 +95,21 @@ test(
     timeout: 5_400_000,
   },
   async (t) => {
+    const evidence = input("OCC_TEST_UPGRADE_EVIDENCE");
+    const progress = { phase: "check-inputs" };
+    t.after(async () => {
+      if (!t.passed) {
+        await recordUpgradeFailure(evidence, progress.phase);
+      }
+    });
     const incumbentRoot = input("OCC_TEST_UPGRADE_INCUMBENT_SOURCE");
     const incumbentImage = input("OCC_TEST_UPGRADE_INCUMBENT_IMAGE");
     const candidateImage = input("OCC_TEST_UPGRADE_CANDIDATE_IMAGE");
     const runtimeImage = input("OCC_TEST_UPGRADE_RUNTIME_IMAGE");
-    const evidence = input("OCC_TEST_UPGRADE_EVIDENCE");
     input("OCC_TEST_QA_OPENAI_KEY_FILE");
     input("OCC_TEST_QA_OPENAI_MODEL");
     const started = Date.now();
+    progress.phase = "install";
     // Local Setup runs the previous release's installer, chart and CLI against its
     // source-matched controller/runtime pair. It owns cleanup of this unique k3d cluster.
     process.env.OCC_TEST_QA_CONTROLLER_IMAGE = incumbentImage;
@@ -113,7 +128,9 @@ test(
     assert.ok(
       typeof namespace === "string" && typeof installationId === "string" && typeof ca === "string",
     );
+    progress.phase = "import-controller";
     await importUpgradeController(f.cluster, candidateImage);
+    progress.phase = "prepare-presets";
     const presets = fields.presets;
     if (
       !Array.isArray(presets) ||
@@ -125,6 +142,7 @@ test(
     const drivers = asRecord(asRecord(fields.configuration)?.drivers);
     const sandboxId = asRecord(drivers?.sandbox)?.id;
     assert.ok(typeof sandboxId === "string" && sandboxId);
+    progress.phase = "prepare-plugins";
     const plugins = drivers?.plugin;
     if (
       !Array.isArray(plugins) ||
@@ -132,9 +150,11 @@ test(
     ) {
       await Qa.prepareQaPluginCatalogs(f);
     }
+    progress.phase = "create-agent";
     const agent = await Qa.createQaAgent(f, "OpenClaw", undefined, "-upgrade", {
       httpChat: true,
     });
+    progress.phase = "check-initial-revision";
     const route = `/namespaces/${agent.namespaceId}/agents/${agent.id}`;
     const active = await f.api("GET", route);
     const revisionId = agent.revision.id;
@@ -169,6 +189,7 @@ test(
       assert.equal(worker?.image, runtimeImage);
       return { runtime: worker.image, openShellGateway: images };
     }
+    progress.phase = "check-initial-workloads";
     const images = await workloadImages();
     const file = route + "/workspace/files/USER.md";
     const marker = `UPGRADE_${randomUUID()}`;
@@ -176,14 +197,18 @@ test(
     await agentTurn(
       f,
       agent,
+      progress,
+      "write",
       `node -e 'const fs=require("node:fs"); fs.writeFileSync("/sandbox/oce/workspace/USER.md", "${marker}\\n"); fs.writeFileSync("${witnessPath}", require("node:crypto").randomUUID(), {flag:"wx"}); console.log("OCE_WORKSPACE=SAVED")'`,
       "After the command succeeds reply with only SAVED.",
       "SAVED",
     );
+    progress.phase = "verify-workspace-before-upgrade";
     assert.equal((await f.api("GET", file)).content.trim(), marker);
 
     // USER.md can enter model context. This second value exists only on the actual
     // workspace volume, and its contents never enter either prompt.
+    progress.phase = "read-workspace-witness";
     const worker = await Qa.managedQaHarnessPod(f, agent);
     const witness = (
       await f.kubectl(
@@ -200,6 +225,7 @@ test(
       )
     ).trim();
     assert.match(witness, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    progress.phase = "upgrade-controller";
     const upgradeStarted = Date.now();
     await applyPopulatedControllerUpgrade({
       receiptDirectory: evidence,
@@ -214,20 +240,27 @@ test(
       candidateImage,
     });
     const upgradeMs = Date.now() - upgradeStarted;
+    progress.phase = "verify-installation";
     assert.equal((await f.api("GET", "/installation")).id, installationId);
+    progress.phase = "verify-revision";
     assert.equal((await f.api("GET", route)).activeRevisionId, revisionId);
     assert.deepEqual(await savedRevision(), saved);
+    progress.phase = "verify-workloads";
     assert.deepEqual(await workloadImages(), images);
+    progress.phase = "verify-workspace-after-upgrade";
     // USER.md can also appear in model context. Read the actual workspace
     // through the new API before checking that the Agent can answer a fresh turn.
     assert.equal((await f.api("GET", file)).content.trim(), marker);
     await agentTurn(
       f,
       agent,
+      progress,
+      "read",
       `node -e 'const fs=require("node:fs"); console.log("OCE_WORKSPACE=" + fs.readFileSync("/sandbox/oce/workspace/USER.md","utf8").trim() + ":" + fs.readFileSync("${witnessPath}","utf8"))'`,
       "Reply with only the value after OCE_WORKSPACE= from the command output.",
       `${marker}:${witness}`,
     );
+    progress.phase = "write-success-receipt";
     await writeFile(
       join(evidence, "upgrade.json"),
       JSON.stringify(

@@ -13,8 +13,8 @@ and read the installed skill. From the repository root:
 python3 "$HOME/.agents/skills/autoreview/scripts/autoreview" --mode local --model codex=gpt-6-astra
 ```
 
-The helper requires Python 3.10+ and an authenticated reviewer CLI; image
-review also requires Pillow. Local mode includes untracked, staged, and unstaged
+The helper requires Python 3.11 or later and an authenticated reviewer CLI.
+Image review also requires Pillow. Local mode includes untracked, staged, and unstaged
 changes. Use `--dry-run` to check preparation and `--max-priority P2` when that
 scope is requested; the default threshold is P0.
 
@@ -40,8 +40,8 @@ entrypoint and the upstream [MIT license](../../.agents/skills/LICENSE.agent-ski
 ## Sync the skill
 
 Contribute and validate shared changes upstream first. After active reviews
-finish, update the shared checkout. Copy-mode installations need reinstalling:
-`python3 scripts/install-skills --mode copy --force autoreview`. Review runs do
-not update code. If the entrypoint changes, copy upstream's
+finish, update the shared checkout. To reinstall a copy-mode skill, run
+`node scripts/install-skills.cjs --mode copy --force autoreview` from that checkout.
+Review runs do not update code. If the entrypoint changes, copy upstream's
 `skills/autoreview/references/repository-entrypoint.md` to
 `.agents/skills/autoreview/SKILL.md`. Do not restore local helper or test copies.

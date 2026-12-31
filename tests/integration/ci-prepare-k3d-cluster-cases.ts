@@ -1366,8 +1366,9 @@ export function registerClusterImageImportCases() {
   });
 
   test("fixture preparation drains the active sibling probe before collecting diagnostics", async (t) => {
+    const containerdWaitMs = 1;
     const commands = await fixtureImageCommands(t, "success", undefined, {
-      OPENCLAW_CI_K3D_CONTAINERD_WAIT_MS: "1",
+      OPENCLAW_CI_K3D_CONTAINERD_WAIT_MS: String(containerdWaitMs),
       OPENCLAW_CI_K3D_IMAGE_CHECK_TIMEOUT_MS: "3000",
     });
     const pidFile = join(dirname(commands.statePath), "server-probe.pid");
@@ -1383,8 +1384,10 @@ export function registerClusterImageImportCases() {
           // This probe outlives the worker's refusal and ends at the command timeout.
           return `printf '%s\\n' "$$" > ${pidPath}; exec "$__sleep" 120`;
         }
+        // The worker's deadline starts before Docker runs. Wait it out so the first refusal is final.
         return (
           `while [[ ! -s ${pidPath} ]]; do "$__sleep" 0.01; done; ` +
+          `"$__sleep" ${containerdWaitMs / 1000} || exit 2; ` +
           `read -r pid < ${pidPath}; kill -0 "$pid" || exit 2; ` +
           "echo 'first probe refusal' >&2; exit 1"
         );
