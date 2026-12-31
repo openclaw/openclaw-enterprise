@@ -222,8 +222,10 @@ deploy a new revision under the same registration. See
 
 **OpenShell with OCC custody** can update delivery copies while an Agent runs.
 TokenService commits the replacement before notifying Credential Proxy.
-If a Provider reports `READY` before the Sandbox records the new environment,
-the Proxy waits for both to agree within the same request. It does not resend the key.
+The Provider can report `READY` before the Sandbox records the new environment.
+The Proxy waits for agreement only while the target and its admission still
+match the snapshot from before the write. It rechecks the same receipt and
+Sandbox within the request without resending the key.
 If delivery fails after commit, PATCH returns `503 DEPENDENCY_UNAVAILABLE`.
 The replacement stays in custody. Some copies may already have it.
 For a transient failure, correct the cause and
