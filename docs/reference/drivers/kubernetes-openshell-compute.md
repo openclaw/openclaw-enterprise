@@ -104,9 +104,16 @@ Before upgrading a service installation that stores sizing in `driver_config`,
 copy each affected Agent’s retained files outside its Sandbox while it is running.
 After upgrading, create replacement Agents, restore and verify their files, then
 delete the originals. Keep `allow_driver_config` enabled until all Sandboxes that
-use it have been retired. Redeployment stops the predecessor before checking
-its template. Provisioning refuses the old layout with `SANDBOX_RECREATION_REQUIRED`,
-including on resume. Deleting an Agent removes its retained storage.
+use it have been retired. During replacement the Worker checks the retained
+Sandbox before stopping anything: a Sandbox that still stores client Pod template
+labels (created before this change) is refused with `SANDBOX_RECREATION_REQUIRED`
+before the predecessor’s phase, credentials, or serving workload change. The
+serving Agent keeps running with its endpoint and repository access; copy its
+files out, create a replacement Agent, and delete the original. Provisioning
+refuses the old layout with `SANDBOX_RECREATION_REQUIRED`, including on resume.
+Deleting an Agent removes its retained storage. Explicit Stop is not replacement:
+the operator can stop a running Agent whose retained Sandbox carries either the
+old or the current layout, and the stop proceeds normally.
 
 Changing resource requests or limits on a retained Sandbox stops the predecessor
 and fails the deployment with `SANDBOX_WORKLOAD_IMMUTABLE`. Restore the original

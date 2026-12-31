@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { CredentialSourceId, NamespaceId } from "../../packages/contracts/src/index.ts";
@@ -193,10 +193,16 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
     { kubeconfigPath, kubernetesContext },
   );
   const pods = await fixture.resources("pods", harnessNamespace);
+  // The workload Pod carries only the gateway's boundary labels, so select it through
+  // its deterministic Sandbox owner: `oc-` plus the first 16 hex digits of the
+  // SHA-256 of the Agent ID.
+  const sandboxOwner = `oc-${createHash("sha256").update(agent.id).digest("hex").slice(0, 16)}`;
   const candidates = pods.filter(
     (entry) =>
       !entry.metadata.deletionTimestamp &&
-      entry.metadata.labels?.["openclaw.dev/agent"] === agent.id &&
+      entry.metadata.ownerReferences?.some(
+        (ref) => ref.controller === true && ref.kind === "Sandbox" && ref.name === sandboxOwner,
+      ) &&
       entry.spec.containers.some((container) => container.name === "agent"),
   );
   assert.equal(candidates.length, 1, "OpenShell must create one real Agent Pod");

@@ -81,6 +81,10 @@ spec:
             enable_gateway_service_routing: true
             mutation_admission_limit_per_caller: 5000
           openshell.drivers.kubernetes:
+            # Remove after every OCE Worker in this deployment runs the version that
+            # sends no Sandbox Pod template labels. Until then an earlier Worker still
+            # sends openclaw.dev/* labels on every create, and an earlier Worker's Agent
+            # cannot deploy once these entries are gone.
             allowed_pod_labels:
               - openclaw.dev/*
               - app.kubernetes.io/name

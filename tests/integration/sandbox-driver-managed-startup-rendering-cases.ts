@@ -43,6 +43,14 @@ export function assertManagedSandboxRequest(
 ): asserts request is ManagedSandboxRequest {
   const { command, template, environment, providers, policy } = request.spec;
   assert.ok(isRecord(template));
+  // Client-set Pod labels make every create fail on a gateway with the default empty
+  // `allowed_pod_labels`, and nothing in OCE selects a sandbox Pod by label. Ownership
+  // stays on the Sandbox object; the request must carry no Pod template labels at all.
+  assert.equal(
+    template.labels,
+    undefined,
+    "the managed request must not send client Pod template labels",
+  );
   assert.ok(Array.isArray(command) && command.every((part: unknown) => typeof part === "string"));
   assert.ok(
     isRecord(environment) && Object.values(environment).every((value) => typeof value === "string"),
@@ -312,6 +320,38 @@ export function registerManagedStartupRenderingCases(): void {
       );
     }
     currentRequest().spec.template = originalTemplate;
+    // A predecessor created before the Driver stopped sending client Pod labels
+    // retains them in its stored template. UpdateSandbox cannot remove template
+    // labels, so every redeploy would fail after the workload stopped. The
+    // Driver must refuse with the documented recreation path while the serving
+    // revision still runs, before any stop or update attempt.
+    const previousPhase = phase;
+    phase = "SANDBOX_PHASE_READY";
+    const labeled = structuredClone(currentRequest());
+    const labeledTemplate = isRecord(labeled.spec?.template) ? labeled.spec.template : undefined;
+    assert.ok(isRecord(labeledTemplate));
+    labeledTemplate.labels = {
+      "openclaw.dev/namespace": context.namespace.id,
+      "openclaw.dev/agent": revision.agentId,
+    };
+    const getSandboxWithLabels = client.getSandbox;
+    const previousUpdate = client.updateSandbox;
+    const previousStart = client.startSandbox;
+    client.getSandbox = async () => storedSandbox(labeled, { phase });
+    client.updateSandbox = client.startSandbox = async () =>
+      assert.fail("A labeled retained Sandbox must not be updated or started");
+    for (const target of [revision, successor]) {
+      await assert.rejects(
+        driver.provisionHarness({ ...context, revision: target, requirements }),
+        {
+          code: "SANDBOX_RECREATION_REQUIRED",
+        },
+      );
+    }
+    client.getSandbox = getSandboxWithLabels;
+    client.updateSandbox = previousUpdate;
+    client.startSandbox = previousStart;
+    phase = previousPhase;
     const resized = structuredClone(configuration);
     resized.kubernetes.agentResources.requests.cpu = "1500m";
     const resizedDriver = new ManagedOpenShellSandbox(resized, {

@@ -99,9 +99,9 @@ export function registerConnectedEgressInputPreflightCases(): void {
     } = {
       metadata: {
         namespace: "workspace",
+        // The managed request sends no client Pod labels; the fixture Pod carries
+        // only the gateway's boundary identity.
         labels: {
-          "openclaw.dev/namespace": revision.namespaceId,
-          "openclaw.dev/agent": revision.agentId,
           "openshell.ai/boundary-pair": "sandbox-id",
           "openshell.ai/boundary-role": "workload",
         },
@@ -166,6 +166,14 @@ export function registerConnectedEgressInputPreflightCases(): void {
     }
     await rejects("wrong annotation", {
       metadata: { ...metadata, annotations: { "openshell.ai/sandbox-id": "other" } },
+    });
+    // A client-set Pod label cannot appear on a workload the managed request
+    // created: the create carries no template labels.
+    await rejects("client Pod label", {
+      metadata: {
+        ...metadata,
+        labels: { ...metadata.labels, "openclaw.dev/namespace": revision.namespaceId },
+      },
     });
     for (const label of Object.keys(metadata.labels)) {
       const role = label === "openshell.ai/boundary-role";

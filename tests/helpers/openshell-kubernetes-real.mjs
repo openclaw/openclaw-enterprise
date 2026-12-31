@@ -489,11 +489,24 @@ export function openShellGatewayName(agentId) {
   return `gateway-${openshellHash(agentId)}`;
 }
 
-// The managed Harness keeps its labels across revisions. Callers verify the
-// active revision through OCC and select its provider-owned workload here.
-/** @param {string} namespaceId @param {string} agentId */
-export function managedHarnessPodSelector(namespaceId, agentId) {
-  return `openclaw.dev/namespace=${namespaceId},openclaw.dev/agent=${agentId},openshell.ai/boundary-role=workload`;
+// The managed Harness Pod carries only the gateway's `openshell.ai` boundary labels: the
+// create request sends no client Pod labels. Callers select the provider-owned workload by
+// its boundary role and disambiguate through its deterministic Sandbox owner.
+export function managedHarnessPodSelector() {
+  return "openshell.ai/boundary-role=workload";
+}
+
+/** Select the Pod of an Agent's managed Sandbox from a Pod list, by its deterministic owner. */
+/** @param {unknown[]} items @param {string} agentId */
+export function podsOwnedByManagedSandbox(items, agentId) {
+  const sandboxName = `oc-${openshellHash(agentId, 16)}`;
+  return items.filter(
+    (pod) =>
+      pod?.metadata?.ownerReferences?.some(
+        (owner) =>
+          owner?.controller === true && owner?.kind === "Sandbox" && owner?.name === sandboxName,
+      ) === true,
+  );
 }
 
 /**
@@ -508,8 +521,10 @@ export function assertManagedHarnessBinding(namespace, revision, sandbox, pod) {
   assert.equal(pod.metadata.namespace, namespace);
   assert.equal(sandbox.metadata.namespace, namespace);
   assert.equal(sandbox.metadata.name, `oc-${openshellHash(revision.agentId, 16)}`);
-  assert.equal(pod.metadata.labels?.["openclaw.dev/namespace"], revision.namespaceId);
-  assert.equal(pod.metadata.labels?.["openclaw.dev/agent"], revision.agentId);
+  // The create request carries no client Pod labels; the gateway's boundary labels and
+  // the Sandbox owner chain provide the Pod's identity.
+  assert.equal(pod.metadata.labels?.["openclaw.dev/namespace"], undefined);
+  assert.equal(pod.metadata.labels?.["openclaw.dev/agent"], undefined);
   const sandboxId = sandbox.metadata.labels?.["openshell.ai/sandbox-id"];
   assert.ok(sandboxId, "Sandbox must identify its supplier owner");
   assert.equal(pod.metadata.annotations?.["openshell.ai/sandbox-id"], sandboxId);
@@ -1468,8 +1483,6 @@ export function createOpenShellKubernetesFixture({
   ) {
     const namespace = gatewayNamespaceFor(workspace);
     const instance = openShellGatewayServiceName(workspace);
-    const { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } =
-      await import("../../apps/controller/src/drivers/sandbox/openshell/driver.ts");
     await applyOpenShellGatewayNetworkPolicies(workspace, namespace);
     await ensureOpenShellJwtSecret(namespace, instance);
     function installChart(release, chart, values) {
@@ -1503,9 +1516,8 @@ export function createOpenShellKubernetesFixture({
         "--set=server.auth.allowUnauthenticatedUsers=true",
         "--set=server.drivers.kubernetes.allowDriverConfig=false",
         "--set=gatewayConfig.openshell\\.gateway.enable_gateway_service_routing=true",
-        // The gateway rejects every Sandbox template label it does not allow; Harness
-        // Pods carry the OCE selector labels that NetworkPolicies and Services match.
-        `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,
+        // The gateway keeps its default empty allowed_pod_labels: the Sandbox Driver sends no
+        // client Pod template labels, so an allow-none gateway must admit every create.
         "--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
         "--set-string=server.drivers.kubernetes.workspaceMode=managed",
         "--set-string=sandboxServiceAccount.name=openshell-sandbox",
@@ -1733,16 +1745,24 @@ export function createOpenShellKubernetesFixture({
 
   /** @returns {Promise<Required<Pick<import("../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js").V1Pod, "metadata" | "spec">>>} */
   async function waitForManagedHarnessPod(namespace, revision) {
-    // Managed sandbox templates keep Agent labels stable across revisions. The caller
+    // The managed Sandbox name is deterministic, and its workload Pod carries only
+    // gateway boundary labels. Find the Pod through its Sandbox owner. The caller
     // waits for OCC activation before looking up the provider-owned workload Pod.
+    const sandboxName = `oc-${openshellHash(revision.agentId, 16)}`;
     const pod = await base.waitFor(
       `managed OpenShell Harness for Agent ${revision.agentId}`,
       async () => {
         const pods = await base.resources("pods", namespace);
         return pods.find(
           ({ metadata, status }) =>
-            metadata.labels?.["openclaw.dev/agent"] === revision.agentId &&
             metadata.labels?.["openshell.ai/boundary-role"] === "workload" &&
+            metadata.ownerReferences?.some(
+              (owner) =>
+                owner?.controller === true &&
+                owner?.kind === "Sandbox" &&
+                owner?.name === sandboxName,
+            ) &&
+            !metadata.deletionTimestamp &&
             status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
         );
       },
