@@ -581,12 +581,16 @@ export function registerOpenShellSelectionCases() {
     const lane = await readOpenShellLane();
     const file = lane.files.find(({ path }) => path === browserFile);
     assert.ok(file);
-    const testName = file.expectedTests[0];
-    assert.ok(testName);
-    for (const [name, endpoint] of [
-      ["custom", "https://provider.example.invalid/v1"],
-      ["public", "https://api.openai.com/v1"],
-      ["unset", undefined],
+    const installer = file.expectedTests[0];
+    assert.ok(installer);
+    // The import case must be independently selectable. A nested test never
+    // reaches the missing-CLI guard when selected without its parent.
+    const gateway = "Gateway import checks full and config-only backups without creating resources";
+    for (const [name, endpoint, testName] of [
+      ["custom", "https://provider.example.invalid/v1", installer],
+      ["public", "https://api.openai.com/v1", installer],
+      ["unset", undefined, installer],
+      ["gateway", undefined, gateway],
     ] as const) {
       await t.test(name, async (t) => {
         const root = await fixture(t);
