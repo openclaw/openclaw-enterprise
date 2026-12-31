@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-31"
-last_updated_session: authoring-run/2b6170b9-b7b6-4273-a9ad-00cf704c4131
+last_updated_session: authoring-run/6864fb7c-e061-4bd6-8e33-f9245624a441
 ---
 
 # Gateway backup check flow
@@ -75,17 +75,17 @@ Report per-model `agentRuntime.id` scopes (defaults, main, both; bare field: nei
 
 `internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification. Require two terminators, manifest, include-free JSON, default workspace and one main.
 
-`env.shellEnv` requires `enabled: false`; optional `timeoutMs` accepts nonnegative safe integers. Reject shadowed layout overrides. Never execute shell settings.
+`env.shellEnv`: require `enabled: false`; optional `timeoutMs`: nonnegative safe integer. Reject shadowed layout overrides. Never execute shell settings.
 
 - **Archive:** 16,384 entries; 4 MiB of names. Printable ASCII paths: 1,024 bytes, 32 components, 255 bytes/component. Reject links, ambiguity and conflicts.
 - **Offline:** 1,024 entries including directories; 16 MiB including omissions; 1 MiB/file. Root `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` stay inactive (16 KiB each).
-- **Text:** Reject invalid UTF-8 or NUL in candidates. Omit other C0 except tab/CR/LF, DEL, C1 and Unicode format characters.
-- **Names:** Regular `.md`/`.txt` under `docs/` or `memory/`: 96-character stems start alphanumeric, then allow letters, digits, spaces, underscores or hyphens. Exclude reserved stems/directories case-insensitively, including `claude` and `gemini`.
+- **Text:** Reject invalid UTF-8/NUL. Omit C0 except tab/CR/LF, DEL, C1 and Unicode format characters.
+- **Names:** Regular `.md`/`.txt` under `docs/` or `memory/`: alphanumeric first, then letters, digits, spaces, underscores or hyphens (96-character stems). Exclude reserved stems/directories case-insensitively, including `claude` and `gemini`.
 - **Content:** Omit nested instructions, executables, fenced code, tags (including Boolean and punctuated attributes), declarations, comments, processing instructions and angle-bracket autolinks.
-- **Comparisons:** Allow units, paired bounds (`&&`/`||`, `>`/`>=`), digit-leading names, signed decimals (`-.12_50E+3`), spaced calls and attached factors. Paragraphs, headings and quote depth bound groups. Blanks preserve list indentation. Underlines allow three columns. Code, ordered markers and definitions cannot supply operands. Wrapped labels (999 characters) retain noninterrupting `2)`. Captions allow folded prose, not dangling arithmetic. Notes allow paired stars until `<`.
-- **Tables:** Match header/divider widths and quote depths; allow trailing cells. Borders end cells before grouping. Grouped leading pipes outside rows need another unpaired delimiter. Preserve indentation and OR after `<name`; decode escapes only in rows. Prefer borders, operator/argument breaks, `<` fields, then incomplete bounds; break ties rightmost. Otherwise split unpaired pipes. Scan and hash original bytes.
+- **Comparisons:** Allow units, paired bounds (`&&`/`||`, `>`/`>=`), digit-leading names, signed decimals (`-.12_50E+3`), spaced calls and attached factors. Paragraphs, headings and quote depth bound groups. Blanks preserve list indentation. Underlines allow three columns. Exclude code, ordered markers and definitions as operands. Wrapped labels (999 characters) retain noninterrupting `2)`. Wrapped captions allow numeric prose, not standalone numbers or dangling arithmetic. Notes allow paired stars until `<`.
+- **Tables:** Match header/divider widths and quote depths; allow trailing cells. Borders end cells before grouping. Outside rows, grouped leading pipes require another unpaired delimiter. Preserve indentation and OR after `<name`; decode escapes only within rows. Prefer borders, operator/argument breaks, `<` fields, then incomplete bounds (rightmost wins ties). Otherwise split unpaired pipes. Scan and hash original bytes.
 
-`classifyWorkspaceFile` separates instructions from [documents](../guides/cli.md#review-workspace-files-locally). Reject collisions. After cleanup report metadata and omissions; select nothing.
+`classifyWorkspaceFile`: [documents](../guides/cli.md#review-workspace-files-locally) or instructions. Reject collisions. After cleanup report metadata and omissions without selection.
 
 ### 5. Prepare credentials without restoring old settings
 
@@ -121,7 +121,7 @@ Resume unconfirmed requests with the original receipt. After a matching 202, fai
 
 ## Debugging and Verification
 
-Use an absolute full stock SQLite backup path and verifier on `PATH`:
+Full stock SQLite backup (absolute path), verifier on `PATH`:
 
 ```sh
 go test -tags=stockbackup ./internal/occcli -run '^TestImportSnapshotStockCancellation$' -count=1 -args -stock-backup "$archive"
@@ -144,6 +144,8 @@ Cancellation leaves staging empty; removal continues.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31 15:37: Preserve numeric captions. (authoring-run/6864fb7c-e061-4bd6-8e33-f9245624a441 - 68856a5f)
 
 - 2026-12-31 02:42: Preserve paragraph boundaries through Apply. (authoring-run/2b6170b9-b7b6-4273-a9ad-00cf704c4131 - 7ebd35f5)
 

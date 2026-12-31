@@ -83,7 +83,14 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 	const quoted = ">> Rule | Spare | Note\r\n> > --- | --- | ---\r\n"
 	const four = "A | B | C | D\n--- | --- | --- | ---\n"
 	const five = "A | B | C | D | E\n--- | --- | --- | --- | ---\n"
+	const foldedCaption = "0<x && y>10\n* 50% **complete**\n  "
+	const quotedSchedule = "> Limit | Notes\n> --- | ---\n> 0<x && y>10\n> * 50% **complete**\n>   Review resumes at 10:30."
 	for _, input := range []string{
+		quotedSchedule,
+		foldedCaption + "The queue has 2 requests pending.",
+		foldedCaption + "The next batch is 3.",
+		foldedCaption + "2 batches finished; 75% were ready by 10:30am.",
+		"0<x && y>10 +\n- 50% 3", // The pending bound needs this modulo expression, not a caption.
 		"0<x && y>10\r\n1) Check the queue.",
 		"0<x && y>10 +\r\n  1.25 *\n-.5",
 		"0<x && y>max(2,\r\n\t+1.5)",
@@ -245,6 +252,9 @@ func TestWorkspaceReviewPairedComparisons(t *testing.T) {
 		}
 	}
 	for _, input := range []string{
+		foldedCaption + "2",
+		foldedCaption + "The queue has 2 requests pending.\n  2 *",
+		quotedSchedule + "\n\n<details open>",
 		"0<x && y>10 +\n1) Check the queue.",
 		"Label | status\n0<x && y>10 *\r\n \t21.\tCheck again.",
 		"0<x && y>10 +\r7)\rContinue here.",
