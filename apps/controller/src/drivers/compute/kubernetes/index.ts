@@ -4885,7 +4885,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
           namespace,
           this.harnessOwnership(revision),
         ),
-      workloadReady: (workload) => this.deploymentReady(workload),
+      workloadReady: (workload) =>
+        workload.metadata.deletionTimestamp === undefined && this.deploymentReady(workload),
       deleteWorkload: ({ revision, namespace }) =>
         this.deleteRevisionAgentDeployment(revision, namespace),
       waitForPods: ({ revision, namespace }) =>
