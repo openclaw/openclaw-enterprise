@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-31"
-last_updated_session: authoring-run/19c959b2-2708-459e-ba70-a4ef3f14ca28
+last_updated_session: authoring-run/0790ef6b-76c9-4e35-b785-6f1a2f48cca0
 ---
 
 # Gateway backup check flow
@@ -82,10 +82,10 @@ Report per-model `agentRuntime.id` scopes (defaults, main, both; bare field: nei
 - **Text:** Reject invalid UTF-8 or NUL in candidates. Omit other C0 except tab/CR/LF, DEL, C1 and Unicode format characters.
 - **Names:** Regular `.md`/`.txt` under `docs/` or `memory/`: 96-character stems start alphanumeric, then allow letters, digits, spaces, underscores or hyphens. Exclude reserved stems/directories case-insensitively, including `claude` and `gemini`.
 - **Content:** Omit nested instructions, executables, fenced code, tags (including Boolean and punctuated attributes), declarations, comments, processing instructions and angle-bracket autolinks.
-- **Comparisons:** Allow `latency < 20 ms` and `0<x && max(base, drift) >= budget + 2`, including `||`, `>`, digit-leading names and signed decimals (`-.12_50E+3`). Keep balanced groups within a paragraph/heading and quote depth. Blanks preserve list indentation. Underlines (`-` or `=`) allow three container-relative columns. Indented code, complete reference definitions (including continued destinations and titles), and ordered markers cannot supply later operands. Numeric prose and terminal percentages end comparisons; indented arithmetic after `%` continues. Arithmetic continues unindented until siblings, new blocks or outdents after blanks. Allow spaced calls and attached factors. Notes allow paired stars and end before `<`.
+- **Comparisons:** Allow `latency < 20 ms` and `0<x && max(base, drift) >= budget + 2`, including `||`, `>`, digit-leading names and signed decimals (`-.12_50E+3`). Keep balanced groups within a paragraph/heading and quote depth. Blanks preserve list indentation. Underlines (`-` or `=`) allow three container-relative columns. Indented code, ordered markers and definitions cannot supply operands. Labels (999 characters) and titles wrap within containers. Percentage captions end comparisons; indented arithmetic continues. Allow spaced calls and attached factors. Notes allow paired stars and end before `<`.
 - **Tables:** Match header/divider widths and quote depths; allow trailing cells. Borders end cells before grouping. Grouped leading pipes outside rows need another unpaired delimiter. Preserve indentation and OR after `<name`; decode escapes only in rows. Prefer borders, operator/argument breaks, `<` fields, then incomplete bounds; break ties rightmost. Otherwise split unpaired pipes. Scan and hash original bytes.
 
-`classifyWorkspaceFile` separates instructions from [documents](../guides/cli.md#review-workspace-files-locally). Reject collisions. Report paths, sizes, digests and omissions after cleanup; select nothing.
+`classifyWorkspaceFile` separates instructions from [documents](../guides/cli.md#review-workspace-files-locally). Reject collisions. After cleanup report metadata and omissions; select nothing.
 
 ### 5. Prepare credentials without restoring old settings
 
@@ -101,7 +101,7 @@ After hidden confirmation, restore terminal, exclusively create private receipt,
 
 ### 6. Consent to preview, Apply or resume
 
-Only default-workspace NFC omissions admit non-ASCII. Their archive names and ancestors can exceed 1,024 bytes: ≤1,024 workspace-relative code points, 4 MiB of full names. Check ownership, exact parents and case aliases before stock verification. Upload and activation skip offline budgets. Confirm target and digest with fresh `UPLOAD` after preparation. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
+Only default-workspace NFC omissions admit non-ASCII. Their archive names and ancestors can exceed 1,024 bytes: ≤1,024 workspace-relative code points, 4 MiB of full names. Check ownership, exact parents and case aliases before stock verification. Upload and activation skip offline budgets. Confirm target and digest with fresh `UPLOAD`. Only HTTP 103 with one `x-occ-import-ready: reserved` releases bytes (`internal/occclient/gateway_import.go:gatewayImportHTTP`).
 
 `internal/occcli/agent_import_remote.go:remoteGatewayImport` retains the ID after matching the 201 envelope, inventory, Namespace, target and archive digest. Inventory digests cover original NFC paths. On stdout or cleanup failure (nonzero), follow stderr’s GET route as initiator; do not reupload.
 
@@ -111,9 +111,9 @@ Apply shows inventory and history omissions; Enter omits. `internal/occcli/agent
 
 Apply/resume conflicts (`internal/occcli/agent_import_receipt.go:sendGatewayReceipt`):
 
-- **Duplicate name (including preview):** choose an unused Agent name and fresh preview.
+- **Duplicate name (including preview):** preview an unused Agent name.
 - **Preview unavailable:** use a fresh preview and request ID.
-- **Choices refused:** confirm corrected choices on the current preview with a new receipt.
+- **Choices refused:** reconfirm choices with a new receipt.
 - **Inventory mismatch:** recheck owned inventory; never edit receipts or reuse mismatched evidence.
 - **Request ID bound:** reconcile original work without another Apply.
 
@@ -144,6 +144,10 @@ Cancellation leaves staging empty; removal continues.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31 01:37: Check captions and wrapped references before Apply. (authoring-run/0790ef6b-76c9-4e35-b785-6f1a2f48cca0 - 221dac27)
+
+- 2026-12-31 01:35: Bound quantity captions and wrapped definitions. (authoring-run/75832da3-581b-4de3-a6d9-029c66401bf1 - 6ac29587)
 
 - 2026-12-31 00:24: Separate percentage lists and continued link definitions from comparison operands. (authoring-run/19c959b2-2708-459e-ba70-a4ef3f14ca28 - 5997546277)
 

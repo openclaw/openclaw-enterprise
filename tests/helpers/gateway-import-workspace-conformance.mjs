@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 
 import cellsMatrix from "../fixtures/gateway-workspace-cells-matrix.json" with { type: "json" };
+import inlineReferenceMatrix from "../fixtures/gateway-workspace-inline-reference-matrix.json" with { type: "json" };
 import markdownMatrix from "../fixtures/gateway-workspace-markdown-matrix.json" with { type: "json" };
 import mixedMatrix from "../fixtures/gateway-workspace-mixed-matrix.json" with { type: "json" };
 import quantityMatrix from "../fixtures/gateway-workspace-quantity-matrix.json" with { type: "json" };
@@ -212,6 +213,8 @@ function matrixExpected(rows, previous) {
   );
   return { activate: [], copy, omit, metadata };
 }
+export const workspaceInlineReferenceExpected = matrixExpected(inlineReferenceMatrix, false);
+export const workspaceInlineReferenceParentExpected = matrixExpected(inlineReferenceMatrix, true);
 export const workspaceMatrixExpected = matrixExpected(markdownMatrix, false);
 export const workspaceMatrixParentExpected = matrixExpected(markdownMatrix, true);
 export const workspaceQuantityExpected = matrixExpected(quantityMatrix, false);
@@ -769,6 +772,12 @@ export async function verifyStockWorkspaceConformance({ root, verifierPath, revi
       ["quantity", quantityMatrix, workspaceQuantityExpected, "matrix-workspace"],
       ["table", tableMatrix, workspaceTableExpected, "quantity-workspace"],
       ["cells", cellsMatrix, workspaceCellsExpected, "table-workspace"],
+      [
+        "inline-reference",
+        inlineReferenceMatrix,
+        workspaceInlineReferenceExpected,
+        "cells-workspace",
+      ],
     ]) {
       stage = `${variant} setup`;
       await rename(workspace, join(home, preceding));
