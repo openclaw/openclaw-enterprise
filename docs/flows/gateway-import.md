@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
-updated: "2026-12-30"
-last_updated_session: authoring-run/1cfe030d-46cb-44a4-9d5d-767d4abfdd4f
+updated: "2026-12-31"
+last_updated_session: authoring-run/19c959b2-2708-459e-ba70-a4ef3f14ca28
 ---
 
 # Gateway backup check flow
@@ -136,59 +136,58 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 ### 4. Review captured workspace files
 
 `internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` checks the index
-before verification, then reads the manifest and configuration from that copy.
-The archive must end at the two-block tar terminator. Configuration must be a
-JSON object without `$include`; settings preview has separate include rules. The default workspace must
-belong to the state asset for one main Agent. `checkWorkspaceConfig` accepts an
-implicit main for absent or empty `agents.entries`, never null. Explicit ownership
-requires one keyed main; both use the same default paths. Authored `env.shellEnv`
-requires `enabled: false` and permits only an optional nonnegative safe integer
-`timeoutMs`. Review never loads a shell or applies source variables. Stock backup
-discovery migrates flat `env.KEY` strings but archives the original config.
-Flat and nested layout-changing names refuse, even when shadowed.
-Limits include omitted files and directories. Document suffixes do not qualify directories.
+before verification and reads the verified copy's manifest and configuration.
+Tar must end at its two-block terminator. Require a JSON object without
+`$include`; settings preview has separate include rules. The default workspace
+belongs to one main Agent's state asset. `checkWorkspaceConfig` accepts absent
+or empty `agents.entries` for implicit main, never null. Explicit ownership
+requires one keyed main with the same default paths. Authored `env.shellEnv`
+requires `enabled: false`; only nonnegative safe integer `timeoutMs` is optional.
+Review neither loads a shell nor applies source variables. Stock discovery migrates
+flat `env.KEY` strings but archives original config. Flat or nested layout-changing
+names refuse even when shadowed. Limits count omissions and directories;
+document suffixes never qualify directories.
 
 `classifyWorkspaceFile` separates inactive bootstrap files from ordinary
 [document candidates](../guides/cli.md#review-workspace-files-locally).
-The CLI checks text and destination collisions, then reports relative paths,
-sizes and digests. It only counts omissions. Local check, preview and review
-check cancellation after scratch removal. Cancellation prevents success or draft
-validation; earlier errors stand unless removal fails. Review neither selects
-nor restores files.
+After checking text and destination collisions, the CLI reports paths relative
+to the workspace, sizes, digests and only a count for omissions. Local check,
+preview and review check cancellation after scratch removal, before success
+or draft validation. Earlier errors stand unless removal fails. Review never
+selects or restores files.
 
-- Review accepts up to 16,384 archive entries and 4 MiB of path names. Each
-  printable ASCII path can have up to 1,024 bytes, 32 components and 255 bytes
-  per component. Links and ambiguous or conflicting paths stop review.
-- The workspace limit is 1,024 entries and 16 MiB total, including omissions.
-  Each file must fit in 1 MiB. Invalid UTF-8 or a NUL byte in a candidate stops
-  review. The root files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` have a
-  16 KiB limit each and remain inactive. In NUL-free text, review allows tab
-  (TAB), carriage return (CR) and line feed (LF). It omits a document or
-  bootstrap file containing any other C0 control, DEL, a C1 control or a
-  Unicode format character (`Cf`).
-- Under `docs/` and `memory/`, review accepts comparisons (`latency < 20 ms`) and
-  paired bounds with `&&` or `||` and `>` or `>=`. Either side accepts arithmetic,
-  spaced calls, nested groups, digit-leading names and signed decimals
-  with digit separators and exponents (`-.12_50E+3`).
-  Operands cannot cross paragraphs, headings or quote depths. Blanks can
-  separate paragraphs in a nonempty item. Measure indentation from that item;
-  four columns can continue prose but start code at a block boundary.
-  A line of hyphens or equals signs can underline the preceding paragraph
-  at up to three columns of indentation. Indented code and single-line link
-  definitions cannot supply operands to the next paragraph. Definitions can
-  start item content, but cannot interrupt prose.
-  Signed numbers may wrap. Ordered markers are not operands. Borrowed list
-  expressions must finish before siblings, new blocks or outdents after blanks.
+- Archive limits: 16,384 entries, 4 MiB of names. Each printable ASCII path
+  permits 1,024 bytes, 32 components and 255 bytes per component. Links and
+  ambiguous or conflicting paths stop review.
+- Workspace limits: 1,024 entries, 16 MiB including omissions, 1 MiB per file.
+  Invalid UTF-8 or NUL in a candidate stops review. Inactive root files
+  `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` allow 16 KiB each.
+  NUL-free text permits tab (TAB), carriage return (CR) and line feed (LF).
+  Other C0 controls, DEL, C1 controls or Unicode format characters (`Cf`)
+  omit the document or bootstrap file.
+- Under `docs/` and `memory/`, comparisons (`latency < 20 ms`) and paired bounds
+  (`&&` or `||`, then `>` or `>=`) accept arithmetic, spaced calls, nested groups,
+  digit-leading names and signed decimals with separators and exponents (`-.12_50E+3`).
+  Paragraphs, headings and quote changes bound operands. Nonempty list items can
+  contain paragraphs separated by blanks. Item-relative indentation of four columns
+  continues prose but starts code at a block boundary. Hyphens or equals signs
+  indented at most three columns can underline a paragraph. Neither indented code
+  nor a link definition supplies the next paragraph's operand. Definitions can
+  start items, not interrupt prose. Within one list and quote container, the
+  destination and optional title may each start on the next line.
+  A final percentage item (`* 50%`) ends a complete comparison; separated `%`
+  needs an operand. Signed numbers can wrap; ordered markers aren't operands.
+  Borrowed expressions end at siblings, new blocks or outdents after blanks.
   Paired stars mark prose; attached factors multiply. Notes close before another `<`.
-  Match header/divider widths and quote depths; trailing cells are optional.
-  Row borders end cells before grouping. Outside rows, a leading pipe in an open group
-  needs another unpaired row-level delimiter. Same-depth continuations retain indentation,
-  grouped pipes and logical OR. Field separators cannot supply operands.
-  Only rows decode `\|` and `\|\|`. Check markup and hash original bytes.
-  After `<name`, OR stays logical. Other pairs match the width: prefer borders, then breaks
-  after operators or argument separators, before fields containing `<`, then before
-  incomplete bounds. Preserve grouped and continued OR when possible. Break ties
-  from the right; if none fit, use single pipes.
+  Table headers and dividers match width and quote depth; trailing cells are optional.
+  Borders end cells before grouping. Outside rows, a leading pipe in an open group
+  requires another unpaired row-level delimiter. Same-depth continuations keep
+  indentation, grouped pipes and OR. Separators cannot supply operands.
+  Only rows decode `\|` and `\|\|`; markup and hashes use original bytes.
+  After `<name`, OR stays logical. To match width, prefer borders, then breaks after
+  operators or argument separators, before fields containing `<`, then before incomplete
+  bounds. Preserve grouped and continued OR where possible. Break ties from the
+  right; if none fit, use single pipes.
   Names start with a letter or digit and allow spaces, underscores and hyphens.
   Limit `.md` and `.txt` stems to 96 characters and directory names to 255 bytes.
   Omit reserved stems and directories case-insensitively, including `claude` and
@@ -230,6 +229,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31 00:24: Separate percentage lists and continued link definitions from comparison operands. (authoring-run/19c959b2-2708-459e-ba70-a4ef3f14ca28 - 5997546277)
 
 - 2026-12-30 23:19: Track list indentation across blanks and isolate single-line link definitions. (authoring-run/1cfe030d-46cb-44a4-9d5d-767d4abfdd4f - 1259486cc4)
 

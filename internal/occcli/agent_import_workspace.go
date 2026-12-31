@@ -369,9 +369,8 @@ func reviewOperandSize(data []byte, name *regexp.Regexp) int {
 	if len(data) == 0 {
 		return 0
 	}
-	digit := func(i int) bool { return i < len(data) && data[i] >= '0' && data[i] <= '9' }
 	spelling := name.Find(data)
-	if !digit(0) && data[0] != '.' {
+	if (data[0] < '0' || data[0] > '9') && data[0] != '.' {
 		return len(spelling)
 	}
 nameScan:
@@ -385,6 +384,11 @@ nameScan:
 		}
 	}
 
+	return reviewNumberSize(data)
+}
+
+func reviewNumberSize(data []byte) int {
+	digit := func(i int) bool { return i < len(data) && data[i] >= '0' && data[i] <= '9' }
 	i := 0
 	digits := func() bool {
 		start := i
@@ -791,11 +795,63 @@ var (
 	reviewTableBlock   = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\x60{3}|~{3}|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)`)
 	reviewSetext       = regexp.MustCompile(`^(?:-+|=+)$`)
 	reviewOrderedItem  = regexp.MustCompile(`^[0-9]{1,9}[.)](?:[ \t\r\n]|$)`)
-	reviewWordBullet   = regexp.MustCompile(`^[-+*][ \t]+[\pL_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?[ \t]+[\pL_]`)
+	reviewProseWord    = regexp.MustCompile(`^[\pL_](?:[\pL\pM\pN_.:-]*[\pL\pM\pN_])?`)
 	reviewTableBullet  = regexp.MustCompile(`^[-+*](?:[ \t]|$)`)
 	reviewTableDivider = regexp.MustCompile("^:?-+:?$")
 	reviewBeforeOr     = regexp.MustCompile("<" + reviewMarkupName + "[ \\t]*$")
 )
+
+type reviewItemText uint8
+
+const (
+	reviewExpressionItem reviewItemText = iota
+	reviewWordItem
+	reviewPercentItem
+)
+
+func reviewListText(text []byte) reviewItemText {
+	if !reviewTableBullet.Match(text) {
+		return reviewExpressionItem
+	}
+	body := bytes.TrimLeft(text[1:], " \t")
+	spacedWord := func(rest []byte) bool {
+		word := bytes.TrimLeft(rest, " \t")
+		c, _ := utf8.DecodeRune(word)
+		return len(word) < len(rest) && (unicode.IsLetter(c) || c == '_')
+	}
+	if word := reviewProseWord.Find(body); word != nil {
+		if spacedWord(body[len(word):]) {
+			return reviewWordItem
+		}
+		return reviewExpressionItem
+	}
+	if len(body) != 0 && (body[0] == '+' || body[0] == '-') {
+		body = body[1:]
+	}
+	size := reviewNumberSize(body)
+	if size == 0 {
+		return reviewExpressionItem
+	}
+	rest := body[size:]
+	if !bytes.HasPrefix(rest, []byte("%")) {
+		if spacedWord(rest) {
+			return reviewWordItem
+		}
+		return reviewExpressionItem
+	}
+	rest = rest[1:]
+	if spacedWord(rest) {
+		after := bytes.TrimLeft(rest, " \t")
+		rest = after[len(reviewProseWord.Find(after)):]
+	}
+	if spacedWord(rest) {
+		return reviewWordItem
+	}
+	if len(bytes.Trim(rest, ".,;:!?")) == 0 {
+		return reviewPercentItem
+	}
+	return reviewExpressionItem
+}
 
 func reviewEscapedPunctuation(text []byte) bool {
 	if len(text) < 2 || text[0] != '\\' {
@@ -820,15 +876,24 @@ func reviewDelimitedEnd(text []byte, open, close byte) int {
 	return 0
 }
 
-func reviewLinkDefinition(text []byte) bool {
+type reviewDefinition uint8
+
+const (
+	reviewNotDefinition reviewDefinition = iota
+	reviewNeedsDestination
+	reviewAllowsTitle
+	reviewTitledDefinition
+)
+
+func reviewDefinitionStart(text []byte) reviewDefinition {
 	if len(text) == 0 || text[0] != '[' {
-		return false
+		return reviewNotDefinition
 	}
 	i, count := 1, 0
 	nonblank := false
 	for i < len(text) && text[i] != ']' {
 		if text[i] == '[' || count >= 999 {
-			return false
+			return reviewNotDefinition
 		}
 		nonblank = nonblank || text[i] != ' ' && text[i] != '\t'
 		if reviewEscapedPunctuation(text[i:]) {
@@ -841,11 +906,18 @@ func reviewLinkDefinition(text []byte) bool {
 		}
 	}
 	if !nonblank || count > 999 || !bytes.HasPrefix(text[i:], []byte("]:")) {
-		return false
+		return reviewNotDefinition
 	}
 	dest := bytes.TrimLeft(text[i+2:], " \t")
 	if len(dest) == 0 {
-		return false
+		return reviewNeedsDestination
+	}
+	return reviewDefinitionDestination(dest)
+}
+
+func reviewDefinitionDestination(dest []byte) reviewDefinition {
+	if len(dest) == 0 {
+		return reviewNotDefinition
 	}
 	end := 0
 	if dest[0] == '<' {
@@ -860,25 +932,32 @@ func reviewLinkDefinition(text []byte) bool {
 				depth++
 			case dest[end] == ')':
 				if depth == 0 {
-					return false
+					return reviewNotDefinition
 				}
 				depth--
 			}
 			end++
 		}
 		if depth != 0 {
-			return false
+			return reviewNotDefinition
 		}
 	}
 	if end == 0 {
-		return false
+		return reviewNotDefinition
 	}
 	rest := dest[end:]
 	title := bytes.TrimLeft(rest, " \t")
 	if len(title) == 0 {
-		return true
+		return reviewAllowsTitle
 	}
-	if len(rest) == len(title) {
+	if len(rest) != len(title) && reviewDefinitionTitle(title) {
+		return reviewTitledDefinition
+	}
+	return reviewNotDefinition
+}
+
+func reviewDefinitionTitle(title []byte) bool {
+	if len(title) == 0 {
 		return false
 	}
 	close := title[0]
@@ -897,7 +976,9 @@ type reviewTableRow struct {
 	text                                                  []byte
 	leaf, leafIndent, orderedEnd                          int
 	newItem, emptyItem, ordered, leftItem, lazy, newQuote bool
-	paragraph, standalone, code                           bool
+	paragraph, standalone, code, joinsDefinition          bool
+	definition                                            reviewDefinition
+	itemText                                              reviewItemText
 }
 
 type reviewContainers struct {
@@ -1233,16 +1314,31 @@ func (row reviewTableRow) boundaries(runs []reviewPipeRun, width int, continuesN
 func (row *reviewTableRow) blockStart(prev reviewTableRow, table bool) (int, bool) {
 	body := row.text[min(row.leaf-row.content, len(row.text)):]
 	paragraph := prev.paragraph && row.depth == prev.depth && !row.newItem && !row.leftItem
-	row.code = !table && !paragraph && row.leafIndent >= 4 && len(body) != 0
-	row.standalone = !row.lazy && row.leafIndent < 4 && (reviewTableBlock.Match(body) ||
-		paragraph && reviewSetext.Match(body) ||
-		(!table || row.newItem) && !paragraph && reviewLinkDefinition(body))
-	wordItem := row.newItem && reviewWordBullet.Match(row.text)
-	row.paragraph = !row.standalone && !row.code && len(body) != 0 && (!table || row.ordered || wordItem)
+	block := !row.lazy && row.leafIndent < 4 && (reviewTableBlock.Match(body) || paragraph && reviewSetext.Match(body))
+	if !block && prev.definition != reviewNotDefinition && !row.lazy && !row.leftItem && !row.newItem && !row.newQuote && row.depth == prev.depth {
+		switch prev.definition {
+		case reviewNeedsDestination:
+			row.definition = reviewDefinitionDestination(body)
+		case reviewAllowsTitle:
+			if reviewDefinitionTitle(body) {
+				row.definition = reviewTitledDefinition
+			}
+		}
+		row.joinsDefinition = row.definition != reviewNotDefinition
+	}
+	if !row.joinsDefinition && !paragraph && (!table || row.newItem) && !row.lazy && row.leafIndent < 4 {
+		row.definition = reviewDefinitionStart(body)
+	}
+	row.standalone = block || row.definition == reviewAllowsTitle || row.definition == reviewTitledDefinition
+	row.code = !row.standalone && !table && !paragraph && row.leafIndent >= 4 && len(body) != 0
+	if row.newItem {
+		row.itemText = reviewListText(row.text)
+	}
+	row.paragraph = !row.standalone && !row.code && len(body) != 0 && (!table || row.ordered || row.itemText != reviewExpressionItem || row.definition == reviewNeedsDestination)
 	if row.ordered {
 		return max(row.leaf, row.orderedEnd), true
 	}
-	return row.line, !table && row.leftItem || row.standalone || prev.standalone || row.code != prev.code || wordItem
+	return row.line, !table && row.leftItem || row.standalone || prev.standalone || row.code != prev.code || row.itemText == reviewWordItem
 }
 
 func (row reviewTableRow) startsOr() bool {
@@ -1310,6 +1406,11 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 		}
 		begin = next
 	}
+	cutBefore := func(row reviewTableRow) {
+		if begin < row.line {
+			cut(row.line, row.line, row.boundaryColumn)
+		}
+	}
 	cutPipes := func(pipes []int) {
 		for _, at := range pipes {
 			cut(at, at+1, -1)
@@ -1335,6 +1436,10 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 			}
 		}
 		row := containers.readRow(data, line, end, prev)
+		if prev.itemText == reviewPercentItem && (len(row.text) == 0 || row.leftItem || row.newQuote || row.depth != prev.depth ||
+			!row.lazy && row.leafIndent < 4 && (reviewTableBlock.Match(row.text) || reviewSetext.Match(row.text))) {
+			cutBefore(prev)
+		}
 		tag := bytes.LastIndexByte(row.text, '<')
 		if row.depth != prev.depth || row.newQuote {
 			cut(line, line, row.boundaryColumn)
@@ -1345,9 +1450,7 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 				runs, _ := reviewLinePipes(prev.text, 0, false)
 				pipes, columns := prev.boundaries(runs, w, false, false)
 				if columns == w && (len(pipes) != 0 || bytes.ContainsRune(row.text, '|')) {
-					if begin < prev.line {
-						cut(prev.line, prev.line, prev.boundaryColumn)
-					}
+					cutBefore(prev)
 					projectRow(prev)
 					cutPipes(pipes)
 					cut(line, next, row.boundaryColumn)
@@ -1362,7 +1465,12 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 			groupDepth > 0 && (bytes.HasPrefix(row.text, []byte("|")) || bytes.HasPrefix(row.text, []byte(`\|`))))
 		table := (width != 0 || pendingCell) && (!afterBlank || tableContinuation)
 		content, block := row.blockStart(prev, table)
-		if block || afterBlank && !tableContinuation {
+		if row.joinsDefinition {
+			if prev.definition == reviewNeedsDestination {
+				cutBefore(prev)
+			}
+			width, pendingCell = 0, false
+		} else if block || afterBlank && !tableContinuation {
 			cut(line, content, row.boundaryColumn)
 			width, pendingCell = 0, false
 		} else if width != 0 || pendingCell {
@@ -1414,6 +1522,9 @@ func reviewComparisonSpans(data []byte) ([]reviewSpan, reviewTextView) {
 		}
 		prev = row
 		line = next
+	}
+	if prev.itemText == reviewPercentItem {
+		cutBefore(prev)
 	}
 	cut(len(data), len(data), -1)
 	view := reviewProjectText(data, edits)

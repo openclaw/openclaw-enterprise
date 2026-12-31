@@ -605,5 +605,131 @@
     "text": "Notes\n10. Limits\n\n    0<x && y>10\n    --",
     "expect": "omit",
     "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-count",
+    "text": "0<x && y>10 +\n- 12 reports remain",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-dangling",
+    "text": "0<x && y>10\n* 25 %",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-factor",
+    "text": "0<x && y>10\n* 20% 3 /",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-fold",
+    "text": "0<x && y>10\n* 25%\n  2 *",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-open",
+    "text": "0<x && y>10 +\n- 50%",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-percent",
+    "text": "0<x && y>10\n* 50%",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-prose",
+    "text": "1<sample || rate>12\n+ 12.5% of capacity",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-bullet-quote",
+    "text": "> 1<sample || rate>=12\r\n>   -\t.5%",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-raw",
+    "text": "0<x && y>10\n* 50%\n\n<details open>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-ref-angle-title",
+    "text": "[limit]:\n  <./note x> \"route\"\n    Limit 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-blank",
+    "text": "[limit]:\n\n  notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-code",
+    "text": "    [limit]:\n    notes.md\n    <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-destination",
+    "text": "[limit]:\n  notes.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-malformed",
+    "text": "[limit]:\n  notes(v2.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-paragraph",
+    "text": "Notes continue\n[limit]:\n  notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-quote-exit",
+    "text": "> [limit]:\n  notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-quoted-item",
+    "text": "> - [a\\[b]:\r\n>   docs(a(b)c).md\r\n>   <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-sibling",
+    "text": "- [r]:\n- notes.md\n  <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-title-invalid",
+    "text": "[r]:\n  docs.md\n  (route here\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-title-split",
+    "text": "[r]:\n  notes.md\n  (route)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-title",
+    "text": "[r]: docs.md\n  (route)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
   }
 ]
