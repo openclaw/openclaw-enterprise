@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+updated: "2026-12-26"
+last_updated_session: "authoring-run/a1030ef2-e2e8-4cc8-a6a4-18ee1e1cda51"
 ---
 
 # Agent runtime logs flow
@@ -104,48 +104,48 @@ OCC redacts reasons and Event messages.
 No selectable Pod yields an empty page (`cursor: null`) or header-only download
 before audit or log read.
 
-A missing or expired cursor (one hour) or changed Pod name, container or
-`previous` starts a new view. UID or restart changes alone mark `stream_replaced`
-within the view. OCC records the admitting action in
-`openclaw.agents.runtime_logs.view`.
-Continuing polls repeat authorization, admission and Pod checks without another
-access audit. An authorized read proceeds even if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container, then
+Absent/expired cursors (1h) or changed Pod names, containers or `previous`
+start views. UID/restart changes, even mid-read, signal `stream_replaced`
+and reset position and bound.
+OCC records admission in `openclaw.agents.runtime_logs.view`.
+Polls repeat authorization, admission and Pod checks without re-auditing.
+Authorized reads continue if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container,
 calls `readNamespacedPodLog` with `tailLines`, `sinceSeconds`,
-`previous`, a 1 MiB `limitBytes` and timestamps, and re-reads the Pod. A never-started
+`previous`, a 1 MiB `limitBytes` and timestamps, then re-reads the Pod. A never-started
 container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
 `ContainerCreating`) yields an empty page; logs are read first, so stale
 status cannot hide output. Other failures keep their mapping.
-`kubernetesRuntimeLogLine` separates kubelet's RFC3339 timestamp from each raw
-line and converts numeric offsets to UTC while retaining every fractional digit.
-Unknown or malformed offset prefixes remain untimed raw text. A cursor
-poll derives `sinceSeconds` from the cursor: from its newest delivered line, or,
-when the view has delivered nothing yet, from the previous read (a full or
-byte-cut tail then emits `window_exceeded`). If every poll stalls because a line cannot fit the 1 MiB read limit, and that
-cut line is over about 3 seconds old, the cursor resumes from the current read.
-`window_exceeded` dates the lost interval. A carried PEM block loses its time
-boundary and stays conservatively masked. Earlier lines are dropped.
-Cursors are signed, not encrypted. Keyed line and window hashes prevent testing masked values;
-even verified `v1` cursors expire into a new audited view.
-For the frontier time, the cursor stores `frontierComplete`, `frontierCount`
-and the last 16 hashes. Positional de-duplication requires a complete frontier,
-its group's first line in the read (an earlier timestamp or a short uncut page),
-ordered valid times and matching suffix hashes. It skips `frontierCount`
-occurrences, preserving groups larger than 16. Hash fallback consumes matching
-occurrences and invalidates the count when delivering at that frontier. A new
-hash is accepted only with complete hash history; extra identical occurrences
-also require frontier completeness.
+`kubernetesRuntimeLogLine` preserves RFC3339 fractions in UTC. Unknown or
+malformed offsets leave raw text untimed.
+Outward-rounded 2-second overlaps can miss older appends.
+Empty views resume at the last read. Unverified full/cut tails signal `window_exceeded`.
 
-Completeness requires an ordered consumed prefix after the earliest fetched time,
-or a short uncut Driver page, and persists while time stays unchanged. Otherwise
-matching-time text stays suppressed; the page advancing time reports
-`window_exceeded` at it. Enlarging a cut tail must not reveal old occurrences as new. Legacy counts are inferred only below
-16 hashes. Byte cuts preserve counts for complete frontiers.
-It emits `stream_replaced`,
-`window_exceeded`, `cursor_expired` or `truncated` gaps, and passes the rest to
-`runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk`, the only producer of
-`SanitizedRuntimeLogRecord`. `page-budget.ts` measures serialized pages,
-signed cursors and the HTTP envelope against 512 KiB. Oversized pages shrink to a fitting, not maximal, prefix without new I/O or audits. Fetched masking/withholding persist;
-state advances through delivered rows.
+1 MiB cuts narrow reads only. Partial reads retain signed remainders.
+OCC rechecks mismatches once, even after widening. Eight hidden hashes
+suppress uncertain rows. Stalls advance once all timestamps (including
+partials) exceed 3 seconds.
+PEM masking persists.
+
+Cursors use keyed hashes, not encryption. Verified `v1` restarts with audit.
+Optional `mt` locates prefixes for verification even on full tails.
+Rolls (1–8 rows) require full suffixes (2+ rows). Shorter matches warn.
+Retry cuts on identical starts. Empty uncut polls retain position.
+Empty final retries restore overlap.
+
+Earlier timestamps or short uncut pages establish `frontierComplete` for
+ordered rows. Matching groups skip `frontierCount` occurrences. Full tails
+stepping backward require unique frontier matches or gaps. Hash fallback
+clears counts. New text requires full history; extra copies require
+completeness. Skipping uncertain rows reports loss.
+
+`cursor.ts` trims 16 hashes for 1,900-character payloads.
+Compacted `v2` counts give older readers lower bounds. Rollbacks can
+miss clock steps or reject `null` counts. Reopen **Follow** to reset.
+
+`runtimeLogEvidence` checks every complete row before filtering or paging.
+Only `runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk` produces `SanitizedRuntimeLogRecord`.
+`page-budget.ts` caps responses (including cursors and HTTP metadata)
+at 512 KiB without extra reads or audits. Only delivery advances state.
 
 Signed `pemOpen`/`pemAfterTime` describe delivered boundaries, never fetched overlap.
 Timestamp order is validated through the last delivered line; each line is
@@ -176,17 +176,16 @@ exposes nothing else. The client rejects impossible `since_time` dates before gR
 timestamped supervisor lines and filters by those timestamps. Resume overlaps
 `SANDBOX_LOG_OVERLAP_MS`; the cursor's delivered line hashes are consumed on reread
 ([limits](../guides/topics/agent-logs.md#sandbox-source)). First pages retain the requested window start.
-Signed checkpoints retain prefix digest/count, query floor and baseline, with
-2-second container overlap. Timed windows resume progress; changed tails or
-ambiguous replacements reset with gaps. Sandbox pins short/unordered windows,
-untimed rows and overflowing groups. Full timed groups use counted overlap;
-cuts retain a rollover witness. Uncertain context resets with a gap and replay;
-container recovery gaps once unless a short uncut window precedes the delivered frontier.
-All-untimed Driver byte cuts retain progress;
-mixed cuts advance through time with an explicit reset that may replay untimed rows.
-Matching checkpoints retain positional proof. Stable windows drain overflowing groups. UID/restarts reset progress; PEM recovery
-keeps masking. Identical replacements remain unobservable; full checkpoints, missing
-anchors or overflowing timestamp groups report gaps. gRPC `NOT_FOUND` (absent
+Signed checkpoints retain prefix digest/count, query floor and baseline.
+Sandbox pins short/unordered windows, untimed rows and overflowing groups.
+Full timed groups use counted overlap; cuts retain a rollover witness.
+Uncertain context resets with a gap and replay.
+After container checkpoint loss, only proven short overlap between uncut
+reads avoids `window_exceeded`. Prior cuts warn even if the partial row
+returns. All-untimed cuts retain progress. Mixed cuts can replay untimed
+rows after a time reset. Matching checkpoints drain overflowing groups.
+Identical replacements remain undetectable. Full checkpoints, missing
+anchors and overflowing timestamp groups report gaps. gRPC `NOT_FOUND` (absent
 Sandbox, or concealed from a non-member) maps to
 `RUNTIME_LOGS_SANDBOX_NOT_FOUND`, never to an empty page. Lines naming two
 Sandbox IDs are refused; a new Sandbox ID emits `stream_replaced`.
@@ -275,6 +274,64 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-26 03:16: Verify full tails. (authoring-run/a1030ef2-e2e8-4cc8-a6a4-18ee1e1cda51 - ef2fde0d9959798f8d0ea3b79d9c7cf7dc985313)
+
+- 2026-12-26 02:41: Anchor prefixes. (authoring-run/cfef9bfe-d812-409b-9cb5-3f668ea681b6 - 50f52367680cef9207e8a4d2d3c4072985ed4ae4)
+
+- 2026-12-26 02:15: Verify delayed overlap. (authoring-run/07ef84a9-bda5-45b3-a9a2-6c8d88914334 - 7461d173d5c7328c794d6350dc770805cf14ce5e)
+
+- 2026-12-26 01:50: Restore overlap. (authoring-run/dbd29485-8bb4-4a8b-b999-3d2b3f8e22ec - f2a33e1521166cd9da8ae02924630f772ebfed20)
+
+- 2026-12-25 17:36: Preserve remainders. (authoring-run/b870fbc8-6d47-4163-8d00-d276f88d271b - bb904d5d6c28cf79e0864cd32cf3de7ad360973e)
+
+- 2026-12-25 17:12: Recheck prefixes. (authoring-run/b767d7bb-091b-4e77-9dfe-96cb5284ac71 - f6e6346ac54aedc57936cfb71efb261b93db480b)
+
+- 2026-12-25 16:54: Verify order. (authoring-run/d3e0ca1a-e2e4-4320-8404-18870add1980 - b6cdfc9f7f01aece877052161e6c75a6a063296d)
+
+- 2026-12-25 16:28: Check remainders. (authoring-run/ac913ea6-c5d8-4b18-82c9-6dca593fa662 - b8c2f0a1e5fc1dd0738b99e8d774c65fb36a9220)
+
+- 2026-12-25 16:06: Preserve delayed tails. (authoring-run/eacfd967-92be-433e-a46f-e87752906800 - 8a921f4ef49a5770b1a781e0a37f258ca18db131)
+
+- 2026-12-25 15:35: Compare pending bounds. (authoring-run/eb210982-7d30-41f3-a93d-b35fa0ec9d63 - 0b540bab7411bdac768e70aeab5d318d83b7f7b7)
+
+- 2026-12-25 15:17: Verify coverage. (authoring-run/eb210982-7d30-41f3-a93d-b35fa0ec9d63 - 66c41948c5a991b1c13af1f0748382af6aca0fb3)
+
+- 2026-12-25 14:54: Recheck unread rows. (authoring-run/5dd608d3-44ca-41e6-8722-cae6e1648707 - 8f2532b10ada7c4807dd388aa61efdb4380e40c4)
+
+- 2026-12-25 14:16: Verify shorter reads. (authoring-run/b2e0a4b3-415c-48c9-b494-94a0b65d2a7b - c7162789ab1ebcb329c2fa9bfefb1ba2a672d62a)
+
+- 2026-12-25 13:41: Retry short prefixes. (authoring-run/bb4546b3-8f56-4591-b6e5-6f2be23963aa - e3b3a0abe1cfcd6e7481ee1ea8e90f9f4486fb91)
+
+- 2026-12-25 13:25: Detect drained pages. (authoring-run/9eebbb97-5b64-44be-995a-a45f55c3d138 - a1487fd07258425751101bbe5c18a4a11c8224b8)
+
+- 2026-12-25 13:00: Separate response progress. (authoring-run/4dbd19c5-5fef-41b4-b171-6d2dc5a5c289 - 727582b8fbe412a7267b55f1dcde841484a6aa60)
+
+- 2026-12-25 12:37: Preserve recovery pages. (authoring-run/a7a8f17b-d294-4f55-b2a2-9a83ddd4c7e6 - d6b0fd6cab6e855148151618e2c1e7c5b08ce043)
+
+- 2026-12-25 12:07: Verify trailing groups. (authoring-run/42f73330-5503-488a-a7e3-7de38bbe191c - cc655e66bafcc6d9711723d892a6eeccb3b4ab41)
+
+- 2026-12-25 11:38: Preserve Follow checkpoints. (authoring-run/eb8a490d-d0a4-44bf-a90d-20c58857efaf - f2436d883b3d71f13a94538b4909eb216326fb36)
+
+- 2026-12-25 11:01: Refetch pending rows. (authoring-run/dfd6f362-5f99-464b-8eaf-146d4a9159bb - 55c5cc7f8197b6641ec5f9144f259b696c1f44a5)
+
+- 2026-12-25 10:42: Preserve bounded Follow after cuts. (authoring-run/8f5e3f2d-4678-4f18-96df-a9ed386e6595 - 47bd55881a4bd4c57518eb46dbd8970e48d0f882)
+
+- 2026-12-16 18:58: Clarify Follow bounds. (authoring-run/a133ee97-0763-4070-a32f-f171faeeabf7 - ea14fc9300a4bf2bd07a70d45513de6612f8b531)
+
+- 2026-12-16 03:27: Clarify prior cuts. (authoring-run/0a0e26b3-6852-4124-b986-47b6230a4758 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
+
+- 2026-12-16 03:08: Clarify shorter overlaps. (authoring-run/24ccf11f-2461-45e2-a79b-d48488fbcc66 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
+
+- 2026-12-16 02:55: Warn on ambiguous rolls. (authoring-run/099e80b8-39e5-494f-8c1e-0d27ebef8222 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
+
+- 2026-12-16 02:36: Explain moving overlap and rollback. (authoring-run/f3f876af-4dc9-4753-acd0-dedacb7df27d - 9e2bf9c7e1e160a033d976bd96873933ac678019)
+
+- 2026-12-16 01:59: Explain fetched evidence, empty polls and cursor rollback. (authoring-run/05f52aa6-7eaf-4bbb-bdc8-444e704fc92d - 9e2bf9c7e1e160a033d976bd96873933ac678019)
+
+- 2026-12-16 01:34: Clarify time bounds, quiet rolls and cursor size after cuts. (authoring-run/357a8544-bb56-434f-a0db-cbed9306fd08 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
+
+- 2026-12-16 00:57: Preserve container cursor progress when timestamps go backward. (authoring-run/0ab24b4d-ba12-40d2-8bd8-498dfd719e45 - 0169974da6eda40d0518caca1c1d45633e8e9013)
 
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 

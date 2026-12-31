@@ -60,21 +60,22 @@ GET /namespaces/{namespaceId}/agents/{agentId}/deployments/{revisionId}/runtime
 GET /namespaces/{namespaceId}/agents/{agentId}/deployments/{revisionId}/runtime/logs?source=gateway&tailLines=200
 ```
 
-Container timestamps are in UTC, with their available nanosecond precision.
+Container timestamps use UTC, preserving nanoseconds when available.
 
 `runtime/logs` accepts only `source` (`gateway`, `agent` or `sandbox`), `pod`, `container`, `previous`,
 `tailLines` (1 to 1000, default 200), `sinceSeconds` (1 to 86400), `cursor`,
-`download` and `minLevel` (`error`, `warn`, `info` or `debug`: drops only lines
-of a known lower level). Pass the returned `cursor` to
-read only newer lines of the same view. Select an advertised main or init
-container; omission selects the first main container. Changing containers starts
-a new audited view. Container cursors count the lines delivered at their newest
-timestamp, so a later line at that timestamp is returned once, even with identical
-text. After a tail or Driver byte cut, or with an older cursor, such a line can
-stay hidden; the page that reaches a later timestamp then shows **Lines skipped**.
-`download=true` answers `text/plain` as an attachment and cannot be combined
-with `cursor` (`400`). See the
-[API reference](../../reference/api.md).
+`download` and `minLevel` (`error`, `warn`, `info` or `debug`, excluding only known lower levels).
+Select a listed main or init container (default: first main). Switching containers
+starts a new audited view.
+
+Pass the returned `cursor` to continue. After clock changes, **Follow** can
+deliver earlier-dated appends when it verifies log order. Container cursors count
+occurrences at the latest timestamp, including identical lines. A tail or Driver
+byte cut or older cursor can hide additional copies. Reaching a later timestamp
+then shows **Lines skipped**.
+
+`download=true` returns a `text/plain` attachment. Combining it with `cursor`
+returns `400`. See the [API reference](../../reference/api.md).
 
 ## Command line
 
@@ -182,13 +183,14 @@ Container lines carry `contentClass: "operational"` and sandbox lines
 
 ## Gaps, limits and retention
 
-OCC labels gaps it detects. OpenShell can drop lines without reporting them,
-and **Follow** can miss late arrivals.
+OpenShell can silently drop lines. **Follow** can miss late arrivals.
+After clock changes, **Lines skipped** (`window_exceeded`) can signal
+unverified overlap even on short pages. Refresh for the current tail.
 
 | Row                 | Meaning                                                            |
 | ------------------- | ------------------------------------------------------------------ |
 | Container restarted | The Pod or container instance changed since the last page.         |
-| Lines skipped       | New output exceeded one page between polls, or a line over 1 MiB.  |
+| Lines skipped       | Output limit, a line over 1 MiB, or unverified log continuity.     |
 | View resumed        | The cursor was older than one hour; reading restarted at the tail. |
 | Page limit reached  | The page hit its byte limit; later lines were not read.            |
 | Sandbox buffer lost | The sandbox buffer no longer holds the lines after the last page.  |
