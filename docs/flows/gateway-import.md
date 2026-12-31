@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
-updated: "2026-12-30"
-last_updated_session: authoring-run/1cfe030d-46cb-44a4-9d5d-767d4abfdd4f
+updated: "2026-12-31"
+last_updated_session: authoring-run/19c959b2-2708-459e-ba70-a4ef3f14ca28
 ---
 
 # Gateway backup check flow
@@ -73,19 +73,19 @@ Report per-model `agentRuntime.id` scopes (defaults, main, both; bare field: nei
 
 ### 4. Review captured workspace files
 
-`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification. Require two tar terminator blocks, manifest, JSON without `$include`, default workspace and one main (implicit or explicit).
+`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification. Require two terminator blocks, manifest, JSON without `$include`, default workspace and one main.
 
 `env.shellEnv` requires `enabled: false`; optional `timeoutMs` accepts nonnegative safe integers. Reject even shadowed layout overrides. Never execute shell settings.
 
 - **Archive:** 16,384 entries; 4 MiB of names. Printable ASCII paths: 1,024 bytes, 32 components, 255 bytes/component. Reject links, ambiguity and conflicts.
 - **Offline:** 1,024 entries including directories; 16 MiB including omissions; 1 MiB/file. Root `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` stay inactive (16 KiB each).
 - **Text:** Reject invalid UTF-8 or NUL in candidates. Omit other C0 except tab/CR/LF, DEL, C1 and Unicode format characters.
-- **Names:** Regular `.md`/`.txt` under `docs/` or `memory/`: alphanumeric start, then letters, digits, spaces, underscores or hyphens. Stems: 96 characters. Omit reserved stems/directories, including `claude` and `gemini` (case-insensitive).
+- **Names:** Regular `.md`/`.txt` under `docs/` or `memory/`: 96-character stems start alphanumeric, then allow letters, digits, spaces, underscores or hyphens. Exclude reserved stems/directories case-insensitively, including `claude` and `gemini`.
 - **Content:** Omit nested instructions, executables, fenced code, tags (including Boolean and punctuated attributes), declarations, comments, processing instructions and angle-bracket autolinks.
-- **Comparisons:** Allow `latency < 20 ms` and `0<x && max(base, drift) >= budget + 2`, including `||`, `>`, digit-leading names and signed decimals (`-.12_50E+3`). Keep balanced groups within one paragraph or heading and quote depth. Blanks preserve list indentation. Underlines (`-` or `=`) allow three container-relative columns. Indented code, single-line link definitions and numbered markers cannot supply operands across blocks. Continue arithmetic through unindented lines until siblings, new blocks or outdents after blanks. Allow spaced calls and attached factors. Notes allow paired stars and end before `<`.
-- **Tables:** Match header/divider widths and quote depths; trailing cells are optional. Borders end cells before grouping. Outside rows, grouped leading pipes need another unpaired delimiter. Preserve indentation and continued OR. Only rows decode `\|` and `\|\|`. Keep OR after `<name`. Prefer borders, then breaks after operators or argument separators, before `<` fields, then before incomplete bounds. Break ties from the right. Otherwise split only unpaired pipes. Check markup and hash original bytes.
+- **Comparisons:** Allow `latency < 20 ms` and `0<x && max(base, drift) >= budget + 2`, including `||`, `>`, digit-leading names and signed decimals (`-.12_50E+3`). Keep balanced groups within a paragraph/heading and quote depth. Blanks preserve list indentation. Underlines (`-` or `=`) allow three container-relative columns. Indented code, complete reference definitions (including continued destinations and titles), and ordered markers cannot supply later operands. Numeric prose and terminal percentages end comparisons; indented arithmetic after `%` continues. Arithmetic continues unindented until siblings, new blocks or outdents after blanks. Allow spaced calls and attached factors. Notes allow paired stars and end before `<`.
+- **Tables:** Match header/divider widths and quote depths; allow trailing cells. Borders end cells before grouping. Grouped leading pipes outside rows need another unpaired delimiter. Preserve indentation and OR after `<name`; decode escapes only in rows. Prefer borders, operator/argument breaks, `<` fields, then incomplete bounds; break ties rightmost. Otherwise split unpaired pipes. Scan and hash original bytes.
 
-`classifyWorkspaceFile` separates instructions from [documents](../guides/cli.md#review-workspace-files-locally). Reject collisions. After cleanup report paths, sizes, digests and omission counts. Select nothing.
+`classifyWorkspaceFile` separates instructions from [documents](../guides/cli.md#review-workspace-files-locally). Reject collisions. Report paths, sizes, digests and omissions after cleanup; select nothing.
 
 ### 5. Prepare credentials without restoring old settings
 
@@ -144,6 +144,8 @@ Cancellation leaves staging empty; removal continues.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31 00:24: Separate percentage lists and continued link definitions from comparison operands. (authoring-run/19c959b2-2708-459e-ba70-a4ef3f14ca28 - 5997546277)
 
 - 2026-12-30 23:19: Track list indentation across blanks and isolate single-line link definitions. (authoring-run/1cfe030d-46cb-44a4-9d5d-767d4abfdd4f - 1259486cc4)
 
