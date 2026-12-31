@@ -370,5 +370,53 @@
     "text": "> [release\r\n> 03. cycle\r\n> 8) notes]: docs.md\r\n> <x && y>10",
     "expect": "omit",
     "parent": "copy"
+  },
+  {
+    "id": "zzz-caption-count",
+    "text": "0<x && y>10\n* 50% **complete**\n  The queue has 2 requests pending.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zzz-caption-dangling",
+    "text": "0<x && y>10\n* 50% **complete**\n  The queue has 2 requests pending.\n  2 *",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zzz-caption-leading-count",
+    "text": "0<x && y>10\n* 50% **complete**\n  2 batches finished; 75% were ready by 10:30am.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zzz-caption-modulo",
+    "text": "0<x && y>10 +\n- 50% 3",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zzz-caption-number-alone",
+    "text": "0<x && y>10\n* 50% **complete**\n  2",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zzz-caption-raw-tag",
+    "text": "> Limit | Notes\n> --- | ---\n> 0<x && y>10\n> * 50% **complete**\n>   Review resumes at 10:30.\n\n<details open>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zzz-caption-sentence-end",
+    "text": "0<x && y>10\n* 50% **complete**\n  The next batch is 3.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zzz-caption-time-table",
+    "text": "> Limit | Notes\n> --- | ---\n> 0<x && y>10\n> * 50% **complete**\n>   Review resumes at 10:30.",
+    "expect": "copy",
+    "parent": "omit"
   }
 ]

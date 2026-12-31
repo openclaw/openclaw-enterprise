@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-31"
-last_updated_session: authoring-run/38f7391c-0ad1-4afe-8af3-bbc6af2290f7
+last_updated_session: authoring-run/62b6cacb-441c-4e50-8ad5-e6f7c90afae1
 ---
 
 # Gateway backup check flow
@@ -150,11 +150,10 @@ document suffixes never qualify directories.
 
 `classifyWorkspaceFile` separates inactive bootstrap files from ordinary
 [document candidates](../guides/cli.md#review-workspace-files-locally).
-After checking text and destination collisions, the CLI reports paths relative
-to the workspace, sizes, digests and only a count for omissions. Local check,
-preview and review check cancellation after scratch removal, before success
-or draft validation. Earlier errors stand unless removal fails. Review never
-selects or restores files.
+After text and collision checks, the CLI reports workspace-relative paths,
+sizes, digests and an omission count. Local check, preview and review check
+cancellation after scratch removal, before success or draft validation.
+Earlier errors stand unless removal fails. Review selects and restores nothing.
 
 - Archive limits: 16,384 entries, 4 MiB of names. Each printable ASCII path
   permits 1,024 bytes, 32 components and 255 bytes per component. Links and
@@ -168,14 +167,15 @@ selects or restores files.
 - Under `docs/` and `memory/`, comparisons (`latency < 20 ms`) and paired bounds
   (`&&` or `||`, then `>` or `>=`) accept arithmetic, spaced calls, nested groups,
   digit-leading names and signed decimals with separators and exponents (`-.12_50E+3`).
-  Paragraphs, headings and quote changes bound operands. Nonempty items allow
+  Paragraphs, headings and quote changes bound operands. Nonempty items permit
   paragraph breaks. Four item-relative columns continue prose or start code at
   block boundaries. Hyphen or equals underlines allow three columns.
-  Neither code nor definitions supply the next operand. Definitions can start
-  items, not interrupt prose. Labels (999 characters) and titles wrap without
-  blanks or container changes; noninterrupting `2)` stays literal. Destinations
-  may start on the next line. Quantity captions allow emphasis, links, quotes,
-  code and folded prose, not dangling arithmetic. Separated `%` needs an operand.
+  Code and definitions cannot supply operands. Definitions start items but cannot
+  interrupt prose. Labels (999 characters) and titles wrap within a container,
+  never across blanks; noninterrupting `2)` stays literal. Destinations may
+  follow on the next line. Quantity captions allow emphasis, links, quotes,
+  code and numbers in folded prose. Bare numbers are not prose; dangling arithmetic
+  is incomplete. Separated `%` needs an operand.
   Signed numbers wrap; ordered markers aren't operands. Siblings, new blocks
   and outdents after blanks end borrowed expressions.
   Paired stars mark prose; attached factors multiply. Notes close before another `<`.
@@ -229,6 +229,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31 15:31: Recognize numbers in folded caption prose. (authoring-run/62b6cacb-441c-4e50-8ad5-e6f7c90afae1 - 708804d3)
 
 - 2026-12-31 02:38: Keep folded captions and labels in their paragraph. (authoring-run/38f7391c-0ad1-4afe-8af3-bbc6af2290f7 - 094ce6a3)
 

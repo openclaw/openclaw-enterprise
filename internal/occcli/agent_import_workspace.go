@@ -843,7 +843,8 @@ func reviewListText(text []byte) reviewItemText {
 	return reviewExpressionItem
 }
 
-func reviewCaptionText(text []byte, terminal, afterLineBreak bool) bool {
+func reviewCaptionText(text []byte, barePercent, afterLineBreak bool) bool {
+	hasProse := false
 	for len(text) != 0 {
 		tail := bytes.TrimLeft(text, " \t.,;:!?–—")
 		if len(tail) == len(text) && !afterLineBreak {
@@ -851,16 +852,25 @@ func reviewCaptionText(text []byte, terminal, afterLineBreak bool) bool {
 		}
 		afterLineBreak = false
 		if len(tail) == 0 {
-			return terminal
+			break
+		}
+		barePercent = false
+		if c, _ := utf8.DecodeRune(tail); unicode.IsNumber(c) {
+			n := reviewOperandSize(tail, reviewBoundName)
+			if n == 0 {
+				return false
+			}
+			text = bytes.TrimPrefix(tail[n:], []byte("%"))
+			continue
 		}
 		n := reviewCaptionAtom(tail)
 		if n == 0 {
 			return false
 		}
-		terminal = true
+		hasProse = true
 		text = tail[n:]
 	}
-	return terminal
+	return barePercent || hasProse
 }
 
 func reviewCaptionAtom(text []byte) int {
