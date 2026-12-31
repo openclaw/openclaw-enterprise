@@ -9,6 +9,37 @@ see [Resume an installation in progress](deploy/production-handoff.md#resume-an-
 For all commands and flags, see the [CLI command reference](../reference/cli.md).
 To deploy through the browser, see [Create and deploy Agents in the console](../reference/console/create-and-deploy.md).
 
+## Check a Gateway backup
+
+Before you transfer a backup, use an Installation-scoped key with Installation
+and Namespace read access. Select a ready Namespace. Install a trusted
+`openclaw` CLI on the machine with the archive. Run:
+
+```sh
+occ agent import --check --archive "$ARCHIVE" --output json
+```
+
+The command checks Dedicated OpenClaw provisioning and runs
+`openclaw backup verify` locally. It requires a verified SQLite inventory,
+no symbolic links and a recognized release version. Run `openclaw backup create
+--verify` without `--only-config`. Do not use a local-companion checkpoint.
+Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
+and verifier scratch. Before verification, the CLI rejects archives that
+expand beyond 4 GiB or contain more than 16,384 tar entries. The count includes
+directories and entries outside the manifest because the verifier indexes every
+member. A writable relative `TMPDIR` resolves from the directory where you run
+`occ`. If the Installation read rejects a Namespace key, use
+an Installation-scoped key. Changing `--namespace` does not fix that error.
+The manifest and verification report must each fit in 1 MiB. Increase
+`--timeout-seconds` for large archives. If the selected Sandbox is unavailable,
+restore it and check `occ installation get` before retrying. If a Sandbox
+setting prevents Dedicated OpenClaw, review the reason and select a compatible Installation.
+
+Success reports the backup version, `versionMatch: unchecked` and
+`imported: false`. The check does not compare the image version, inspect all
+settings, upload data or create an Agent. Keep the backup private. It can
+contain credentials. See the [check flow](../flows/gateway-import.md).
+
 ## Install the CLI and start a local stack
 
 `install.sh` installs a SHA-256-verified `occ` release binary along with pinned

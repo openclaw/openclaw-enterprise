@@ -1,0 +1,98 @@
+package occcli
+
+import (
+	"crypto/rand"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Exercise the real command's diagnostics against Installation wire shapes,
+// not a live Sandbox. Every refusal must precede access to the absent archive.
+func TestGatewayImportExplainsDedicatedRefusals(t *testing.T) {
+	const namespace = "ns_11111111-1111-4111-8111-111111111111"
+	const generic = "check the Sandbox and Compute Drivers"
+	key := writeKeyFile(t, fmt.Sprintf(`{"data":{"key":%q}}`, rand.Text()))
+	for _, tc := range []struct{ name, openclaw, want string }{
+		{"settings", `{"executionModes":[],"settingRefusals":{"dedicated":"Strands Box requires dedicated Codex."}}`, "Strands Box requires dedicated Codex. Select a compatible Installation"},
+		{"outage", `{"executionModes":[],"sandboxDriverUnavailable":true}`, "restore the Sandbox"},
+		{"unsupported", `{"executionModes":[]}`, generic},
+		{"nonprinting", `{"executionModes":[],"settingRefusals":{"dedicated":"hidden-control\u001b[2J"}}`, generic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /namespaces/"+namespace, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"data":{"id":%q,"status":"ready"},"meta":{"requestId":"req_11111111-1111-4111-8111-111111111111"}}`, namespace)
+			})
+			mux.HandleFunc("GET /installation", func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"data":{"capabilities":{"openclaw":%s}},"meta":{"requestId":"req_22222222-2222-4222-8222-222222222222"}}`, tc.openclaw)
+			})
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			var out, diagnostic strings.Builder
+			cmd := New(&out, &diagnostic)
+			cmd.SetArgs([]string{"--url", server.URL, "--service-key-file", key, "--namespace", namespace, "agent", "import", "--check", "--archive", filepath.Join(t.TempDir(), "absent.tar.gz")})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error()+diagnostic.String(), "hidden-control") || out.Len() != 0 {
+				t.Fatalf("expected %q without archive access or stdout, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// The same scoped key needs different advice at the two read boundaries.
+// Use a missing verifier to distinguish local rejection from a verifier failure.
+func TestGatewayImportCheckPreflight(t *testing.T) {
+	const mismatch = "This service key works only in Namespace " + testNamespaceID + "; this request is outside it. Ask an Installation administrator to run it."
+	key := writeKeyFile(t, fmt.Sprintf(`{"data":{"key":%q,"namespaceId":%q}}`, rand.Text(), testNamespaceID))
+	other := "ns_22222222-2222-4222-8222-222222222222"
+	archive := filepath.Join(t.TempDir(), "private-backup.tar.gz")
+	if err := os.WriteFile(archive, []byte{0x1f, 0x8b}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	for _, tc := range []struct{ name, namespace, want string }{
+		{"namespace", other, "hint: pass --namespace " + testNamespaceID},
+		{"grant", other, `hint: "occ namespace get" needs Namespace read;`},
+		{"installation", testNamespaceID, "needs an Installation-scoped key; no --namespace value helps"},
+		{"archive", testNamespaceID, "local archive check failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			denial := mismatch
+			if tc.name == "grant" {
+				denial = "The exact platform operation was not authorized."
+			}
+			refuse := func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprintf(w, `{"error":{"code":"FORBIDDEN","message":%q},"meta":{"requestId":"req_11111111-1111-4111-8111-111111111111"}}`, denial)
+			}
+			mux.HandleFunc("GET /namespaces/"+other, refuse)
+			mux.HandleFunc("GET /namespaces/"+testNamespaceID, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"data":{"id":%q,"status":"ready"},"meta":{"requestId":"req_22222222-2222-4222-8222-222222222222"}}`, testNamespaceID)
+			})
+			selectedKey := key
+			if tc.name == "archive" || tc.name == "grant" {
+				selectedKey = writeKeyFile(t, fmt.Sprintf(`{"data":{"key":%q}}`, rand.Text()))
+				mux.HandleFunc("GET /installation", func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"data":{"capabilities":{"openclaw":{"executionModes":["dedicated"]},"agentProvisioning":{"executionModes":["dedicated"]}}},"meta":{"requestId":"req_33333333-3333-4333-8333-333333333333"}}`)
+				})
+			} else {
+				mux.HandleFunc("GET /installation", refuse)
+			}
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			var out, diagnostic strings.Builder
+			cmd := New(&out, &diagnostic)
+			cmd.SetArgs([]string{"--url", server.URL, "--service-key-file", selectedKey, "--namespace", tc.namespace, "agent", "import", "--check", "--archive", archive})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Count(err.Error(), "hint:") > 1 || strings.Contains(err.Error(), archive) || out.Len() != 0 {
+				t.Fatalf("expected %q without another remedy or archive details, got %v", tc.want, err)
+			}
+		})
+	}
+}
