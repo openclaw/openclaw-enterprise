@@ -14,9 +14,7 @@ author: roboclaw-bot
 
 ## Summary
 
-Recommend **Migrate** first: restore conversations and reviewed settings from a verified
-backup into a new OpenClaw Enterprise (OCE) Agent. **Attach** would manage an existing
-Gateway in place, including on macOS. Both remain proposals.
+Recommend **Migrate** first: restore conversations and reviewed settings from verified backup to a new OpenClaw Enterprise (OCE) Agent. **Attach** proposes in-place management, including macOS.
 
 ## Motivation
 
@@ -36,31 +34,15 @@ Agent or run both copies.
 
 ### Pre-upload target inspection: deferred
 
-Defer inspection: it cannot identify the restoring image. Compare versions
-inside that image. Omit inspection Jobs, commissioning and version-check queues.
+Pre-upload inspection cannot identify the restoring image. Omit inspection Jobs, commissioning and version-check queues.
 
 ### Migrate: preview before creating an Agent
 
-1. Stop writes before `openclaw backup create --verify`. Each database is consistent independently. Keep the source stopped through cutover; retain it for recovery.
-2. `occ agent import --archive FILE --name NAME` shows the destination and requests
-   consent. Send headers only. After Namespace authorization and encrypted reservation,
-   OCC sends HTTP 103 with one `x-occ-import-ready: reserved`; only then send bytes.
-   Reject URLs and server paths. Limit upload, expansion, entries and retention per
-   Installation; check each destination volume.
-3. Before restore or database access, compare archived `runtimeVersion` with OpenClaw
-   in the isolated, digest-pinned Gateway image, not OCE. Reject missing or unequal
-   versions. Report both on mismatch; recommend a matching image or upgrading and
-   backing up a separate source copy.
-4. Run `openclaw backup verify` offline there. Bind version comparison to the verified
-   manifest, archive and image digests; recheck before restore. Refuse drift, incomplete
-   SQLite inventories, unsafe or duplicate paths, links, config-only or local-companion
-   backups, PostgreSQL and unsupported schemas. Never load archived plugins or resolve host secrets.
-5. Build a new [Configuration](../../docs/reference/configuration.md) from recognized
-   nonsecret settings in `openclaw.json` and archived includes. Apply normal schema
-   and Driver checks. Replace `gateway.bind` and `gateway.auth`. Report paths,
-   decisions, reasons and remedies, never values. Flag host paths, plugins, missing
-   files and excluded transcripts. Confirm omissions; block apply on missing required
-   data or unresolved credentials.
+1. Stop writes before `openclaw backup create --verify`; consistency is per database. Keep it stopped through cutover; retain for recovery.
+2. `occ agent import --archive FILE --name NAME` shows the destination and requests consent. Send only headers until Namespace authorization, encrypted reservation and OCC's HTTP 103 with exactly one `x-occ-import-ready: reserved`. Reject URLs and server paths. Cap upload, expansion, entries and retention per Installation; check each destination volume.
+3. Before restore or database access, compare archived `runtimeVersion` with OpenClaw (not OCE) in the isolated digest-pinned Gateway image. Refuse missing/mismatched versions; show both on mismatch. Recommend matching the image or upgrading and backing up a separate copy.
+4. Run `openclaw backup verify` offline there. Bind versions to verified manifest, archive and image digests; recheck before restore. Refuse drift, incomplete SQLite inventories, unsafe/duplicate paths, links, config-only/local-companion backups, PostgreSQL and unsupported schemas. Never load archived plugins or resolve host secrets.
+5. Build a new [Configuration](../../docs/reference/configuration.md) from recognized nonsecret settings in `openclaw.json` and archived includes. Apply normal schema/Driver checks. Replace `gateway.bind` and `gateway.auth`. Report paths, decisions, reasons and remedies, not values. Flag host paths, plugins, missing files and excluded transcripts. Confirm omissions; block Apply on missing required data or unresolved credentials.
 
 ### Protect the archive and every temporary copy
 
@@ -112,32 +94,15 @@ trust extensions. Files and history never authorize access or tool use.
 
 ### Apply the reviewed result
 
-Select a [Credential Source](../../docs/reference/credential-sources.md). Enroll fresh
-static keys only through TokenService's Source enrollment API. After enrollment
-or rebinding, renew upload consent and POST the archive and Source ID to
-`import-preview`. Confirm the result and apply the new preview ID. Neither GET
-nor Apply changes frozen bindings.
+Select a [Credential Source](../../docs/reference/credential-sources.md); enroll fresh static keys only via TokenService’s Source enrollment API. After enrollment or rebinding, renew consent, POST archive and Source ID to `import-preview`, confirm and apply the new preview. GET and Apply cannot rebind Sources.
 
-Require fresh OAuth and Gateway credentials. Ignore archived endpoints. Use
-`harnessAuth` for models and [SecretRefs](../../docs/reference/configuration/secrets.md)
-for Gateway settings. Exclude credential values from Configuration, revisions,
-work, reports, logs and audit.
+Require fresh OAuth and Gateway credentials, `harnessAuth` for models and [SecretRefs](../../docs/reference/configuration/secrets.md) for Gateway settings. Ignore archived endpoints. Exclude credential values from Configuration, revisions, work, reports, logs and audit.
 
-Report channel omissions. Exclude channel settings, credentials and network grants. [Slack Socket Mode](../../docs/reference/drivers/slack-channel.md#credential-validation)
-receives messages without an inbound route. Channels require separate authorized
-deployment after activation.
+Exclude and report channel settings, credentials and network grants. [Slack Socket Mode](../../docs/reference/drivers/slack-channel.md#credential-validation) needs no inbound route. Require separate authorized post-activation channel deployment.
 
-`occ agent import --apply PREVIEW_ID --receipt FILE` fetches the OpenClaw
-Control Plane (OCC) preview. Prompt for destinations; omit files by default.
-Before displaying instructions locally, require `--archive FILE` and verify
-archive and file digests against OCC. Confirm paths, digests, omissions,
-activations and deployment mode. Only `--development` selects development.
-Preserve deployment checks.
+`occ agent import --apply PREVIEW_ID --receipt FILE` fetches the OpenClaw Control Plane (OCC) preview. Prompt for destinations; default to omission. Before local instruction display, require `--archive FILE`; verify archive and file digests against OCC. Confirm paths, digests, omissions, activations and mode; only `--development` selects development. Preserve deployment checks.
 
-Save actor, OCC origin, Installation, Namespace and the complete request in a
-new private receipt before sending. Exclude file paths, contents and credentials.
-After a lost reply, `occ agent import --resume FILE` resends it to the same
-destination without rereading inventory or changing IDs.
+Before sending, save actor, OCC origin, Installation, Namespace and complete request in a new private receipt without file paths, contents or credentials. After reply loss, `occ agent import --resume FILE` replays it unchanged to that destination without rereading inventory.
 
 Dashed: proposed. Solid: existing provisioning.
 
@@ -183,34 +148,23 @@ flowchart TB
 ### Restore state before first start
 
 [Verified archives](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md)
-can retain shared and agent database sign-ins. Run `openclaw backup restore FILE --target DIR`
-only in private staging.
+can retain shared and agent database sign-ins. Run `openclaw backup restore FILE --target DIR` only in private staging.
+Inventory every [full backup](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#cold-transcript-backups)
+independently of SQLite and SDK references: files, embedded payloads, detached cold transcripts, sessions, generations and events.
+Count verified duplicates once; compare with OpenClaw's reader. Refuse before provisioning if ownership, sessions or branches cannot be verified or preserved. Filenames prove no ownership.
 
-Inventory [full backups](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#cold-transcript-backups)
-independently of SQLite and SDK references, including detached cold transcripts.
-Account for every file, embedded payload, session, generation and event. Count
-verified duplicates once; compare with OpenClaw's reader. Before provisioning
-refuse history with unverifiable ownership, sessions or branches, or that cannot be preserved.
-Filenames cannot establish ownership.
+Only stock SDK/Doctor rebuilds supported text and branches in clean stores. Prefer stock historical import when available: stock owns window semantics. [Doctor's importer](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/config/sessions/session-accessor.sqlite-import.ts#L39-L52) accepts transcript mtime, not the full historical window. Proposed Compute alternative:
 
-Rebuild supported text messages in clean stores using the OpenClaw SDK.
-Compare IDs, parents, timestamps, content and active branch; refuse discrepancies.
-Preserve the new identity's [state and client database binding](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
-Exclude device grants, sign-ins, pending deliveries, approvals and schedules.
-Never copy raw databases or replay jobs.
+- Bind the verified canonical source window to the protected packet, pinned version and schema, exact session key and incarnation. For non-derivable clocks, that record is authoritative for historical values only—not wall-clock truth, age, expiry, authorization or grants. Validate bounded typed instants, nullability, writer invariants and independent mirrors; independent samples need not match.
+- In both fresh, exclusively owned offline stores (trial and pre-start destination), Compute atomically restores only `created_at`, `updated_at`, `transcript_updated_at`, `transcript_observed_at`, `row_transcript_json` and `row_transcript_updated_at`. Independently [derive the summary](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/gateway/session-row-transcript-backfill.worker.ts#L145-L190) from canonical active events without consulting the archived cache. Compare with the packet before commit; refuse drift or unavailable proof.
+- Keep a fresh cursor generation. Independently reread without writes: require all original window, entry, clock, graph, SDK and branch comparisons, including IDs, parents, timestamps and content. Refuse unresolved lifecycle attribution; never omit events, reset versions or import source actors.
 
-Require a separate, fresh Agent-owned `ReadWriteOncePod` (RWOP) Gateway claim.
-Exclude competing writers. Limit initial access to the importer and authorized
-administrators, or refuse.
+Keep the new identity's [state and client database binding](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
+Never execute archived SQL/DDL, copy raw databases, write source/live stores, restore grants, sign-ins, deliveries, approvals or schedules, or replay jobs.
 
-Initialize the reserved Sandbox without enrollment or execution. Before enrollment-only
-Gateway start, verify durable receipts for both stores against Agent, archive digest,
-workspace manifest and storage identities. Enroll that instance; recheck its workspace
-receipt and activate the Harness before admitting users. Block competing deployments
-even after revision one is saved, until activation and provisioning succeed.
-Retain failures, partial writes and changed identities for recovery. Never overwrite
-later work. Recover replies from status; report retained resources and enrolled
-Sources. Preserve shared Sources. Isolate and stop failed targets before source restart.
+Require a separate fresh Agent-owned `ReadWriteOncePod` (RWOP) Gateway claim, no competing writers and initial importer/authorized-administrator access only. Otherwise refuse.
+
+Initialize the reserved Sandbox without enrollment or execution. Before enrollment-only Gateway start, verify both durable store receipts against Agent, archive digest, workspace manifest and storage identities. Enroll that instance, recheck its workspace receipt and activate the Harness before admitting users. Block competing deployments through activation and provisioning, even after saving revision one. Retain failures, partial writes and changed identities for recovery; never overwrite later work. Recover replies from status, report retained resources and enrolled Sources, and preserve shared Sources. Isolate and stop failed targets before source restart.
 
 ### Attach: design only
 
@@ -225,25 +179,13 @@ unknown. Detach revokes access but preserves files and service.
 
 ### APIs
 
-`POST /namespaces/:namespaceId/agents/import-preview` accepts the archive,
-name, model and Source IDs. Return preview ID, frozen Source IDs, expiry,
-redacted report, Compute's archive SHA-256, private inventory and its digest
-covering files, option IDs, destinations and actions. `GET /:previewId` repeats
-that unexpired response after reauthorizing actor, Installation and Namespace.
-Never return file contents.
+`POST /namespaces/:namespaceId/agents/import-preview` takes archive, name, model and Source IDs. Return preview ID, frozen Source IDs, expiry, redacted report, Compute's archive SHA-256 and private inventory with digest over files, option IDs, destinations and actions. `GET /:previewId` reauthorizes actor, Installation and Namespace before repeating the unexpired response. Never return contents.
 
-`POST /namespaces/:namespaceId/agents/provision` adds:
+`POST /namespaces/:namespaceId/agents/provision` adds
 `{kind: "gatewayImport", requestId, previewId, inventoryDigest, optionIds, development}`.
-Fingerprint the whole body; reject extra fields. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts),
-authorize and first look up Namespace, actor and request ID. Reauthorize saved
-work: matching fingerprints return its handle even after cleanup; changes conflict.
-Neither reads staging or queues work.
+Reject extra fields; fingerprint the whole body. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts), authorize, then look up Namespace, actor and request ID first. Reauthorize replays: match returns the handle even after cleanup; changes conflict. Neither reads staging nor enqueues.
 
-Only new requests lock unused, unexpired previews. Resolve frozen name,
-Configuration, Dedicated mode and `harnessAuth` server-side. Recheck owner,
-grants, archive digest, image, Sources and policy. Reject changed inputs and
-missing, duplicate or unknown choices. Atomically bind selections, consume
-preview and enqueue. Set a separate job cleanup deadline.
+Only new requests lock unused, unexpired previews. Resolve frozen name, Configuration, Dedicated mode and `harnessAuth` server-side. Recheck owner, grants, archive digest, image, Sources and policy. Reject drift and missing, duplicate or unknown choices. Atomically bind choices, consume preview and enqueue; set a separate job cleanup deadline.
 
 ### IAM
 
@@ -255,29 +197,13 @@ before effects. Audit actor, destination, result and denials without content.
 
 ### Database entities
 
-Persist preview owner, expiry and opaque staging references in PostgreSQL; bind
-the confirmed selection digest to one request. Keep manifests and imported
-contents, including approved instructions, in protected staging, never
-`initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields,
-`workspace_setups` or the bootstrap Secret. Sandbox reads approved files through
-the protected handoff. Only the live destination retains approved copies after
-cleanup. Retain restore status and volume identities. Store an opaque, nonsecret
-Configuration receipt with the exact provisioning effect, not in the public status.
+Persist preview owner, expiry and opaque staging references in PostgreSQL; bind the confirmed selection digest to one request. Keep manifests and contents, including approved instructions, in protected staging, never `initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields, `workspace_setups` or the bootstrap Secret. Sandbox receives approved files by protected handoff; only the live destination retains them after cleanup. Retain restore status and volume identities. Bind the opaque nonsecret Configuration receipt to its provisioning effect, outside public status.
 
 ### Driver contracts
 
-Require the [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts)
-recovery capability for import only. Before consuming a preview, check support.
-Distinguish non-dispatch, reservation without a document send,
-stored and uncertain writes. Bind opaque receipts to operation and persistent
-backend identity. Matching values cannot establish ownership. Absence cannot
-exclude a late write. Only the original sender can confirm a reservation with
-no document send. Its receipt authorizes cleanup only.
+Import alone requires [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts) recovery; check before consuming a preview. Distinguish non-dispatch, reserved but unsent, stored and uncertain writes. Bind opaque receipts to operation and persistent backend identity. Equal values do not prove ownership; absence cannot exclude late writes. Only the original sender attests an unsent reservation, for cleanup only.
 
-After expiry, inspect and clean up only under a live claim. Exclude recorded
-Configurations. The Driver conditionally deletes only the unchanged original. Preserve replacements and
-hold uncertain cases. Status and retry explain expiry, new previews and retained
-Agents. Ordinary provisioning is unchanged.
+After expiry, inspect and clean under a live claim only. Exclude recorded Configurations. Conditionally delete unchanged originals; preserve replacements and hold uncertainty. Status and retry explain expiry, new previews and retained Agents. Ordinary provisioning stays unchanged.
 
 [Compute](../../packages/contracts/src/drivers/compute/index.ts) owns staging and the offline helper,
 isolated from the Gateway and its credentials. Verify image and storage identities,
@@ -313,41 +239,13 @@ verify package versions.
 
 ## Acceptance Criteria
 
-Use disposable k3d (`occ dev up`), PostgreSQL, IAM, TokenService, Kubernetes
-Compute and a matching runtime. All criteria remain open.
+Open criteria: use disposable k3d (`occ dev up`), PostgreSQL, IAM, TokenService, Kubernetes Compute and a matching runtime.
 
-- **AC-1:** Create several sessions, workspace files, a non-default setting
-  and a disposable credential on a real Gateway. Run
-  `openclaw backup create --verify`. Preview and apply with authorization.
-  Compare the report with the saved Configuration. Verify the Source binding
-  and credential absence from Configuration and restored sign-ins. Observe
-  restore completion before first start. Verify histories and workspace across Pod
-  replacement. With a test credential, continue an imported conversation and
-  verify the model reply. Record missing model proof separately.
-- **AC-2:** Compare a current and a real older backup in the selected image.
-  Show both versions and the remedy for a mismatch. Test a changed image,
-  corrupt archive, unsupported layout, wrong Namespace and revoked grant.
-  Include a real full backup with a detached cold transcript absent from the
-  captured database. Refuse it if Compute cannot preserve the history, even
-  when the database and SDK agree. Verify explicit refusals, audited denials and no new Agent
-  or Gateway start. Interrupt restore and verify that no other deployment can
-  start the Agent on incomplete state.
-- **AC-3:** Apply from a fresh CLI. Lose the reply; replay after cleanup.
-  Expect one handle and Agent. Refuse changed choices and expired unused
-  previews. Interrupt restore; verify no start on partial state. Stall enrollment;
-  verify no channel traffic or competing deployment through activation. Expire
-  an unsent create, lose a write reply and interrupt cleanup. Verify recovery
-  without late deployment. Preserve recorded, changed and replaced documents.
-- **AC-5:** Verify file bytes for a nested document and approved startup file
-  in the real Harness. Keep unapproved instructions and hooks absent. Reject
-  changed approval digests; preserve later edits on retry. Refuse unsupported
-  Sandboxes before upload and changed destinations before queuing. Verify an
-  instruction marker stays absent from PostgreSQL work and setup rows, backups
-  and Secrets.
-- **AC-6:** Check mounts and quota during verification and extraction. Observe the
-  original Pod mount the pinned backing; deny replacements and post-retirement
-  publishes. Interrupt each stage and restart the worker. Verify timeout disposal,
-  no readable copies after cleanup and audited failures.
+- **AC-1:** Back up several sessions, workspace files, a non-default setting and disposable credential on a real Gateway with `openclaw backup create --verify`. Authorize preview and apply. Compare report with saved Configuration; verify Source binding and credential absence from Configuration and restored sign-ins. Observe pre-start restore completion and history/workspace continuity across Pod replacement. Continue an imported conversation with a test credential; verify the model reply. Record missing model proof separately.
+- **AC-2:** Compare current and real older backups in-image; show both versions and mismatch remedy. Exercise changed image, corrupt archive, unsupported layout, wrong Namespace and revoked grant. Include a real full backup with detached cold history absent from SQLite; refuse unpreservable history despite database/SDK agreement. Require explicit refusals, audited denials, no new Agent or Gateway start. Interrupt restore; no competing deployment may start incomplete state.
+- **AC-3:** Apply from a fresh CLI; lose the reply and replay after cleanup: one handle and Agent. Refuse changed choices and expired unused previews. Interrupt restore: no partial start. Stall enrollment: no channel traffic or competing deployment through activation. Expire an unsent create, lose a write reply and interrupt cleanup; recover without late deployment. Preserve recorded, changed and replaced documents.
+- **AC-5:** Verify nested document and approved startup bytes in the real Harness; exclude unapproved instructions and hooks. Reject changed approval digests; preserve later edits on retry. Refuse unsupported Sandboxes before upload and changed destinations before queuing. Check instruction marker absence from PostgreSQL work/setup rows, backups and Secrets.
+- **AC-6:** Verify mounts and quota during verification/extraction. Observe the original Pod mounting pinned backing; deny replacements and post-retirement publishes. Interrupt each stage and restart the worker. Verify timeout disposal, no readable copies after cleanup and audited failures.
 - **AC-4 (future Attach):** On disposable macOS and Linux, pair, inspect, restart
   and detach. Refuse second owners and commands after revocation. Preserve
   the original service and files.
@@ -371,5 +269,4 @@ Compute and a matching runtime. All criteria remain open.
 
 ## Delivery and verification
 
-Prove conversion before apply. Record commands, redacted results and gaps per
-change. Qualify Attach separately.
+Prove conversion before Apply; record commands, redacted results and gaps per change. Qualify Attach separately.
