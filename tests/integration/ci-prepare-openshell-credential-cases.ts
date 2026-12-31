@@ -24,14 +24,13 @@ function credentialEnv(credentials: Credentials): NodeJS.ProcessEnv {
 }
 
 function runOpenShellLane(
-  selection: { lane: string; file?: string | undefined },
+  selection: { lane: string; file?: string | undefined; testName?: string },
   statePath: string,
   env: NodeJS.ProcessEnv,
 ) {
-  const file = "file" in selection ? `, file: ${JSON.stringify(selection.file)}` : "";
   return runProgram(
     `const { prepareLane } = await import(process.argv[1]);
-     await prepareLane({ lane: ${JSON.stringify(selection.lane)}, statePath: process.argv[2]${file} });`,
+     await prepareLane({ ...${JSON.stringify(selection)}, statePath: process.argv[2] });`,
     statePath,
     { ...process.env, GITHUB_ENV: "", GITHUB_OUTPUT: "", ...env },
     10_000,
@@ -159,6 +158,31 @@ export function registerOpenShellCredentialCases() {
     const missingKey = /Missing required CI input\(s\): OPENAI_API_KEY/;
     const missingPat = /Missing required CI input\(s\): CODEX_ACCESS_TOKEN/;
     const requiresCodex = /requires OCC_TEST_OPENSHELL_HARNESS=codex/;
+    // An exact registered backup can advance to ordinary image admission without
+    // model inputs. The installer, a whole file or an unknown title cannot.
+    const backupFile = "tests/integration/dev-up-openshell-k3d-real.test.mjs";
+    for (const [testName, expected] of [
+      ["Gateway import checks a relative backup path and cleans up after cancellation", admitted],
+      ["Gateway workspace review lists metadata offline without selecting files", admitted],
+      ["Gateway Source enrollment checks access, consent and replay", missingKey],
+      ["dev-up installs the pinned OpenShell profile in its owned k3d cluster", missingKey],
+      ["unknown backup title", missingKey],
+      [undefined, missingKey],
+    ] as const) {
+      const statePath = join(root, "named-backup.json");
+      const result = await runOpenShellLane(
+        { lane: "openshell", file: backupFile, ...(testName ? { testName } : {}) },
+        statePath,
+        {
+          ...credentialEnv(noCredentials),
+          OCC_TEST_OPENAI_MODEL: "",
+          OCC_TEST_KUBERNETES_GATEWAY_IMAGE: mutableImage,
+        },
+      );
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, expected);
+      await assert.rejects(stat(statePath), { code: "ENOENT" });
+    }
     const cases: AdmissionCase[] = [
       ["codex", patAndKey, admitted],
       ["codex", patOnly, missingKey],

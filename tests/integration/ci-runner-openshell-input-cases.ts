@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { stripUnusedOpenShellModelInputs } from "../../scripts/ci/openshell-model-inputs.ts";
 import { isRecord } from "../../scripts/ci/records.ts";
 import type openShellLane from "../../scripts/ci/test-suites/openshell.json";
 import { loadTestSuites } from "../../scripts/ci/test-suites.ts";
@@ -581,12 +582,35 @@ export function registerOpenShellSelectionCases() {
     const lane = await readOpenShellLane();
     const file = lane.files.find(({ path }) => path === browserFile);
     assert.ok(file);
-    const testName = file.expectedTests[0];
-    assert.ok(testName);
-    for (const [name, endpoint] of [
-      ["custom", "https://provider.example.invalid/v1"],
-      ["public", "https://api.openai.com/v1"],
-      ["unset", undefined],
+    const installer = file.expectedTests[0];
+    assert.ok(installer);
+    // The import case must be independently selectable. A nested test never
+    // reaches the missing-CLI guard when selected without its parent.
+    const gateway = "Gateway import checks full and config-only backups without creating resources";
+    // Empty exports are present in a real child environment, unlike deleted keys.
+    const modelEnv = {
+      OPENAI_API_KEY: "",
+      OPENAI_API_KEY_FILE: "",
+      CODEX_ACCESS_TOKEN: "",
+      CODEX_ACCESS_TOKEN_FILE: "",
+      OCC_TEST_OPENAI_MODEL: "",
+    };
+    for (const selection of [gateway, installer, undefined]) {
+      const env = { ...modelEnv, OCC_TEST_DEV_UP_OPENSHELL_REAL: "1" };
+      stripUnusedOpenShellModelInputs(env, "openshell", browserFile, selection);
+      assert.deepEqual(
+        env,
+        selection === gateway
+          ? { OCC_TEST_DEV_UP_OPENSHELL_REAL: "1" }
+          : { ...modelEnv, OCC_TEST_DEV_UP_OPENSHELL_REAL: "1" },
+      );
+    }
+    for (const [name, endpoint, testName] of [
+      ["custom", "https://provider.example.invalid/v1", installer],
+      ["public", "https://api.openai.com/v1", installer],
+      ["unset", undefined, installer],
+      ["gateway", undefined, gateway],
+      ["backup-only", undefined, gateway],
     ] as const) {
       await t.test(name, async (t) => {
         const root = await fixture(t);
@@ -595,7 +619,7 @@ export function registerOpenShellSelectionCases() {
         await copyBrowserFixture(root);
         await writeRunnerManifest(root, {
           lanes: {
-            browser: {
+            [name === "backup-only" ? "openshell" : "browser"]: {
               env: lane.env,
               requiredEnv: lane.requiredEnv,
               optionalEnv: lane.optionalEnv,
@@ -605,16 +629,25 @@ export function registerOpenShellSelectionCases() {
         });
         const result = runRunnerSync(
           [
-            ...laneArgs(root, "browser", "state/browser.jsonl", "results/browser.json"),
+            ...laneArgs(
+              root,
+              name === "backup-only" ? "openshell" : "browser",
+              "state/browser.jsonl",
+              "results/browser.json",
+            ),
             "--file",
             file.path,
             "--test-name",
             testName,
           ],
           {
-            CODEX_ACCESS_TOKEN: "synthetic-browser-pat",
-            OPENAI_API_KEY: "synthetic-browser-api-key",
-            OCC_TEST_OPENAI_MODEL: "synthetic-browser-model",
+            ...(name === "backup-only"
+              ? modelEnv
+              : {
+                  CODEX_ACCESS_TOKEN: "synthetic-browser-pat",
+                  OPENAI_API_KEY: "synthetic-browser-api-key",
+                  OCC_TEST_OPENAI_MODEL: "synthetic-browser-model",
+                }),
             OCC_TEST_OPENSHELL_MODEL_BASE_URL: endpoint,
             OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE: "",
           },

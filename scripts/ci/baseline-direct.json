@@ -11,6 +11,33 @@
   "internal/devtls/issuer_test.go": {
     "scenario": "network/change-routing"
   },
+  "internal/occcli/agent_import_apply_refusal_test.go": {
+    "scenario": "agent/recover"
+  },
+  "internal/occcli/agent_import_archive_test.go": {
+    "scenario": "agent/recover"
+  },
+  "internal/occcli/agent_import_consent_test.go": {
+    "scenario": "agent/recover"
+  },
+  "internal/occcli/agent_import_includes_test.go": {
+    "scenario": "agent/recover"
+  },
+  "internal/occcli/agent_import_remote_test.go": {
+    "scenario": "agent/recover"
+  },
+  "internal/occcli/agent_import_snapshot_stock_test.go": {
+    "scenario": "agent/recover"
+  },
+  "internal/occcli/agent_import_source_test.go": {
+    "scenario": "credentials/manage-source"
+  },
+  "internal/occcli/agent_import_test.go": {
+    "scenario": "agent/recover"
+  },
+  "internal/occcli/agent_import_workspace_test.go": {
+    "scenario": "agent/recover"
+  },
   "internal/occcli/agent_logs_follow_tail_test.go": {
     "scenario": "agent/diagnose"
   },

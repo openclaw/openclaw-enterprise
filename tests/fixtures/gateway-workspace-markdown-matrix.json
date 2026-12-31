@@ -1,0 +1,735 @@
+[
+  {
+    "id": "aside-nested",
+    "text": "0<x && elapsed > timeout (see queue notes (section 2)).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "aside-plain",
+    "text": "0<x && elapsed > timeout (see queue notes).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "aside-quoted",
+    "text": "0<x && elapsed > timeout (\"queue notes\" before retry).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "aside-strong",
+    "text": "0<x && elapsed > timeout (Check **disk**).\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "aside-unclosed",
+    "text": "0<x && elapsed > timeout (see queue notes (section 2).\n",
+    "expect": "omit"
+  },
+  {
+    "id": "bullet-combined",
+    "text": "0<x && elapsed > timeout\n+ Check *__disk__*.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-crlf",
+    "text": "0<x && elapsed > timeout\r\n\t+ Check *disk*; then retry.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-first",
+    "text": "0<x && elapsed > timeout\n- *Disk* or **queue**.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "bullet-inline",
+    "text": "0<x && elapsed > timeout\n- Check *disk*\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-link-emphasis",
+    "text": "0<x && elapsed > timeout\n- Check *[disk](notes.md)*.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-link",
+    "text": "0<x && elapsed > timeout\n- Check [disk](notes.md) and _queue_.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "bullet-mixed",
+    "text": "0<x && elapsed > timeout\n* Check **disk**, then *queue*.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-quote",
+    "text": "0<x && elapsed > timeout\n+ > Check **disk**.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "bullet-quoted-line",
+    "text": "0<x && elapsed > timeout\n- > Retry once\n",
+    "expect": "copy"
+  },
+  {
+    "id": "bullet-strong",
+    "text": "0<x && elapsed > timeout\n+ Check **disk**.\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-triple",
+    "text": "0<x && elapsed > timeout\n  * Check ***disk***!\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "bullet-underscore",
+    "text": "0<x && elapsed > timeout\n- Check __disk__ and _queue_.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "bullet-word",
+    "text": "0<x && elapsed > timeout\n- Retry the queue now.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "call-gap",
+    "text": "0<x && elapsed > timeout\n- max (base - 1, drift) *\n",
+    "expect": "omit"
+  },
+  {
+    "id": "call-missing",
+    "text": "0<x && elapsed > max (base,) (see queue notes).\n",
+    "expect": "omit"
+  },
+  {
+    "id": "call",
+    "text": "0<x && elapsed > timeout\n- max (base - 1, drift) * 2.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "compound",
+    "text": "low<sample || rate >= max (base, drift) * 2 (during peak hours).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "dangling-adjacent-word",
+    "text": "0<x && elapsed > timeout\n- factor *disk +\n",
+    "expect": "omit"
+  },
+  {
+    "id": "dangling-before-list",
+    "text": "0<x && elapsed > timeout +\n- **Action:** Retry\n",
+    "expect": "omit"
+  },
+  {
+    "id": "dangling-identifier",
+    "text": "0<x && elapsed > timeout\n- _offset +\n",
+    "expect": "omit"
+  },
+  {
+    "id": "dangling-number",
+    "text": "0<x && elapsed > timeout\n- 2 *\n",
+    "expect": "omit"
+  },
+  {
+    "id": "detached-multispan",
+    "text": "0<x && elapsed > timeout (Check *disk*, then **queue**).\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "group-missing",
+    "text": "0<x && elapsed > timeout\n+ (2 * ).\n",
+    "expect": "omit"
+  },
+  {
+    "id": "group-open",
+    "text": "0<x && (elapsed > timeout\n- Check *disk*)\n",
+    "expect": "omit"
+  },
+  {
+    "id": "group",
+    "text": "0<x && elapsed > timeout\n+ (2 * factor).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "invalid-number",
+    "text": "0<x && elapsed > timeout\n- .25E-.\n",
+    "expect": "omit"
+  },
+  {
+    "id": "malformed-strong",
+    "text": "0<x && elapsed > timeout\n- factor **\n",
+    "expect": "omit"
+  },
+  {
+    "id": "markup-after-aside",
+    "text": "0<x && elapsed > timeout (Check **disk**). Later: <details open>.\n",
+    "expect": "omit"
+  },
+  {
+    "id": "markup-after-bullet",
+    "text": "0<x && elapsed > timeout\n- Check *disk*, then <details open>.\n",
+    "expect": "omit"
+  },
+  {
+    "id": "markup-before",
+    "text": "<details open>\n0<x && elapsed > timeout\n- Check *disk*\n",
+    "expect": "omit"
+  },
+  {
+    "id": "markup-in-aside",
+    "text": "0<x && elapsed > timeout (see notes in <details open>).\n",
+    "expect": "omit"
+  },
+  {
+    "id": "math-spaced",
+    "text": "0<x && elapsed > timeout\n- factor * disk / (2 + drift).\n",
+    "expect": "copy"
+  },
+  {
+    "id": "new-markup",
+    "text": "0<x && elapsed > timeout\n- **Retry** the service: <input @change=\"refresh\">\n",
+    "expect": "omit"
+  },
+  {
+    "id": "no-left-operand",
+    "text": "<x && elapsed > timeout\n- Check *disk*\n",
+    "expect": "omit"
+  },
+  {
+    "id": "numeric",
+    "text": "0<x && elapsed > timeout\n- 2 * factor.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "ordered",
+    "text": "0<x && elapsed > timeout\n1. Check **disk**.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "plain",
+    "text": "0<x && elapsed > timeout. Check *disk* before retrying.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "punctuation",
+    "text": "0<x && elapsed > timeout\n- Check status: (*disk*), then queue.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "quote-first",
+    "text": "0<x && elapsed > timeout\n- “Check disk,” then retry.\n",
+    "expect": "copy"
+  },
+  {
+    "id": "setext-arithmetic",
+    "text": "0<x && y>10\n- -2",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-atx",
+    "text": "# 0<x && y>10\n--",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-blank",
+    "text": "0<x && y>10 +\n\n-\n  2",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-code-end",
+    "text": "    Measure 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-code-wrap",
+    "text": "0<x && y>10 +\n\t2",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-dangling",
+    "text": "0<x && y>10 +\n-\n  2",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-definition-prose",
+    "text": "Notes\n[limit]: notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-definition",
+    "text": "[limit]: notes.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-double-eof",
+    "text": "0<x && y>10\n--",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-equals-indent",
+    "text": "0<x && y>10\n    ==",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-equals",
+    "text": "0<x && y>10\n   =\t",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-fence",
+    "text": "0<x && y>10\n--\n~~~\nnotes\n~~~",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-hyphen-indent",
+    "text": "0<x && y>10\n\t---",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-list-body",
+    "text": "1. 0<x && y>10\n   --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-list-lazy",
+    "text": "1. 0<x && y>10\n--",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-markup",
+    "text": "0<x && y>10\n--\n\n<details open>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-quote-exit",
+    "text": "> 0<x && y>10 +\n--\n  2",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-quote",
+    "text": ">> 0<x && y>10\r\n> >    -- \t\r\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-single",
+    "text": "0<x && y>10\n-\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-table-body",
+    "text": "A | B\n--- | ---\n0<x && y>10\n--",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "setext-table-divider",
+    "text": "0<x \\|\\| y>10 |\n--",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "setext-thematic",
+    "text": "0<x && y>10\n- - -",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-blank",
+    "text": "10. Limits\n\n    0<x && y>10\n    --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-code-heading",
+    "text": "10. Limits\n\n        # Limit 12\n        <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-code-list",
+    "text": "10. Limits\n\n        1. Limit 12\n        <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-code-quote",
+    "text": "10. Limits\n\n        > Limit 12\n        <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-code",
+    "text": "10. Limits\n\n        0<x && y>10\n        --",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-dangling",
+    "text": "10. Limits\n\n    0<x && y>10 +\n    --\n    2",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-heading",
+    "text": "10. Limits\n\n    # Limit 12\n    <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-item-lazy",
+    "text": "10. Limits\ncontinued here\n\n    0<x && y>10\n    --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-markup",
+    "text": "10. Limits\n\n    0<x && y>10\n    --\n\n<details open>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-nested",
+    "text": "10. Outer\n    - Inner\n\n      0<x && y>10\n      --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-outer",
+    "text": "10. Outer\n    - Inner\n\n    0<x && y>10\n    --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-quote",
+    "text": "10. Limits\n\n    > Limit 12\n    <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "wide-quoted-blank",
+    "text": "> 10. Limits\r\n>\r\n>     0<x && y>10\r\n>     --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-replaced",
+    "text": "10. Outer\n\n- New\n\n      0<x && y>10\n      --",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "wide-tab",
+    "text": "10.\tLimits\r\n\r\n\t0<x && y>10\r\n\t--",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "xref-angle-escape",
+    "text": "[r]: <./a\\>b> (route)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-angle-no-gap",
+    "text": "[r]: <./r>(route)\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-balanced",
+    "text": "[limit]: notes(v2).md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-bare-escape",
+    "text": "[r]: drafts\\(notes.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-bare-greater",
+    "text": "[r]: docs/a>b.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-code",
+    "text": "    [r]: notes(v2).md\n    <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-double-title",
+    "text": "[r]: docs.md \"say \\\"go\\\" now\"\n    Limit 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-first-bullet",
+    "text": "Notes\n- [limit]: notes.md\n  <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-first-ordered",
+    "text": "1. [limit]: notes.md\n   <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-in-paragraph",
+    "text": "- Notes\n  [limit]: notes(v2).md\n  <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-label-blank",
+    "text": "[ \t ]: notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "xref-label-limit",
+    "text": "[𝔸éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\\]]: notes.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "xref-label-over",
+    "text": "[éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\\]]: notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "xref-label-unescaped",
+    "text": "[a[b]]: notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-nested",
+    "text": "[r]: docs(a(b)c).md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-paren-title",
+    "text": "[a\\[b]: notes.md\t(see \\) here)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-quote",
+    "text": "> - [r]: notes(v3).md\n>   <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-raw",
+    "text": "[r]: <details open> (route)\n<x && y>10",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "xref-single-title",
+    "text": "[r]: docs.md 'it\\'s ready'\n    Limit 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-trailing",
+    "text": "[r]: docs.md (title) trailing\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-unbalanced",
+    "text": "[r]: notes(v2.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "xref-unclosed-title",
+    "text": "[r]: docs.md (see notes\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zctx-empty-closed",
+    "text": "10.\n\n    0<x && y>10\n    --",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zctx-empty-first",
+    "text": "10.\n    0<x && y>10\n    --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zctx-interrupt-one",
+    "text": "Notes\n1.  Limits\n\n    0<x && y>10\n    --",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zctx-no-interrupt",
+    "text": "Notes\n10. Limits\n\n    0<x && y>10\n    --",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-count",
+    "text": "0<x && y>10 +\n- 12 reports remain",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-dangling",
+    "text": "0<x && y>10\n* 25 %",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-factor",
+    "text": "0<x && y>10\n* 20% 3 /",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-fold",
+    "text": "0<x && y>10\n* 25%\n  2 *",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-open",
+    "text": "0<x && y>10 +\n- 50%",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-percent",
+    "text": "0<x && y>10\n* 50%",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-prose",
+    "text": "1<sample || rate>12\n+ 12.5% of capacity",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-bullet-quote",
+    "text": "> 1<sample || rate>=12\r\n>   -\t.5%",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-bullet-raw",
+    "text": "0<x && y>10\n* 50%\n\n<details open>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zmd-ref-angle-title",
+    "text": "[limit]:\n  <./note x> \"route\"\n    Limit 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-blank",
+    "text": "[limit]:\n\n  notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-code",
+    "text": "    [limit]:\n    notes.md\n    <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-destination",
+    "text": "[limit]:\n  notes.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-malformed",
+    "text": "[limit]:\n  notes(v2.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-paragraph",
+    "text": "Notes continue\n[limit]:\n  notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-quote-exit",
+    "text": "> [limit]:\n  notes.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-quoted-item",
+    "text": "> - [a\\[b]:\r\n>   docs(a(b)c).md\r\n>   <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-sibling",
+    "text": "- [r]:\n- notes.md\n  <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-title-invalid",
+    "text": "[r]:\n  docs.md\n  (route here\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-title-split",
+    "text": "[r]:\n  notes.md\n  (route)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "zmd-ref-title",
+    "text": "[r]: docs.md\n  (route)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  }
+]
