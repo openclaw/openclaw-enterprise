@@ -58,7 +58,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     suiteRunning?: boolean;
     finishedLane?: { startedAgo: number; step: Record<string, unknown> };
     headSha?: string;
-    conclusion?: "success" | "failure";
+    conclusion?: "success" | "failure" | "cancelled";
     split?: boolean;
     id?: number;
     event?: string;
@@ -1080,19 +1080,179 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     };
     return { calls, github };
   };
-  await t.test("an incomplete list of admission markers cannot authorize a run", async () => {
-    // The visible marker is valid, but an unseen marker could affect admission.
-    const { calls, github } = simulateMarkerPages({ [markers]: [shortAdmission, shortAdmission] });
-    await assert.rejects(validateFullIntegrationPreflight({ env, github }), {
-      message:
-        "Full Integration schedule could not verify admission metadata (admission-markers: incomplete-artifact-list).",
+  await t.test("short admission pages require independent schedule history", async (t) => {
+    const now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const previous = await markerHistory({
+      path: "/actions/runs/99/attempts/1",
+      repository: env.GITHUB_REPOSITORY,
+      token: env.GITHUB_TOKEN,
     });
-    assert.deepEqual(calls, [
-      "/git/ref/heads/main",
-      markers,
-      markers,
-      "/actions/runs/99/attempts/1",
-    ]);
+    assert.ok("event" in previous);
+    const old = { ...previous, created_at: earlier(102) };
+    const current = {
+      ...old,
+      id: Number(env.GITHUB_RUN_ID),
+      workflow_id: 380151323,
+      created_at: earlier(1),
+      updated_at: earlier(0),
+      status: "in_progress",
+      conclusion: null,
+    };
+    // Serve only the requested workflow and UTC creation dates. A run created
+    // weeks ago can still occupy a runner or finish during this hour.
+    const withSchedules = (
+      runs: (typeof current | typeof old)[],
+      page = shortAdmission,
+      fallback?: GithubReader,
+    ): GithubReader => {
+      const { github } = simulateMarkerPages({ [markers]: [page, page] });
+      return async (request) => {
+        const { path } = request;
+        if (path.startsWith("/actions/artifacts?")) {
+          return github(request);
+        }
+        if (!path.includes("event=schedule")) {
+          return (fallback ?? github)(request);
+        }
+        const query = new URLSearchParams(path.split("?")[1]);
+        assert.equal(query.get("branch"), "main");
+        const [first, last] = (query.get("created") ?? "").replace(/^>=/, "").split("..");
+        assert.ok(first);
+        const selected = runs.filter((run) => {
+          const date = run.created_at.slice(0, 10);
+          return (
+            path.startsWith(`/actions/workflows/${run.workflow_id}/runs?`) &&
+            first <= date &&
+            (!last || date <= last)
+          );
+        });
+        const size = Number(query.get("per_page"));
+        const offset = (Number(query.get("page")) - 1) * size;
+        return {
+          total_count: selected.length,
+          workflow_runs: selected.slice(offset, offset + size),
+        };
+      };
+    };
+    const empty = { artifacts: [], total_count: 1 };
+    const check = (github: GithubReader) => validateFullIntegrationPreflight({ env, github });
+    await t.test("old or missing receipts allow a verified idle schedule", async () => {
+      assert.deepEqual(await check(withSchedules([current, old])), admitted);
+      assert.deepEqual(await check(withSchedules([current, old], empty)), admitted);
+      const cancelled = previousRun({ startedAgo: 100, finishedAgo: 80, conclusion: "cancelled" });
+      const expired = withSchedules([current, { ...old, conclusion: "cancelled" }]);
+      assert.deepEqual(
+        await check((request) =>
+          request.path.startsWith("/actions/runs/99/") ? cancelled(request) : expired(request),
+        ),
+        admitted,
+      );
+    });
+    await t.test(
+      "an active run on a later page of the old schedule still blocks setup",
+      async (t) => {
+        t.mock.method(Date, "now", () => Date.parse("2026-12-22T03:30:00Z"));
+        const tick = { ...current, created_at: earlier(1), updated_at: earlier(0) };
+        // Twelve days at the old cadence exceed the single-search limit.
+        const history = Array.from({ length: 12 * 96 }, (_, i) => ({
+          ...old,
+          id: 1000 + i,
+          created_at: earlier(23 * 24 * 60 + i * 15),
+          updated_at: earlier(23 * 24 * 60 + i * 15 - 5),
+        }));
+        assert.deepEqual(await check(withSchedules([tick, ...history], empty)), admitted);
+        const oldest = history.pop();
+        assert.ok(oldest);
+        const active = { ...oldest, status: "in_progress", conclusion: null };
+        await assert.rejects(
+          check(withSchedules([tick, ...history, active], empty)),
+          /schedule-history: invalid-metadata/,
+        );
+      },
+    );
+    await t.test("a missing or inconsistent run cannot authorize a start", async () => {
+      await assert.rejects(check(withSchedules([], empty)), /schedule-history: invalid-metadata/);
+      for (const runs of [
+        [old],
+        [current],
+        [current, old, old],
+        [{ ...current, head_sha: "b".repeat(40) }, old],
+        [{ ...current, run_attempt: 2 }, old],
+        [{ ...current, head_repository: { id: 42 } }, old],
+      ]) {
+        await assert.rejects(check(withSchedules(runs)), /schedule-history: invalid-metadata/);
+      }
+    });
+    await t.test("a partial run index cannot replace a partial receipt list", async () => {
+      const complete = withSchedules([current, old]);
+      const truncated: GithubReader = (request) =>
+        request.path.startsWith(requestsIndex) && request.path.includes("event=schedule")
+          ? Promise.resolve({ total_count: 2, workflow_runs: [current] })
+          : complete(request);
+      await assert.rejects(check(truncated), /schedule-history: invalid-metadata/);
+    });
+    await t.test("an unseen active or recently finished run blocks admission", async () => {
+      const hidden = { ...old, id: 88, created_at: earlier(34 * 24 * 60), updated_at: earlier(5) };
+      for (const run of [
+        hidden,
+        { ...hidden, status: "in_progress", conclusion: null },
+        { ...hidden, workflow_id: current.workflow_id },
+      ]) {
+        await assert.rejects(
+          check(withSchedules([current, old, run])),
+          /schedule-history: invalid-metadata/,
+        );
+      }
+    });
+    await t.test("the first hour of a UTC day includes runs created after midnight", async (t) => {
+      t.mock.method(Date, "now", () => Date.parse("2026-12-22T00:30:00Z"));
+      const tick = { ...current, created_at: earlier(1), updated_at: earlier(0) };
+      const recent = { ...old, created_at: earlier(20), updated_at: earlier(5) };
+      await assert.rejects(
+        check(withSchedules([tick, recent], empty)),
+        /schedule-history: invalid-metadata/,
+      );
+    });
+    await t.test("manual work and a changed main still prevent setup", async () => {
+      const active = manualHistory([approved, preflight, job(matrixName, 6, null, null)]);
+      assert.deepEqual(
+        await check(withSchedules([current], empty, active)),
+        skipped("active-full"),
+      );
+      const moved = fixtures([sha, sha, "b".repeat(40)]);
+      assert.deepEqual(
+        await check(withSchedules([current], empty, moved.github)),
+        skipped("stale-event"),
+      );
+      assert.ok(moved.calls.includes("/environments/integration-main/deployment-branch-policies"));
+    });
+    await t.test(
+      "a cancelled manual run keeps its confirmed admission before any lane starts",
+      async () => {
+        const confirmation = job("Confirm full admission marker", 8, 8);
+        const cancelled = (steps: object[]) =>
+          manualHistory([approved, { ...job("Execute / Dispatch Preflight", 9, 8), steps }], {
+            active: false,
+            finishedAgo: 7,
+            result: { conclusion: "cancelled" },
+          });
+        const manual = cancelled([confirmation]);
+        const visible = {
+          ...originalMarker,
+          created_at: earlier(8),
+          workflow_run: { ...originalMarker.workflow_run, id: 97 },
+        };
+        const page = { total_count: 1, artifacts: [visible] };
+        assert.deepEqual(await check(withSchedules([current], page, manual)), skipped("cooldown"));
+        assert.deepEqual(await check(withSchedules([current], empty, manual)), skipped("cooldown"));
+        const skippedStep = { ...confirmation, conclusion: "skipped" };
+        assert.deepEqual(
+          await check(withSchedules([current], empty, cancelled([skippedStep]))),
+          admitted,
+        );
+      },
+    );
   });
   await t.test(
     "stable short admission pages skip only with independently verified active work",
@@ -1143,12 +1303,10 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
         ...jobRows,
         { ...runningJob, status: "completed", conclusion: "failure", completed_at: run.updated_at },
       ];
-      const empty = { ...page, artifacts: [] };
       const changed = { ...page, artifacts: [originalMarker, { ...marker, id: 200 }] };
       const cases: [string, Record<string, unknown[]>, string?][] = [
         ["a short page changes a marker", { [markers]: [page, changed] }],
         ["the declared total changes", { [markers]: [page, { ...page, total_count: 4 }] }],
-        ["no marker is visible", { [markers]: [empty, empty] }],
         [
           "two rows disagree about the same job",
           { [jobList]: [{ jobs: conflictingJobs, total_count: conflictingJobs.length }] },

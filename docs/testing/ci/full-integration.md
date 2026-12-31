@@ -24,8 +24,16 @@ or the cooldown still applies. Automatic starts must be at least 60 minutes
 apart and at least 15 minutes after the previous run finishes.
 
 The workflow checks eligibility before and after it enters the queue. It must
-confirm the admission receipt before setup. Unverifiable admission metadata
-fails the check. A successful preflight alone can mean the workflow skipped tests.
+confirm the admission receipt before setup. A successful preflight can mean
+the workflow skipped tests.
+
+If GitHub lists fewer receipts than it reports, preflight reads the list again.
+If both lists match and remain incomplete, a new start requires complete schedule
+history from QA Matrix Requests and the retired Full Integration workflow.
+Preflight must find the current run. Every other scheduled run in those workflows,
+including Quality, must have finished at least 60 minutes earlier. Preflight still
+checks manual runs, earlier pushes and environment policy. Missing or conflicting
+evidence fails the check before setup.
 
 On `main`, replace the default `lane=advisory` with one supported Full Integration
 lane or `all`. Leave `paths` and `test_file` blank. The workflow rejects mixed
