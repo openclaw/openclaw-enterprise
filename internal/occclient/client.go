@@ -64,6 +64,21 @@ func (client *Client) GetNamespace(namespaceID string) (any, error) {
 	return client.get("namespaces", namespaceID)
 }
 
+// GetNamespaceAgentCapabilities reads Agent creation capabilities without Installation read access.
+func (client *Client) GetNamespaceAgentCapabilities(namespaceID string) (any, error) {
+	return client.get("namespaces", namespaceID, "agent-capabilities")
+}
+
+// CheckGatewayImportVersion queues a metadata-only package check.
+func (client *Client) CheckGatewayImportVersion(namespaceID, requestID, backupVersion string) (any, error) {
+	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents", "import-version-checks"}, map[string]any{"requestId": requestID, "backupVersion": backupVersion})
+}
+
+// GetGatewayImportVersion reads the initiating actor's package check.
+func (client *Client) GetGatewayImportVersion(namespaceID, checkID string) (any, error) {
+	return client.get("namespaces", namespaceID, "agents", "import-version-checks", checkID)
+}
+
 // DeleteNamespace begins deletion of an empty Namespace.
 func (client *Client) DeleteNamespace(namespaceID string) (any, error) {
 	return client.send(http.MethodDelete, []string{"namespaces", namespaceID}, nil)
@@ -230,6 +245,11 @@ func (client *Client) DeletePreset(namespaceID, presetID string) error {
 	return client.sendEmpty(http.MethodDelete, []string{"namespaces", namespaceID, "presets", presetID})
 }
 
+// ListUsableConnectionTemplates checks Source-create authority on this Namespace.
+func (client *Client) ListUsableConnectionTemplates(namespaceID string) (any, error) {
+	return client.get("namespaces", namespaceID, "connection-templates")
+}
+
 // CreateCredentialSource registers a static credential with the selected TokenService.
 func (client *Client) CreateCredentialSource(namespaceID string, body jsontext.Value) (any, error) {
 	return client.send(
@@ -293,6 +313,11 @@ func (client *Client) DeleteCredentialSource(namespaceID, sourceID string) error
 		http.MethodDelete,
 		[]string{"namespaces", namespaceID, "credential-sources", sourceID},
 	)
+}
+
+// ValidateAgentCreate checks an unsaved draft, including any selected model Source.
+func (client *Client) ValidateAgentCreate(namespaceID string, body jsontext.Value) error {
+	return client.expectNoContent(http.MethodPost, []string{"namespaces", namespaceID, "agents", "validate"}, body)
 }
 
 // CreateAgent creates an Agent in a Namespace.

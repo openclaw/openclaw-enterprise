@@ -1,5 +1,8 @@
+import { retainedProvisioningRoles } from "../helpers/default-users-iam.ts";
+import { withProvisioningLifecycle } from "./postgres-agent-provisioning-transport-fixture.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import {
   AgentProvisioningResponse,
@@ -18,12 +21,15 @@ import {
   type ProvisionAgentBody,
 } from "../../packages/contracts/src/index.ts";
 import {
+  PostgresWorkQueue,
+  WorkClaimLostError,
   type AgentProvisioningProgress,
   type AgentProvisioningRecord,
   type ControllerWorkState,
   type ProvisioningPendingEffect,
   type WorkClaim,
 } from "../../packages/occ/src/index.ts";
+import { asRecord } from "../../packages/utils/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -119,7 +125,7 @@ const missingCodexPluginCatalog =
   "No Plugin Driver is enabled for the codex Harness. Remove the Agent's plugins or enable its catalog.";
 
 // These requests need the real Sandbox and Proxy pair. Admission ends before runtime creation.
-async function openShellDelivery(context: TestContext, userNamespaces: boolean) {
+export async function openShellDelivery(context: TestContext, userNamespaces: boolean) {
   const installation = buildSandboxInstallation();
   Object.assign(installation.drivers, {
     token_service: { id: "occ", configuration: {} },
@@ -432,6 +438,113 @@ export function registerProvisioningDependencyCases({
         jobs: 0,
         agents: 0,
       });
+    },
+  );
+
+  async function gatewayCheckFixture(context: TestContext) {
+    const openShell = await openShellDelivery(context, true);
+    const fixture = await createFixture(context, {
+      openShell,
+      iam: retainedProvisioningRoles(),
+      computeDriver: withProvisioningLifecycle(openShell.computeDriver),
+    });
+    const namespace = await fixture.bootstrapNamespace();
+    const route = `/namespaces/${namespace.id}/agents/import-version-checks`;
+    const queue = new PostgresWorkQueue(fixture.pool);
+    async function admitAndClaim() {
+      const requestId = `req_${randomUUID()}`;
+      const body = { requestId, backupVersion: "2026.12.14" };
+      const admitted = await fixture.request("POST", route, { body });
+      assert.equal(admitted.status, 202);
+      const pending = asRecord(asRecord(admitted.body)?.data);
+      const checkId = pending?.checkId;
+      assert.ok(pending?.status === "pending" && typeof checkId === "string");
+      assert.match(checkId, /^ivc_[0-9a-f]{64}$/u);
+      const claimToken = randomUUID();
+      // Claim only this fixture's admitted row; never pick unrelated Namespace work.
+      const claimed = await fixture.pool.query(
+        `UPDATE occ.controller_work SET state='claimed', attempt_count=attempt_count+1,
+           claim_token=$3::uuid, lease_expires_at=clock_timestamp()+interval '1 minute'
+         WHERE idempotency_key=$1 AND namespace_id=$2 AND work_kind='gateway_version'
+           AND state='queued' AND NOT gateway_version_started`,
+        [checkId, namespace.id, claimToken],
+      );
+      assert.equal(claimed.rowCount, 1);
+      return { checkId, body, claim: { idempotencyKey: checkId, claimToken } };
+    }
+    return { fixture, queue, route, admitAndClaim };
+  }
+
+  test(
+    "Gateway inspection intent requires one immutable placement receipt and a current lease",
+    { ...requiresPostgres, timeout: 60_000 },
+    async (context) => {
+      const { fixture, queue, admitAndClaim } = await gatewayCheckFixture(context);
+      const { claim } = await admitAndClaim();
+      // An old worker cannot commit its dispatch marker alone, even if it was already
+      // waiting to write when the upgrade locked the table.
+      await assert.rejects(
+        fixture.pool.query(
+          `UPDATE occ.controller_work SET gateway_version_started=true WHERE
+           idempotency_key=$1 AND claim_token=$2::uuid AND state='claimed'`,
+          [claim.idempotencyKey, claim.claimToken],
+        ),
+        { code: "23514" },
+      );
+      assert.equal(await queue.gatewayVersionPlacement(claim), undefined);
+      // These values exercise opaque persistence and claim fencing only, not the physical target.
+      const receipt = "fixture:" + randomUUID();
+      await queue.startGatewayVersion(claim, receipt);
+      await assert.rejects(queue.startGatewayVersion(claim, "different"), WorkClaimLostError);
+      assert.equal(await queue.gatewayVersionPlacement(claim), receipt);
+      await assert.rejects(
+        fixture.pool.query(
+          "UPDATE occ.gateway_version_placements SET receipt=$2 WHERE work_id=$1",
+          [claim.idempotencyKey, "different"],
+        ),
+        { code: "42501" },
+      );
+      await queue.recordGatewayVersionCreation(claim, null);
+      await queue.fail(claim, { code: "GATEWAY_VERSION_NOT_DISPATCHED" });
+      await assert.rejects(queue.gatewayVersionPlacement(claim), WorkClaimLostError);
+    },
+  );
+
+  test(
+    "Gateway version status projects package refusals and withholds unknown queue codes",
+    { ...requiresPostgres, timeout: 60_000 },
+    async (context) => {
+      const { fixture, queue, route, admitAndClaim } = await gatewayCheckFixture(context);
+
+      // Admission runs normally. Seed only terminal queue outcomes to test the authenticated
+      // wire projection, not Kubernetes execution or detection of the underlying failure.
+      for (const [code, failure] of [
+        ["GATEWAY_VERSION_PACKAGE", "package"],
+        ["PRIVATE_FIXTURE_REASON", "measurement"],
+      ] as const) {
+        const { claim, checkId, body } = await admitAndClaim();
+        await queue.fail(claim, { code });
+        const replies = [
+          await fixture.request("GET", `${route}/${checkId}`),
+          await fixture.request("POST", route, { body }),
+        ];
+        assert.deepEqual(
+          replies.map((reply) => reply.status),
+          [200, 202],
+        );
+        for (const reply of replies) {
+          const data = asRecord(asRecord(reply.body)?.data);
+          assert.ok(
+            data?.checkId === checkId && data.status === "failed" && data.failure === failure,
+            "the owner receives the safe failure category on lookup and replay",
+          );
+          assert.ok(!Object.hasOwn(data, "versionMatch") && !Object.hasOwn(data, "targetVersion"));
+          assert.ok(
+            !JSON.stringify(reply.body).includes(code),
+            "the internal reason stays private",
+          );
+        }
+      }
     },
   );
 

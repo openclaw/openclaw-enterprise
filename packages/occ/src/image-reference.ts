@@ -59,6 +59,17 @@ export function imageReferenceProblem(image: string): ImageReferenceProblem | un
   return undefined;
 }
 
+/** Resolve the registry and untagged repository using the same normalization as admission. */
+export function pinnedImageRepository(
+  image: string,
+): { domain: string; repository: string } | undefined {
+  if (sha256ImageReferenceProblem(image) !== undefined) {
+    return undefined;
+  }
+  const { domain, remainder } = splitDockerDomain(image);
+  return { domain, repository: remainder.split(/[:@]/u, 1)[0]! };
+}
+
 // The first component names a registry only when it is localhost or contains a dot, a colon
 // or an uppercase letter; otherwise the image is on Docker Hub, under library/ when it has
 // one component.

@@ -1,3 +1,4 @@
+import type { ControllerWork } from "./controller-work.ts";
 import type { BindingTarget } from "./ports/platform-read-view.ts";
 import type { GitHubAssignment, RepositoryPicker } from "./live-repository-policy.ts";
 import type { GitHubRepositoryUpdate } from "./github-administration.ts";
@@ -761,6 +762,40 @@ export class OpenClawController {
       namespaceId,
       agentId,
       runtimeCredentialsInput(input),
+    );
+  }
+
+  async checkGatewayImportVersion(
+    principalId: string,
+    namespaceId: string,
+    input: { requestId: string; backupVersion: string },
+    audit: (id: string) => AuditEvent,
+  ) {
+    return this.composition.provisioningRequests.checkGatewayImportVersion(
+      principalId,
+      namespaceId,
+      input,
+      audit,
+    );
+  }
+
+  async authorizeGatewayVersionCheck(
+    principalId: string,
+    namespace: Readonly<Namespace>,
+    work: Readonly<ControllerWork>,
+  ) {
+    return this.composition.provisioningRequests.authorizeGatewayVersionCheck(
+      principalId,
+      namespace,
+      work,
+    );
+  }
+
+  async getGatewayImportVersion(principalId: string, namespaceId: string, checkId: string) {
+    return this.composition.provisioningRequests.getGatewayImportVersion(
+      principalId,
+      namespaceId,
+      checkId,
     );
   }
 

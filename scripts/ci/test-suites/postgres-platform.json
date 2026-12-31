@@ -657,6 +657,13 @@
         "scenario": "drivers/iam/grant-access"
       },
       "expectedTests": [
+        "revocation at released-version observation retains a genuine denial privately until cleanup",
+        "released Gateway handoffs are private and single-use across PostgreSQL claim recovery",
+        "uncommissioned Gateway checks fail before dispatch and preserve legacy cleanup custody",
+        "gate release rechecks preserve the observed identity and real refusal across cleanup retry",
+        "a bounded pre-gate admission wait yields known Job custody to an unrelated Agent Stop",
+        "a queued Gateway version check audits the exact Namespace create denial",
+        "a queued Gateway version check reports an unavailable IAM read without auditing a denial",
         "a Default user provisions an Agent and owns what the worker creates",
         "provisioning stops when its requester's account is disabled before the worker runs",
         "provisioning that turns off gatewayManagedMode stops when its requester loses Installation administer"
@@ -674,6 +681,8 @@
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
       "expectedTests": [
+        "Gateway inspection intent requires one immutable placement receipt and a current lease",
+        "Gateway version status projects package refusals and withholds unknown queue codes",
         "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",
         "provisioning worker creates the Configuration and Agent, then hands off one revision",
@@ -689,6 +698,8 @@
       ],
       "ownership": {
         "cases": {
+          "Gateway inspection intent requires one immutable placement receipt and a current lease": "agent/recover",
+          "Gateway version status projects package refusals and withholds unknown queue codes": "agent/recover",
           "provisioning API queues one job and replays only the exact same request": "agent/first-start",
           "provisioning status judges claim liveness by the database clock, not the controller clock": "agent/first-start",
           "provisioning worker creates the Configuration and Agent, then hands off one revision": "agent/first-start",

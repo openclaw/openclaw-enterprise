@@ -98,6 +98,12 @@ SET admitted_spec = r.admitted_spec
   ) ELSE '{}'::jsonb END
 WHERE ${legacyCredentialBindings} OR (${legacyHarnessSource});`;
 
+const gatewayInspectionPending = {
+  code: "MIGRATION_GATEWAY_INSPECTION_PENDING",
+  message:
+    "Settle outstanding Gateway inspection cleanup on its original placement before upgrading.",
+};
+
 export class UnsupportedPostgresVersionError extends Error {
   constructor() {
     super(
@@ -430,6 +436,15 @@ function catalogAtMigrationCount(count, completedCount) {
   }
   if (count === 162 && completedCount > 162) {
     return "preRepositoryMetadataReads";
+  }
+  if (count === 163 && completedCount > 163) {
+    return "preGatewayVersionChecks";
+  }
+  if (count === 164 && completedCount > 164) {
+    return "preGatewayVersionPlacements";
+  }
+  if (count === 165 && completedCount > 165) {
+    return "preGatewayVersionContinuations";
   }
   if (count === completedCount) {
     return "completed";
@@ -920,6 +935,18 @@ export async function migrateWithHistory(
     // Check before stopping writers, while the old controller can still retire affected
     // records. The SQL migrations repeat these checks atomically on apply.
     if (checkOnly) {
+      const placementIndex = manifest.entries.findIndex(
+        ({ tag }) => tag === "0167_gateway_version_placements",
+      );
+      if (installedCount === placementIndex) {
+        // Only the immediate predecessor can contain the old inspection intent. Earlier
+        // schemas do not have its columns. Reuse the exact guard, without locking writers.
+        const guard = migrations[placementIndex]?.sql[1];
+        if (!guard) {
+          refuse("the Gateway placement migration has no cleanup guard");
+        }
+        await requireMigrationReady(client, guard, gatewayInspectionPending);
+      }
       await checkMigration0095(client, installedCount, migrations.length);
       // Standalone credential delivery first appears in migration 0088.
       if (installedCount >= 88 && needsCredentialBindingUpgrade) {
@@ -1087,7 +1114,26 @@ export async function migrateWithHistory(
           "ALTER TABLE occ.agent_revisions ENABLE TRIGGER agent_revisions_are_immutable",
         );
       }
-      await db.dialect.migrate(migrations, migrationSession, { migrationsFolder: directory });
+      try {
+        await db.dialect.migrate(migrations, migrationSession, { migrationsFolder: directory });
+      } catch (error) {
+        // A 0166 writer can commit after --check. Report only the verified guard's
+        // fixed refusal, not arbitrary PostgreSQL messages, parameters or details.
+        const failure =
+          error instanceof Error && error.cause instanceof Error ? error.cause : error;
+        if (
+          history === "preGatewayVersionPlacements" &&
+          failure instanceof Error &&
+          "code" in failure &&
+          failure.code === "55000" &&
+          failure.message === gatewayInspectionPending.message
+        ) {
+          throw Object.assign(new Error(gatewayInspectionPending.message), {
+            code: gatewayInspectionPending.code,
+          });
+        }
+        throw error;
+      }
     }
     return history;
   } finally {

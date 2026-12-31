@@ -258,6 +258,16 @@ export interface CredentialAttachmentStatus {
 /** OCC supplies the endpoint and only the catalog entries this Agent selected. */
 export type ResolvedModelProvider = Pick<ModelProviderSettings, "baseUrl" | "protocol" | "models">;
 
+/** Private worker evidence of a successful gate release. Not a request or API result. */
+export interface ReleasedGatewayInspection {
+  readonly jobUid: string;
+  readonly podUid: string;
+  readonly podName: string;
+  readonly imageDigest: string;
+  readonly configDigest: string;
+  readonly deadlineMs: number;
+}
+
 export interface ComputeDriver extends Driver {
   /** Validate against the completed revision under admission locks. No external I/O. */
   validatePlatform?(revision: AgentRevision): void;
@@ -332,6 +342,41 @@ export interface ComputeDriver extends Driver {
    */
   requiresStoppedPredecessors?(revision: AgentRevision): boolean;
   getRuntimeImages?(revision: AgentRevision): Promise<readonly RuntimeImage[]>;
+  /** Immutable Dedicated Gateway target. Reading it must never start work. */
+  gatewayVersionImageDigest?(namespace: Readonly<Namespace>): string | undefined;
+  /** Worker-only: remove only this check's workloads, including after expiry or revocation. */
+  cleanupGatewayVersion?(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly signal: AbortSignal;
+    /** Opaque physical placement recorded before submission, never inferred during cleanup. */
+    readonly placementReceipt?: string;
+    readonly creationReceipt?: string;
+    /** A cleanup-only owner can defer instead of waiting for foreground deletion. */
+    readonly observeOnce?: true;
+    readonly released?: ReleasedGatewayInspection;
+    readonly recordCreation: (receipt: string | null) => Promise<void>;
+  }): Promise<void | "pending">;
+  /** Worker-only: measure the installed package. Cleanup must finish before publishing. */
+  measureGatewayVersion?(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly imageDigest: string;
+    readonly prepareReleaseForDeferral?: (released: ReleasedGatewayInspection) => Promise<void>;
+    readonly signal: AbortSignal;
+    /** Reauthorize and persist intent only after read-only preflight, immediately before CREATE. */
+    readonly beginCreation: (placementReceipt: string) => Promise<void>;
+    /** Persist before releasing execution. Null proves no creation request was sent. */
+    readonly recordCreation: (receipt: string | null) => Promise<void>;
+  }): Promise<string | ReleasedGatewayInspection>;
+  /** Read the exact already-released Pod. No submission or gate mutation callbacks. */
+  observeReleasedGatewayVersion?(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly signal: AbortSignal;
+    readonly placementReceipt: string;
+    readonly released: ReleasedGatewayInspection;
+  }): Promise<string | "pending">;
   validateAgentProvisioning?(input: ComputeAgentProvisioningInput): void;
   /**
    * Side-effect-free deployment admission check of the caller's native gateway settings.

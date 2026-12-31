@@ -93,6 +93,8 @@ import {
 
 import {
   AgentParams,
+  Meta,
+  RequestId,
   RepositoryOptionsQuery,
   AuditId,
   FirstDeploymentIntent,
@@ -399,6 +401,45 @@ function pluginReleaseRoutes<const Scope extends "Installation" | "">(scope: Sco
     },
   ] as const;
 }
+
+const gatewayPackageVersion = Type.String({
+  maxLength: 64,
+  pattern: "^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$",
+});
+const gatewayVersionCheckId = Type.String({ pattern: "^ivc_[0-9a-f]{64}$" });
+const gatewayVersionResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        checkId: gatewayVersionCheckId,
+        status: Type.Union([
+          Type.Literal("pending"),
+          Type.Literal("failed"),
+          Type.Literal("completed"),
+        ]),
+        expiresAt: Type.String({ format: "date-time" }),
+        backupVersion: gatewayPackageVersion,
+        failure: Type.Optional(
+          Type.Union([
+            Type.Literal("isolation"),
+            Type.Literal("image"),
+            Type.Literal("package"),
+            Type.Literal("authorization"),
+            Type.Literal("dependency"),
+            Type.Literal("commissioning"),
+            Type.Literal("interrupted"),
+            Type.Literal("measurement"),
+          ]),
+        ),
+        targetVersion: Type.Optional(gatewayPackageVersion),
+        versionMatch: Type.Optional(Type.Boolean()),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
 
 export const occApiRoutes = [
   {
@@ -2115,6 +2156,45 @@ export const occApiRoutes = [
         501: ErrorResponseRef,
         ...createErrors,
       },
+    },
+  },
+  {
+    operationId: "checkGatewayImportVersion",
+    method: "POST",
+    path: "/namespaces/:namespaceId/agents/import-version-checks",
+    action: "openclaw.agents.import_version.create",
+    iamAction: "create",
+    resourceKind: "agent",
+    authorizationTarget: "namespace_collection",
+    summary: "Queue an isolated Gateway package version check without uploading a backup",
+    tags: ["Agents"],
+    schema: {
+      querystring: EmptyQuery,
+      params: NamespaceParams,
+      body: Type.Object(
+        { requestId: RequestId, backupVersion: gatewayPackageVersion },
+        { additionalProperties: false },
+      ),
+      response: { 202: gatewayVersionResponse, ...createErrors },
+    },
+  },
+  {
+    operationId: "getGatewayImportVersion",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/import-version-checks/:checkId",
+    action: "openclaw.agents.import_version.read",
+    iamAction: "create",
+    resourceKind: "agent",
+    authorizationTarget: "namespace_collection",
+    summary: "Read your unexpired package comparison, not approval to import",
+    tags: ["Agents"],
+    schema: {
+      querystring: EmptyQuery,
+      params: Type.Object(
+        { namespaceId: NamespaceId, checkId: gatewayVersionCheckId },
+        { additionalProperties: false },
+      ),
+      response: { 200: gatewayVersionResponse, ...readErrors, 409: ErrorResponseRef },
     },
   },
   {

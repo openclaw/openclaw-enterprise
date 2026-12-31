@@ -1,4 +1,4 @@
-import type { CREDENTIAL_WITHDRAWAL_TARGET } from "../controller-work.ts";
+import type { CREDENTIAL_WITHDRAWAL_TARGET, ControllerWork } from "../controller-work.ts";
 import type { AgentDeploymentWorkReader } from "./agent-reads.ts";
 
 interface PlatformOperationBase {
@@ -56,6 +56,13 @@ export interface PlatformOperationReadRepository extends AgentDeploymentWorkRead
 
 export interface PlatformOperationRepository extends PlatformOperationReadRepository {
   append(operation: PlatformOperation, requestId?: string): Promise<void>;
+  enqueueGatewayVersionCheck(
+    input: Pick<ControllerWork, "namespaceId" | "actorId" | "idempotencyKey"> & {
+      readonly backupVersion: string;
+      readonly gatewayImageDigest: string;
+    },
+    requestId?: string,
+  ): Promise<ControllerWork>;
   /**
    * Requeue the exact deleting Agent's terminal teardown initiated by
    * `initiatingActorId`, assigning it to `actorId` (the same actor for a plain

@@ -97,3 +97,13 @@ export function controllerIAMConfiguration(
     })),
   };
 }
+
+// Keep the existing Installation's configured Role definitions across fixture
+// startup, without assigning any default Groups or configured access bindings.
+export function retainedProvisioningRoles() {
+  return {
+    roles: controllerIAMConfiguration(defaultUsersIAM()).roles,
+    defaultUserGroups: [],
+    roleBindings: [],
+  };
+}

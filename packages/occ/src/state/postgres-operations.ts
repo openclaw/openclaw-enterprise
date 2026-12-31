@@ -210,6 +210,10 @@ export function postgresOperations(
       await requireInitialized();
       return decodeOperationRows(await listLifecycleWorkRows(client, true));
     },
+    enqueueGatewayVersionCheck: async (input, requestId) => {
+      await requireInitialized();
+      return queue.enqueue({ ...input, kind: "gateway_version" }, requestId);
+    },
     retryFailedAgentDeletion: async (namespaceId, agentId, initiatingActorId, actorId) => {
       await requireInitialized();
       // Work actor identity is frozen for the application role; this

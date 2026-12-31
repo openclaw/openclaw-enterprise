@@ -93,7 +93,7 @@ the paths.
 | [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 28 operations |
 | [Namespaces](#namespaces) | 15 operations |
-| [Agents](#agents) | 67 operations |
+| [Agents](#agents) | 69 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
 | [Agent revisions](#agent-revisions) | 2 operations |
 | [Configurations](#configurations) | 4 operations |
@@ -8594,6 +8594,8 @@ Unpublish a Namespace plugin release
 | [`POST /namespaces/{namespaceId}/agents/device-authorizations`](#post-namespacesnamespaceidagentsdeviceauthorizations) | Experimental: Start a private device login for Agent configuration |
 | [`DELETE /namespaces/{namespaceId}/agents/device-authorizations/{sessionId}`](#delete-namespacesnamespaceidagentsdeviceauthorizationssessionid) | Experimental: Discard a local device login without upstream revocation |
 | [`POST /namespaces/{namespaceId}/agents/device-authorizations/{sessionId}/poll`](#post-namespacesnamespaceidagentsdeviceauthorizationssessionidpoll) | Experimental: Complete device login without returning credential material |
+| [`POST /namespaces/{namespaceId}/agents/import-version-checks`](#post-namespacesnamespaceidagentsimportversionchecks) | Queue an isolated Gateway package version check without uploading a backup |
+| [`GET /namespaces/{namespaceId}/agents/import-version-checks/{checkId}`](#get-namespacesnamespaceidagentsimportversioncheckscheckid) | Read your unexpired package comparison, not approval to import |
 | [`POST /namespaces/{namespaceId}/agents/models`](#post-namespacesnamespaceidagentsmodels) | List models for Agent creation using a saved provider and Credential Source or a supplied credential |
 | [`POST /namespaces/{namespaceId}/agents/plugins`](#post-namespacesnamespaceidagentsplugins) | List or search available plugins for Agent creation using the selected Driver; credential choices include only readable Sources |
 | [`POST /namespaces/{namespaceId}/agents/plugins/details`](#post-namespacesnamespaceidagentspluginsdetails) | Read plugin details using the selected Driver; managed MCP discovery requires operate access to the selected Source |
@@ -9315,6 +9317,158 @@ Example response
     "status": "pending",
     "userCode": "ABCD-EFGH",
     "verificationUrl": "https://auth.example.com/device"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /namespaces/{namespaceId}/agents/import-version-checks`
+
+<span id="post-namespacesnamespaceidagentsimportversionchecks"></span>
+
+Queue an isolated Gateway package version check without uploading a backup
+
+**Operation ID:** `checkGatewayImportVersion`
+
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `create` | `agent` | `namespace` |
+| `create` | `configuration` | `namespace` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `backupVersion` | `string` | Yes | max length: 64; pattern: `^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+\|-(alpha\|beta\|rc)[.][0-9]+)?$` |
+| `requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example request
+```json
+{
+  "backupVersion": "2026.12.14",
+  "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `202` | Accepted |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`202` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.backupVersion` | `string` | Yes | max length: 64; pattern: `^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+\|-(alpha\|beta\|rc)[.][0-9]+)?$` |
+| `data.checkId` | `string` | Yes | pattern: `^ivc_[0-9a-f]{64}$` |
+| `data.expiresAt` | `string (date-time)` | Yes | — |
+| `data.failure` | `"isolation" or "image" or "package" or "authorization" or "dependency" or "commissioning" or "interrupted" or "measurement"` | No | — |
+| `data.status` | `"pending" or "failed" or "completed"` | Yes | — |
+| `data.targetVersion` | `string` | No | max length: 64; pattern: `^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+\|-(alpha\|beta\|rc)[.][0-9]+)?$` |
+| `data.versionMatch` | `boolean` | No | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "backupVersion": "2026.12.14",
+    "checkId": "ivc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expiresAt": "2026-10-01T12:00:00.000Z",
+    "status": "pending"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /namespaces/{namespaceId}/agents/import-version-checks/{checkId}`
+
+<span id="get-namespacesnamespaceidagentsimportversioncheckscheckid"></span>
+
+Read your unexpired package comparison, not approval to import
+
+**Operation ID:** `getGatewayImportVersion`
+
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `create` | `agent` | `namespace` |
+| `create` | `configuration` | `namespace` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `checkId` | path | `string` | Yes | pattern: `^ivc_[0-9a-f]{64}$` | "ivc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.backupVersion` | `string` | Yes | max length: 64; pattern: `^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+\|-(alpha\|beta\|rc)[.][0-9]+)?$` |
+| `data.checkId` | `string` | Yes | pattern: `^ivc_[0-9a-f]{64}$` |
+| `data.expiresAt` | `string (date-time)` | Yes | — |
+| `data.failure` | `"isolation" or "image" or "package" or "authorization" or "dependency" or "commissioning" or "interrupted" or "measurement"` | No | — |
+| `data.status` | `"pending" or "failed" or "completed"` | Yes | — |
+| `data.targetVersion` | `string` | No | max length: 64; pattern: `^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+\|-(alpha\|beta\|rc)[.][0-9]+)?$` |
+| `data.versionMatch` | `boolean` | No | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "backupVersion": "2026.12.14",
+    "checkId": "ivc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expiresAt": "2026-10-01T12:00:00.000Z",
+    "status": "completed",
+    "targetVersion": "2026.12.14",
+    "versionMatch": true
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"

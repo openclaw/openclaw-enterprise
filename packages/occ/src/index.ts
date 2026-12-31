@@ -306,7 +306,7 @@ export type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 export type { RepositoryTokenCopyRef } from "./ports/credential-sources.ts";
 export type { ServiceAccountReadRepository } from "./ports/service-accounts.ts";
 export { modelCatalogChoices, resolveConfiguredHarnessId } from "./configured-harness.ts";
-export { imageReferenceProblem } from "./image-reference.ts";
+export { imageReferenceProblem, pinnedImageRepository } from "./image-reference.ts";
 export type { ImageReferenceProblem } from "./image-reference.ts";
 export { DEPLOYMENT_FAILURE_STEPS, deploymentFailureStep } from "./deployment-failure-steps.ts";
 export { admitGatewaySecurityDefaults } from "./gateway-security-defaults.ts";

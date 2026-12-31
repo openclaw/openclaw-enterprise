@@ -8,7 +8,11 @@ import {
   repositoryRemovalWorkKey,
 } from "../repository-withdrawal.ts";
 import { isPositiveSafeInteger } from "@openclaw-enterprise/utils";
-import { CONTROLLER_WORK_AUDIT_ACTIONS } from "@openclaw-enterprise/contracts";
+import {
+  CONTROLLER_WORK_AUDIT_ACTIONS,
+  type ReleasedGatewayInspection,
+  type AuthorizationEvidence,
+} from "@openclaw-enterprise/contracts";
 import { randomUUID } from "node:crypto";
 import {
   CREDENTIAL_WITHDRAWAL_TARGET,
@@ -19,7 +23,12 @@ import {
   type ControllerWorkKind,
   type ControllerWorkState,
 } from "../controller-work.ts";
-import { ResourceConflictError, ScopeViolationError, WorkClaimLostError } from "../errors.ts";
+import {
+  ResourceConflictError,
+  ResourceStateConflictError,
+  ScopeViolationError,
+  WorkClaimLostError,
+} from "../errors.ts";
 import { validateFailureData, validateSuccessResultData } from "../controller-work-result.ts";
 import type { ControllerWorkAttempt, ControllerWorkLookup, WorkClaim } from "../controller-work.ts";
 import type {
@@ -149,6 +158,12 @@ function isPoolLike(client: PostgresQueryClient): client is PostgresPoolLike {
 
 interface WorkRow {
   readonly work_kind: ControllerWorkKind | null;
+  readonly backup_version: string | null;
+  readonly gateway_image_digest: string | null;
+  readonly gateway_package_version: string | null;
+  readonly gateway_version_started: boolean;
+  readonly gateway_creation_resolved: boolean;
+  readonly gateway_creation_receipt: string | null;
   readonly idempotency_key: string;
   readonly namespace_id: string;
   readonly agent_id: string | null;
@@ -262,7 +277,12 @@ function withdrawnStandingMaintenanceSql(source: string): string {
 
 // Release-only work must remain claimable even if the final attempt crashes.
 function durableCleanupSql(alias: string): string {
-  return `(${repositoryCleanupSql(alias)} OR
+  // Ordinary queue operations also run while preparing an upgrade, before the
+  // version columns exist. Only inspect those fields on a version-check row.
+  return `(CASE WHEN ${alias}.work_kind = 'gateway_version' THEN
+      to_jsonb(${alias}) @> '{"gateway_version_started":true}'::jsonb
+      AND NOT (to_jsonb(${alias}) @> '{"gateway_creation_resolved":true,"gateway_creation_receipt":null}'::jsonb)
+    ELSE false END OR ${repositoryCleanupSql(alias)} OR
     (${alias}.agent_target IS NOT DISTINCT FROM '${CREDENTIAL_WITHDRAWAL_TARGET}'
       AND starts_with(${alias}.idempotency_key, 'agent_revision:' || ${alias}.revision_id ||
         ':reconcile:${CREDENTIAL_WITHDRAWAL_TARGET}:platform-')))`;
@@ -717,6 +737,20 @@ export function asWork(value: unknown): ControllerWork {
   const row = asRow(value);
   return Object.freeze({
     kind: row.work_kind ?? "lifecycle",
+    ...(row.gateway_creation_resolved
+      ? { gatewayVersionCreation: row.gateway_creation_receipt }
+      : {}),
+    ...(row.work_kind === "gateway_version"
+      ? { gatewayVersionStarted: row.gateway_version_started }
+      : {}),
+    ...(row.backup_version == null ? {} : { backupVersion: row.backup_version }),
+    ...(row.gateway_image_digest == null ? {} : { gatewayImageDigest: row.gateway_image_digest }),
+    ...(row.gateway_package_version == null
+      ? {}
+      : { gatewayPackageVersion: row.gateway_package_version }),
+    ...(row.work_kind === "gateway_version" && typeof row.age_ms === "number"
+      ? { versionCheckAgeMs: row.age_ms }
+      : {}),
     idempotencyKey: row.idempotency_key,
     namespaceId: row.namespace_id,
     ...(row.agent_id === null ? {} : { agentId: row.agent_id }),
@@ -896,7 +930,7 @@ export class PostgresWorkQueue {
     }
     const idempotencyKey = nonempty(input.idempotencyKey, "Controller work idempotency key");
     const kind = input.kind ?? "lifecycle";
-    if (kind !== "lifecycle" && kind !== "provisioning") {
+    if (kind !== "lifecycle" && kind !== "provisioning" && kind !== "gateway_version") {
       throw new ScopeViolationError("Controller work requires a supported kind.");
     }
     if (idempotencyKey.length > 512) {
@@ -943,26 +977,36 @@ export class PostgresWorkQueue {
       );
     }
     if (
-      kind === "provisioning" &&
+      kind !== "lifecycle" &&
       (agentId !== null || revisionId !== null || namespaceTarget !== null || agentTarget !== null)
     ) {
-      throw new ScopeViolationError("Provisioning work requires one exact Namespace target.");
+      throw new ScopeViolationError("Pre-Agent work requires one exact Namespace target.");
     }
     const availableAt = input.availableAt === undefined ? null : asDate(input.availableAt);
 
+    const versionCheck = kind === "gateway_version";
+    if (
+      !versionCheck &&
+      (input.backupVersion !== undefined || input.gatewayImageDigest !== undefined)
+    ) {
+      throw new ScopeViolationError(
+        "Only a Gateway version check can specify a backup version and image digest.",
+      );
+    }
+    const versionInputs = versionCheck ? [input.backupVersion, input.gatewayImageDigest] : [];
     const insert = `INSERT INTO occ.controller_work (
          work_kind, idempotency_key, namespace_id, agent_id, revision_id, actor_id, namespace_target,
-         agent_target,
+         agent_target, ${versionCheck ? "backup_version, gateway_image_digest," : ""}
          state, available_at, attempt_count, created_at, updated_at
        ) VALUES (
-         $1, $2, $3, $4, $5, $6, $7, $8,
+         $1, $2, $3, $4, $5, $6, $7, $8, ${versionCheck ? "$11, $12," : ""}
          'queued', COALESCE(
            $9::timestamptz,
            clock_timestamp() + COALESCE($10::double precision, 0) * interval '1 millisecond'
          ), 0,
          clock_timestamp(), clock_timestamp()
        )
-       ON CONFLICT (idempotency_key) DO NOTHING
+       ON CONFLICT ${versionCheck ? "" : "(idempotency_key)"} DO NOTHING
        RETURNING *`;
     const parameters = [
       kind,
@@ -975,6 +1019,7 @@ export class PostgresWorkQueue {
       agentTarget,
       availableAt,
       delayMs ?? null,
+      ...versionInputs,
     ];
     const inserted = await this.client.query(insert, parameters);
 
@@ -1000,7 +1045,8 @@ export class PostgresWorkQueue {
           OR actor_id IS DISTINCT FROM $5::text
           OR work_kind IS DISTINCT FROM $6::text AS owner_conflict,
           namespace_target IS DISTINCT FROM $7::text
-          OR agent_target IS DISTINCT FROM $8::text AS target_conflict
+          OR agent_target IS DISTINCT FROM $8::text
+          ${versionCheck ? "OR backup_version IS DISTINCT FROM $9::text OR gateway_image_digest IS DISTINCT FROM $10::text" : ""} AS target_conflict
        FROM occ.controller_work
        WHERE idempotency_key = $1`,
       [
@@ -1012,10 +1058,16 @@ export class PostgresWorkQueue {
         kind,
         namespaceTarget,
         agentTarget,
+        ...versionInputs,
       ],
     );
     const row = existing.rows[0];
     if (row === undefined) {
+      if (versionCheck) {
+        throw new ResourceStateConflictError(
+          "A Gateway version check is already active in this Namespace. Wait for it to finish and retry.",
+        );
+      }
       throw new ResourceConflictError("The existing controller work could not be verified.");
     }
     if (
@@ -1311,7 +1363,8 @@ export class PostgresWorkQueue {
 
   async findWork(idempotencyKey: string): Promise<ControllerWork | undefined> {
     const found = await this.client.query(
-      `SELECT *, state = 'claimed' AND lease_expires_at > clock_timestamp() AS lease_active
+      `SELECT *, state = 'claimed' AND lease_expires_at > clock_timestamp() AS lease_active,
+              ${CLAIM_AGE_SQL("controller_work")}
        FROM occ.controller_work WHERE idempotency_key = $1`,
       [nonempty(idempotencyKey, "Controller work idempotency key")],
     );
@@ -1467,6 +1520,212 @@ export class PostgresWorkQueue {
     return waits;
   }
 
+  async recordGatewayVersionCreation(claim: WorkClaim, receipt: string | null): Promise<void> {
+    validateClaim(claim);
+    if (receipt !== null && typeof receipt !== "string") {
+      throw new ScopeViolationError(
+        "Gateway creation needs an explicit receipt or confirmed non-creation.",
+      );
+    }
+    const result = await this.client.query(
+      "UPDATE occ.controller_work SET gateway_creation_resolved=true,gateway_creation_receipt=$3::text WHERE idempotency_key=$1 AND claim_token=$2::uuid AND state='claimed' AND lease_expires_at>clock_timestamp() AND work_kind='gateway_version' AND (gateway_version_started OR $3::text IS NULL) AND (NOT gateway_creation_resolved OR gateway_creation_receipt IS NOT DISTINCT FROM $3::text) RETURNING idempotency_key",
+      [claim.idempotencyKey, claim.claimToken, receipt],
+    );
+    if (result.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
+  }
+
+  /** Bind immutable Driver evidence and dispatch intent together under the live claim. */
+  async startGatewayVersion(claim: WorkClaim, placementReceipt: string): Promise<void> {
+    validateClaim(claim);
+    if (
+      typeof placementReceipt !== "string" ||
+      !/^[A-Za-z0-9._:-]{1,128}$/u.test(placementReceipt)
+    ) {
+      throw new ScopeViolationError("Gateway inspection requires a bounded placement receipt.");
+    }
+    const result = await this.client.query(
+      `WITH started AS (
+         UPDATE occ.controller_work SET gateway_version_started=true
+         WHERE idempotency_key=$1 AND claim_token=$2::uuid AND state='claimed'
+           AND lease_expires_at>clock_timestamp() AND work_kind='gateway_version'
+           AND NOT gateway_version_started AND NOT gateway_creation_resolved
+         RETURNING idempotency_key
+       ) INSERT INTO occ.gateway_version_placements(work_id, receipt)
+         SELECT idempotency_key, $3::text FROM started RETURNING work_id`,
+      [claim.idempotencyKey, claim.claimToken, placementReceipt],
+    );
+    if (result.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
+  }
+
+  /** Use the bound queue: leave dispatch intent and the UID in place, but
+   * do not arm a continuation. The next claim can only verify cleanup. */
+  async deferGatewayAdmissionCleanup(claim: WorkClaim, jobUid: string): Promise<void> {
+    const current = await this.heartbeat(claim);
+    if (
+      !current ||
+      current.kind !== "gateway_version" ||
+      !current.gatewayVersionStarted ||
+      current.gatewayVersionCreation !== jobUid ||
+      !jobUid ||
+      (await this.gatewayReleasedIdentity(claim))
+    ) {
+      throw new WorkClaimLostError();
+    }
+    await this.defer(claim, { code: "GATEWAY_VERSION_POD_ADMISSION_DEFERRED" }, { delayMs: 1000 });
+  }
+
+  /** Save immutable cleanup evidence before the initial gate patch, never a right to resume. */
+  async recordGatewayRelease(claim: WorkClaim, released: ReleasedGatewayInspection): Promise<void> {
+    validateClaim(claim);
+    const saved = await this.client.query(
+      `INSERT INTO occ.gateway_version_continuations
+         (work_id,consumed_by,taken,job_uid,pod_uid,pod_name,image_digest,config_digest,deadline_ms)
+       SELECT w.idempotency_key,$2::uuid,true,$3,$4,$5,$6,$7,$8 FROM occ.controller_work w
+       JOIN occ.gateway_version_placements p ON p.work_id=w.idempotency_key
+       WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed'
+         AND w.lease_expires_at>clock_timestamp() AND w.work_kind='gateway_version'
+         AND w.gateway_version_started AND w.gateway_creation_resolved
+         AND w.gateway_creation_receipt=$3 AND w.gateway_image_digest=$6 RETURNING work_id`,
+      [
+        claim.idempotencyKey,
+        claim.claimToken,
+        released.jobUid,
+        released.podUid,
+        released.podName,
+        released.imageDigest,
+        released.configDigest,
+        released.deadlineMs,
+      ],
+    );
+    if (saved.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
+  }
+
+  /** Call on the bound queue in the very same transaction as defer. */
+  async saveGatewayContinuation(claim: WorkClaim, privateVersion?: string): Promise<void> {
+    validateClaim(claim);
+    const saved = await this.client.query(
+      `UPDATE occ.gateway_version_continuations c SET consumed_by=NULL,taken=false,private_version=$3
+       FROM occ.controller_work w WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed'
+       AND w.lease_expires_at>clock_timestamp() AND c.work_id=w.idempotency_key AND c.consumed_by=w.claim_token AND c.taken AND c.refusal_code IS NULL RETURNING c.work_id`,
+      [claim.idempotencyKey, claim.claimToken, privateVersion ?? null],
+    );
+    if (saved.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
+  }
+
+  async gatewayReleasedIdentity(claim: WorkClaim): Promise<ReleasedGatewayInspection | undefined> {
+    validateClaim(claim);
+    const { rows } = await this.client.query(
+      `SELECT c.job_uid AS "jobUid", c.pod_uid AS "podUid", c.pod_name AS "podName",
+        c.image_digest AS "imageDigest", c.config_digest AS "configDigest", c.deadline_ms::float8 AS "deadlineMs"
+       FROM occ.gateway_version_continuations c JOIN occ.controller_work w ON w.idempotency_key=c.work_id
+       WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed' AND w.lease_expires_at>clock_timestamp()
+         AND c.job_uid=w.gateway_creation_receipt AND c.image_digest=w.gateway_image_digest`,
+      [claim.idempotencyKey, claim.claimToken],
+    );
+    return rows[0] as ReleasedGatewayInspection | undefined;
+  }
+
+  /** A saved refusal permits only cleanup. Keep the exact denial facts for
+   * the single audit receipt written with terminal failure, even on takeover. */
+  async retainGatewayRefusal(
+    claim: WorkClaim,
+    code: string,
+    kind?: "agent" | "configuration",
+    evidence?: AuthorizationEvidence,
+  ): Promise<void> {
+    validateClaim(claim);
+    const r = await this.client.query(
+      `UPDATE occ.gateway_version_continuations c SET
+      private_version=NULL,refusal_code=$3,denied_kind=$4,grant_evidence=$5::jsonb
+      FROM occ.controller_work w WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid
+      AND w.state='claimed' AND w.lease_expires_at>clock_timestamp() AND c.work_id=w.idempotency_key
+      AND c.consumed_by=w.claim_token AND c.taken AND c.refusal_code IS NULL RETURNING c.work_id`,
+      [
+        claim.idempotencyKey,
+        claim.claimToken,
+        safeFailureCode(code),
+        kind ?? null,
+        evidence === undefined ? null : JSON.stringify(evidence),
+      ],
+    );
+    if (r.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
+  }
+
+  async gatewaySavedRefusal(claim: WorkClaim): Promise<
+    | {
+        code: string;
+        kind: "agent" | "configuration" | null;
+        evidence: AuthorizationEvidence | null;
+      }
+    | undefined
+  > {
+    validateClaim(claim);
+    const r = await this.client.query(
+      `SELECT c.refusal_code AS code,c.denied_kind AS kind,c.grant_evidence AS evidence
+      FROM occ.gateway_version_continuations c JOIN occ.controller_work w ON w.idempotency_key=c.work_id
+      WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed' AND w.lease_expires_at>clock_timestamp()
+      AND c.refusal_code IS NOT NULL`,
+      [claim.idempotencyKey, claim.claimToken],
+    );
+    return r.rows[0] as
+      | {
+          code: string;
+          kind: "agent" | "configuration" | null;
+          evidence: AuthorizationEvidence | null;
+        }
+      | undefined;
+  }
+
+  /** Claim bound the handoff before returning, even if its worker never called take. */
+  async takeGatewayContinuation(
+    claim: WorkClaim,
+  ): Promise<{ released: ReleasedGatewayInspection; version?: string } | undefined> {
+    validateClaim(claim);
+    const { rows } = await this.client.query(
+      `UPDATE occ.gateway_version_continuations c SET taken=true FROM occ.controller_work w
+       WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed'
+         AND w.lease_expires_at>clock_timestamp() AND w.work_kind='gateway_version'
+         AND c.work_id=w.idempotency_key AND c.consumed_by=w.claim_token AND NOT c.taken
+         AND c.job_uid=w.gateway_creation_receipt AND c.image_digest=w.gateway_image_digest
+       RETURNING c.job_uid AS "jobUid", c.pod_uid AS "podUid", c.pod_name AS "podName", c.image_digest AS "imageDigest",
+         c.config_digest AS "configDigest", c.deadline_ms::float8 AS "deadlineMs", c.private_version AS version`,
+      [claim.idempotencyKey, claim.claimToken],
+    );
+    const row = rows[0] as (ReleasedGatewayInspection & { version: string | null }) | undefined;
+    if (!row) {
+      return undefined;
+    }
+    const { version, ...released } = row;
+    return { released, ...(version === null ? {} : { version }) };
+  }
+
+  /** Ordinary work never reads this table. An absent legacy receipt is not proof of placement. */
+  async gatewayVersionPlacement(claim: WorkClaim): Promise<string | undefined> {
+    validateClaim(claim);
+    const result = await this.client.query(
+      `SELECT p.receipt FROM occ.controller_work AS w
+       LEFT JOIN occ.gateway_version_placements AS p ON p.work_id=w.idempotency_key
+       WHERE w.idempotency_key=$1 AND w.claim_token=$2::uuid AND w.state='claimed'
+         AND w.lease_expires_at>clock_timestamp() AND w.work_kind='gateway_version'`,
+      [claim.idempotencyKey, claim.claimToken],
+    );
+    if (result.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
+    const receipt = (result.rows[0] as { receipt: string | null }).receipt;
+    return receipt ?? undefined;
+  }
+
   async complete(
     claim: WorkClaim,
     result: WorkResult & { readonly candidateStopped?: true } = {},
@@ -1483,6 +1742,7 @@ export class PostgresWorkQueue {
              completed_at = clock_timestamp(),
              reason_code = $5::text,
              result_data = $6::jsonb,
+             ${result.gatewayPackageVersion === undefined ? "" : "gateway_package_version = $8::text,"}
              updated_at = clock_timestamp()
          WHERE idempotency_key = $1
            AND state = 'claimed'
@@ -1498,6 +1758,7 @@ export class PostgresWorkQueue {
         reasonCode,
         resultData === undefined ? null : JSON.stringify(resultData),
         result.candidateStopped ? JSON.stringify({ candidateStopped: true }) : null,
+        ...(result.gatewayPackageVersion === undefined ? [] : [result.gatewayPackageVersion]),
       ],
     );
     if (completed.rows.length === 0) {

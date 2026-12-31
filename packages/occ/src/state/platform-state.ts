@@ -4728,6 +4728,9 @@ function repositories(
       // Recorded work never finishes here, so no operation is settled.
       listUnsettledOperations: listOperations,
       // The in-memory operation log has no executing or terminal work records.
+      enqueueGatewayVersionCheck: async () => {
+        throw new ResourceConflictError("Gateway package checks require the durable worker queue.");
+      },
       retryFailedAgentDeletion: async () => false,
       retryFailedNamespaceDeletion: async () => false,
       expediteCredentialWithdrawalWork: async () => false,

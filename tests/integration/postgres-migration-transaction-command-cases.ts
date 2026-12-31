@@ -1,3 +1,4 @@
+import { seedGatewayContinuationPredecessor } from "./postgres-gateway-continuation-upgrade.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
@@ -25,6 +26,7 @@ export type MigrationCommandResult =
       ok: false;
       code:
         | "MIGRATION_AGENT_INTERACT_INVALID"
+        | "MIGRATION_GATEWAY_INSPECTION_PENDING"
         | "MIGRATION_DATABASE_BUSY"
         | "MIGRATION_HISTORY_PENDING"
         | "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"
@@ -100,6 +102,45 @@ export function registerPostgresMigrationTransactionCommandCases({
   historySnapshot,
   assertCompletedHistory,
 }: TransactionCommandDependencies): void {
+  test(
+    "Gateway continuation upgrade preserves completed and active 0167 placement receipts",
+    requiresHistoryPostgres,
+    async (context) => {
+      const db = await historyDatabase(
+        context,
+        await migrationHistoryFixture(),
+        "gateway_continuation",
+        { prefix: 165 },
+      );
+      const rows = await seedGatewayContinuationPredecessor(db);
+      const before = await historySnapshot(db);
+      assert.equal(before.receipts.length, 165);
+      const predecessor = { ok: true, history: "preGatewayVersionContinuations" };
+      assert.deepEqual(await runHistoryCommand(db, "production", "--check"), predecessor);
+      assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
+        ok: false,
+        code: "MIGRATION_HISTORY_PENDING",
+      });
+      assert.deepEqual(await historySnapshot(db), before);
+      await rows.predecessor(db);
+      assert.deepEqual(await runHistoryCommand(db, "production"), predecessor);
+      await assertCompletedHistory(db);
+      const after = await historySnapshot(db);
+      assert.deepEqual(after.receipts.slice(0, 165), before.receipts);
+      await rows.upgraded(db);
+      assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
+        ok: true,
+        history: "completed",
+      });
+      assert.deepEqual(await runHistoryCommand(db, "development"), {
+        ok: true,
+        history: "completed",
+      });
+      assert.deepEqual(await historySnapshot(db), after);
+      await rows.upgraded(db);
+    },
+  );
+
   test(
     "Separate database deployment verifies the exact candidate history without applying pending SQL",
     requiresHistoryPostgres,

@@ -26,7 +26,14 @@ import {
   registerPostgresMigrationCredentialLineageRefusalCase,
 } from "./postgres-migration-credential-lineage-cases.ts";
 import { registerPostgresMigrationSchemaAdmissionCases } from "./postgres-migration-schema-admission-cases.ts";
+import { seedGatewayContinuationPredecessor } from "./postgres-gateway-continuation-upgrade.ts";
 import { registerPostgresMigrationTransactionCommandCases } from "./postgres-migration-transaction-command-cases.ts";
+import {
+  assertGatewayPlacementUpgrade,
+  assertLegacyGatewayWriterFenced,
+  seedCompletedGatewayCheck,
+  gatewayPlacementUpgradeRemedy,
+} from "./postgres-gateway-placement-upgrade.ts";
 import pg from "pg";
 import {
   assertCredentialSchemaPrivileges,
@@ -1059,6 +1066,12 @@ async function runHistoryCommand(
       }
       return { ok: false, code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" };
     }
+    if (code === 1 && output.includes('"code":"MIGRATION_GATEWAY_INSPECTION_PENDING"')) {
+      assert.equal(stdout, "");
+      assert.ok(output.includes('"event":"migration.failed"'));
+      assert.match(output, gatewayPlacementUpgradeRemedy);
+      return { ok: false, code: "MIGRATION_GATEWAY_INSPECTION_PENDING" };
+    }
     if (code === 1 && output.includes('"code":"MIGRATION_DATABASE_BUSY"')) {
       assert.ok(stdout === "", "A blocked migration must not report success.");
       assert.ok(
@@ -1660,6 +1673,19 @@ async function assertSignInResultStorage(app) {
   );
 }
 
+// Migration 0166 adds version-check state without changing existing controller work.
+function workAfterGatewayVersionMigration(row) {
+  return {
+    backup_version: null,
+    gateway_image_digest: null,
+    gateway_package_version: null,
+    gateway_version_started: false,
+    gateway_creation_resolved: false,
+    gateway_creation_receipt: null,
+    ...row,
+  };
+}
+
 // Only upgrades that run 0060 backfill execution_admission. Revisions written
 // after 0153 omit it, and later migrations must not add it back.
 function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
@@ -1674,6 +1700,9 @@ function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
 
   return {
     ...data,
+    controller_work: data.controller_work.map(({ value }) => ({
+      value: workAfterGatewayVersionMigration(value),
+    })),
     agents: data.agents.map(({ value }) => {
       const current = {
         ...upgradedProxy(value),
@@ -1943,6 +1972,9 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preGatewayVersionChecks"],
+      [164, "preGatewayVersionPlacements"],
+      [165, "preGatewayVersionContinuations"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2043,13 +2075,15 @@ test(
           history,
         });
         await assertCompletedHistory(db, receipts);
-        // Public 0077 adds the audit-attempt column without changing queued work.
         const upgradedCustody = {
           ...before,
-          work:
-            prefix === 76
-              ? before.work.map((row) => ({ ...row, audit_attempt_id: null }))
-              : before.work,
+          work: before.work.map((row) =>
+            workAfterGatewayVersionMigration({
+              ...row,
+              // Only the 0076 predecessor also crosses the 0077 audit-attempt addition.
+              ...(prefix === 76 ? { audit_attempt_id: null } : {}),
+            }),
+          ),
         };
         assert.deepEqual(
           (await historyReceipts(db.migrator))
@@ -4009,6 +4043,9 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preGatewayVersionChecks"],
+      [164, "preGatewayVersionPlacements"],
+      [165, "preGatewayVersionContinuations"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4032,6 +4069,9 @@ test(
           );
           assert.deepEqual(results.map((result) => result.history).sort(), ["completed", "empty"]);
           await assertCompletedHistory(db);
+          if (!schemas) {
+            await assertLegacyGatewayWriterFenced(db);
+          }
           assert.deepEqual(
             (await db.app.query("SELECT id FROM occ.connection_templates")).rows,
             [],
@@ -4051,6 +4091,22 @@ test(
       );
       subtests.push(subtest);
     }
+    subtests.push(
+      context.test(
+        "Gateway placement upgrade preserves 0166 receipts and fences dispatch",
+        async (child) => {
+          const db = await historyDatabase(child, fixture, "gateway_placement", { prefix: 164 });
+          const previous = await historyReceipts(db.migrator);
+          await assertGatewayPlacementUpgrade(
+            db,
+            () => runHistoryCommand(db, "production", "--check"),
+            () => runHistoryCommand(db, "production"),
+            () => historySnapshot(db),
+          );
+          await assertCompletedHistory(db, previous);
+        },
+      ),
+    );
     subtests.push(
       context.test(
         "Agent chat preserves grants, Owner bindings and scoped denies once",
@@ -7074,6 +7130,9 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preGatewayVersionChecks"],
+      [164, "preGatewayVersionPlacements"],
+      [165, "preGatewayVersionContinuations"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7082,6 +7141,7 @@ test(
           prefix,
           lineage: "provider",
         });
+        const gateway = prefix === 165 ? await seedGatewayContinuationPredecessor(db) : undefined;
         const receipts = await historyReceipts(db.migrator);
         assert.equal(receipts.length, prefix);
         assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
@@ -7091,6 +7151,7 @@ test(
         assert.deepEqual(await runHistoryMigration(db), { ok: true, history });
         // Approver storage appends to either continuation without rewriting existing receipts.
         await assertCompletedHistory(db, receipts);
+        await gateway?.upgraded(db);
       });
       subtests.push(subtest);
     }
@@ -7331,6 +7392,9 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preGatewayVersionChecks"],
+      [164, "preGatewayVersionPlacements"],
+      [165, "preGatewayVersionContinuations"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7373,11 +7437,18 @@ test(
         `restored prefix ${prefix} upgrades to completed`,
         async (subtest) => {
           const previous = await historyDatabase(subtest, fixture, "previous", { prefix });
+          const gateway =
+            prefix === 165 ? await seedGatewayContinuationPredecessor(previous) : undefined;
+          const prior = gateway ? await historyReceipts(previous.migrator) : undefined;
           const restored = await restoreHistoryArchive(
             subtest,
             fixture,
             await dumpHistoryArchive(fixture, previous),
           );
+          if (prior) {
+            assert.deepEqual(await historyReceipts(restored.migrator), prior);
+          }
+          await gateway?.predecessor(restored);
           const upgrade = await runHistoryMigration(restored, "production");
           assert.equal(upgrade.ok, true);
           assert.notEqual(upgrade.history, "completed");
@@ -7385,6 +7456,10 @@ test(
             assert.ok(histories.has(prefix), `Missing restored history for prefix ${prefix}`);
             assert.equal(upgrade.history, histories.get(prefix));
           }
+          if (prior) {
+            assert.deepEqual((await historyReceipts(restored.migrator)).slice(0, prefix), prior);
+          }
+          await gateway?.upgraded(restored);
           subtest.diagnostic(
             `Upgraded restored prefix ${prefix}: ${catalogDigest(await migrationCatalog(restored.migrator))}`,
           );
@@ -8191,6 +8266,9 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preGatewayVersionChecks"],
+      [164, "preGatewayVersionPlacements"],
+      [165, "preGatewayVersionContinuations"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8230,13 +8308,21 @@ test(
           await assertLegacyProxySourceRetirement(child, db);
           return;
         }
+        const continuations =
+          history === "preGatewayVersionContinuations"
+            ? await seedGatewayContinuationPredecessor(db)
+            : undefined;
+        let verifyCompletedGateway;
         if (prefix) {
-          await seedCanonicalData(db, {
+          const namespace = await seedCanonicalData(db, {
             preset: prefix >= 25,
             computeAdmission: prefix >= 55,
             executionAdmission: prefix >= 62 && prefix < 151,
             harnessSettings: prefix >= 72,
           });
+          if (history === "preGatewayVersionPlacements") {
+            verifyCompletedGateway = await seedCompletedGatewayCheck(db, namespace);
+          }
         }
         const verifyCleanup =
           history === "preRetireProtectedRevisionSettings"
@@ -8271,6 +8357,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [165, "CREATE TRIGGER"],
+                [164, "CREATE TRIGGER"],
+                [163, "GRANT"],
                 [162, "CREATE FUNCTION"],
                 [161, "ALTER TABLE"],
                 [160, "GRANT"],
@@ -8446,6 +8535,28 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preGatewayVersionContinuations") {
+          // 0168 creates another trigger earlier. Abort only the final, deferred
+          // handoff constraint, after its function and the claim-binding trigger exist.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_event_trigger_ddl_commands() cmd JOIN pg_trigger t ON t.oid=cmd.objid
+            WHERE cmd.classid='pg_trigger'::regclass AND cmd.command_tag='CREATE TRIGGER'
+              AND t.tgrelid='occ.gateway_version_continuations'::regclass
+              AND t.tgname='gateway_continuation_requires_defer' AND t.tgdeferrable AND t.tginitdeferred
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preGatewayVersionPlacements") {
+          // Interrupt the last statement of 0167 after the placement table, grant and function.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_event_trigger_ddl_commands() cmd JOIN pg_trigger t ON t.oid=cmd.objid
+            WHERE cmd.classid='pg_trigger'::regclass AND cmd.command_tag='CREATE TRIGGER'
+              AND t.tgrelid='occ.controller_work'::regclass AND t.tgname='controller_work_gateway_version_placement'
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preGatewayVersionChecks") {
+          // Abort the final column grant after both the table change and unique index.
+          failAt =
+            "IF to_regclass('occ.controller_work_active_version_check') IS NULL THEN RETURN; END IF;";
         } else if (history === "preRepositoryMetadataReads") {
           rollbackEvent = "ddl_command_end";
           failAt = "";
@@ -8630,6 +8741,8 @@ test(
           { ok: false, code: "MIGRATION_FAILED" },
         );
         assert.deepEqual(await historyReceipts(db.migrator), before.receipts);
+        await verifyCompletedGateway?.();
+        await continuations?.predecessor(db);
         assert.deepEqual(await migrationCatalog(db.migrator), before.occ);
         if (grants) {
           assert.deepEqual(await retiringPermissions(db), grants);
@@ -8657,6 +8770,8 @@ test(
         });
         await assertCompletedHistory(db, before.receipts, 0, verifyCleanup ? 3 : 1);
         await verifyCleanup?.();
+        await verifyCompletedGateway?.();
+        await continuations?.upgraded(db);
         if (grants) {
           assert.ok(grants.source);
           assert.deepEqual(await retiringPermissions(db), {

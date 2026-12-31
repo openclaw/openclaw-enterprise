@@ -10,7 +10,7 @@ export interface WorkClaim {
 
 export type ControllerWorkState = "queued" | "claimed" | "succeeded" | "failed_permanent";
 
-export type ControllerWorkKind = "lifecycle" | "provisioning";
+export type ControllerWorkKind = "lifecycle" | "provisioning" | "gateway_version";
 
 /**
  * Revision-scoped work that revokes credential sources from a running revision. It names the
@@ -24,6 +24,12 @@ export type AgentWorkTarget =
 
 export interface ControllerWork {
   readonly kind: ControllerWorkKind;
+  readonly backupVersion?: string;
+  readonly gatewayImageDigest?: string;
+  readonly gatewayPackageVersion?: string;
+  readonly gatewayVersionStarted?: boolean;
+  readonly gatewayVersionCreation?: string | null;
+  readonly versionCheckAgeMs?: number;
   readonly idempotencyKey: string;
   readonly namespaceId: string;
   readonly agentId?: string;
@@ -159,6 +165,8 @@ export function revisionAdmittedBeforeWork(
 
 export interface EnqueueWork {
   readonly kind?: ControllerWorkKind;
+  readonly backupVersion?: string;
+  readonly gatewayImageDigest?: string;
   readonly idempotencyKey: string;
   readonly namespaceId: string;
   readonly agentId?: string;
@@ -171,6 +179,7 @@ export interface EnqueueWork {
 }
 
 export interface WorkResult {
+  readonly gatewayPackageVersion?: string;
   readonly code?: string;
   readonly resultData?: Readonly<Record<string, unknown>>;
 }

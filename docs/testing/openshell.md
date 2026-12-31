@@ -166,14 +166,12 @@ cannot prove a Linear tool call.
 
 See [host relay diagnostics](docker.md#verify-host-routing-relay-diagnostics).
 
-Stop reusable environments first. Tests own disposable clusters.
-Install the [prerequisites](README.md#requirements-and-credentials), Docker or
-Podman, k3d, kubectl and Helm, then run `pnpm cli:build`.
+Stop reusable environments. For disposable clusters, install Docker or Podman,
+k3d, kubectl, Helm and the [prerequisites](README.md#requirements-and-credentials).
+Run `pnpm cli:build`.
 
 ```sh
-# Kubernetes: real first-Agent reply and browser access.
-# Install certutil and sandboxed Chromium per the prerequisites.
-# Select an authorized OpenAI API key and model.
+# Kubernetes: certutil, sandboxed Chromium, authorized model and key.
 OPENAI_API_KEY_FILE=/secure/oce/openai-api-key OCC_TEST_OPENAI_MODEL="$MODEL" \
 OCC_TEST_DEV_UP_OPENSHELL_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
@@ -183,19 +181,24 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Each command skips the other case. Both check setup, Workspace reconciliation,
-and cleanup. Kubernetes adds browser access and a real Agent reply using an OIDC
-fixture and `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`; PATs are excluded. Compose
-needs no model credential or call. Docker is default; set
-`OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman` for Podman.
+[Gateway checks](../guides/cli.md#review-workspace-files-locally) use Python 3 and the selected runtime’s verifier
+for preflight, consent, receipts and replay, not mid-prompt revocation. On cache
+miss, keep the loopback registry running; provide Skopeo, scratch for blobs and
+the uncompressed archive, and engine space for layers. Verify candidate workers
+first: never submit to old or mixed workers. Stock requires refusal; positive
+inspection and Stop ordering require genuine commissioning.
 
-For prepared Docker Compose images, set `OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE`
-to an immutable development-controller reference under
-`127.0.0.1:<port>/openclaw-ci-first-images-<id>/controller` and
-`OCC_KUBERNETES_RUNTIME_IMAGE` to an immutable runtime reference. Use locally
-inspectable images built from and labeled with this checkout's revision. Never
-relabel images. Retain provenance. The override replaces all five builds and preserves assertions.
-Unset both variables for source-build coverage.
+Both profiles check setup, Workspace reconciliation and cleanup. Kubernetes adds
+browser OIDC and an Agent reply with `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`,
+never PATs. Compose needs no model call or credential. For Podman instead of
+Docker, set `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman`.
+
+To replace all five Compose builds without changing assertions, pin
+`OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE` under
+`127.0.0.1:<port>/openclaw-ci-first-images-<id>/controller` and pin
+`OCC_KUBERNETES_RUNTIME_IMAGE`. Both images must be locally inspectable, built
+from and labeled with this revision. Preserve provenance; never relabel.
+Unset both for source-build coverage.
 
 For Kubernetes, `OCC_TEST_NATIVE_BROWSER_RECEIPT` selects a new file in an existing
 directory for source, image identities, and assertions; otherwise a temporary

@@ -51,6 +51,7 @@ type WorkerStatementHook = (
   statement: string,
   values: unknown[] | undefined,
   processId: number,
+  closeOwnConnection: () => Promise<void>,
 ) => void | Promise<void>;
 
 interface FixtureOptions extends Partial<Omit<FixtureDrivers, "secretDriver">> {
@@ -255,9 +256,10 @@ type ClientQuery = (config: unknown, values?: unknown, callback?: unknown) => un
 // Runs `before(statement, values, backendPid)` ahead of each statement a worker transaction sends,
 // and sends the statement once it settles. Lock-order tests use it to pause the worker at one
 // exact statement; the paused transaction then runs unchanged against the real database.
+// An outage case can close only this fixture-owned client, without database administration.
 // Callback-style calls, such as `pool.query` for the work queue's claim and heartbeat, skip the
 // hook.
-function holdWorkerStatements(pool: pg.Pool, before: WorkerStatementHook) {
+export function holdWorkerStatements(pool: pg.Pool, before: WorkerStatementHook) {
   pool.on("connect", (client) => {
     const query = client.query.bind(client) as unknown as ClientQuery;
     const intercepted: ClientQuery = (config, values, callback) =>
@@ -267,6 +269,7 @@ function holdWorkerStatements(pool: pg.Pool, before: WorkerStatementHook) {
               config,
               values as unknown[] | undefined,
               (client as pg.PoolClient & { processID: number }).processID,
+              () => client.end(),
             ),
           ).then(() => query(config, values))
         : query(config, values, callback);

@@ -718,11 +718,22 @@ Deleting the revision removes its verifier.
 - `runtime_source`
 - `endpoint`
 
+### Gateway checks
+
+`gateway_version_placements` pins placement; `gateway_version_continuations`
+holds private released-Pod evidence and single-claim handoffs until cleanup.
+
 ### `controller_work`
 
-Queues and tracks controller work for Namespace and Agent lifecycle changes, Agent provisioning, and version deployments.
+Queues Namespace and Agent lifecycle work, provisioning, deployments and pre-Agent Gateway package checks.
 
 - `work_kind`
+- `backup_version`
+- `gateway_image_digest`
+- `gateway_package_version`
+- `gateway_version_started`
+- `gateway_creation_resolved`
+- `gateway_creation_receipt`
 - `idempotency_key`
 - `namespace_id`
 - `agent_id`

@@ -1,0 +1,389 @@
+package occcli
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+var errWorkspaceLayout = errors.New("workspace review requires one default main Agent, its default POSIX workspace inside the state directory, and an unambiguous full backup")
+var errWorkspacePath = errors.New("workspace review refuses unsupported, duplicate or conflicting archive paths and entry types")
+
+// The shared scanner bounds the whole archive. Workspace review also limits
+// its path index and selected content.
+const (
+	maxReviewNameBytes    = 4 << 20
+	maxWorkspaceEntries   = 1_024
+	maxWorkspaceBytes     = 16 << 20
+	maxWorkspaceFileBytes = 1 << 20
+	// Keep the four bootstrap candidates within packages/contracts/src/workspace-setup.ts.
+	maxBootstrapBytes = 16 << 10
+)
+
+type reviewEntry struct {
+	name string
+	dir  bool
+	size int64
+}
+
+type reviewArchiveIndex struct {
+	entries   map[string]reviewEntry
+	nameBytes int
+}
+
+func (index *reviewArchiveIndex) add(h *tar.Header) error {
+	dir := h.Typeflag == tar.TypeDir
+	if (!dir && h.Typeflag != tar.TypeReg) || h.Linkname != "" || (dir && h.Size != 0) {
+		return errWorkspacePath
+	}
+	for key := range h.PAXRecords {
+		switch key {
+		case "path", "size", "mtime", "atime", "ctime", "uid", "gid", "uname", "gname":
+		default:
+			return errWorkspacePath
+		}
+	}
+	name := h.Name
+	if dir {
+		name = strings.TrimSuffix(name, "/")
+	}
+	if len(index.entries) >= maxGatewayArchiveEntries || len(name) > 1024 || len(name) > maxReviewNameBytes-index.nameBytes {
+		return errors.New("backup exceeds workspace review entry or path limits")
+	}
+	if name == "." || name == "" || path.IsAbs(name) || path.Clean(name) != name || strings.Count(name, "/") > 31 {
+		return errWorkspacePath
+	}
+	// Restrict this portable POSIX subset rather than reinterpret Unicode,
+	// Windows aliases, control characters, or trailing spaces at a destination.
+	for part := range strings.SplitSeq(name, "/") {
+		if part == ".." || len(part) > 255 || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+			return errWorkspacePath
+		}
+		for _, c := range part {
+			if c < 0x20 || c > 0x7e || c == '\\' || c == ':' {
+				return errWorkspacePath
+			}
+		}
+	}
+	key := strings.ToLower(name)
+	if _, exists := index.entries[key]; exists {
+		return errWorkspacePath
+	}
+	index.entries[key] = reviewEntry{name, dir, h.Size}
+	index.nameBytes += len(name)
+	return nil
+}
+
+// The pinned producer includes the default state asset and records its workspace
+// as skipped(reason=covered). coveredBy is a display label, not an archive path.
+func (index *reviewArchiveIndex) checkLayout(m importManifest) error {
+	state := m.Paths.State
+	workspace, agent := state+"/workspace", state+"/agents/main/agent"
+	if m.Schema != 1 || (m.Platform != "linux" && m.Platform != "darwin") || !m.Options.IncludeWorkspace ||
+		!path.IsAbs(state) || path.Clean(state) != state || path.Base(state) != ".openclaw" ||
+		m.Paths.Config != state+"/openclaw.json" || m.Paths.Source != m.Paths.Config ||
+		(m.Paths.SharedDatabase != "" && m.Paths.SharedDatabase != state+"/state/openclaw.sqlite") ||
+		m.Paths.OAuth != state+"/credentials" || !slices.Equal(m.Paths.Workspaces, []string{workspace}) ||
+		len(m.Paths.Agents) != 1 || m.Paths.Agents[0].ID != "main" || m.Paths.Agents[0].Source != agent ||
+		len(m.Assets) != 1 || m.Assets[0].Kind != "state" || m.Assets[0].Source != state || m.Assets[0].Archive != m.payload(state) ||
+		len(m.Postgres) != 0 {
+		return errWorkspaceLayout
+	}
+	for _, snapshot := range m.Snapshots {
+		if (snapshot.Role != "global" && snapshot.Role != "agent") ||
+			(snapshot.Role == "global" && snapshot.Source != state+"/state/openclaw.sqlite") ||
+			(snapshot.Role == "agent" && (snapshot.Agent != "main" || snapshot.Source != agent+"/openclaw-agent.sqlite")) {
+			return errWorkspaceLayout
+		}
+	}
+	covered := false
+	seen := make(map[string]bool)
+	for _, s := range m.Skipped {
+		key := strings.ToLower(s.Source)
+		if seen[key] || path.Clean(s.Source) != s.Source || !strings.HasPrefix(s.Source, state+"/") {
+			return errWorkspaceLayout
+		}
+		seen[key] = true
+		if (s.Kind == "workspace" || s.Kind == "agent") && !slices.Contains([]string{state, "~/.openclaw", "$OPENCLAW_HOME/.openclaw"}, s.CoveredBy) {
+			return errWorkspaceLayout
+		}
+		switch s.Kind {
+		case "workspace":
+			if s.Source != workspace || s.Reason != "covered" {
+				return errWorkspaceLayout
+			}
+			covered = true
+		case "agent":
+			if s.Source != agent || s.Reason != "covered" {
+				return errWorkspaceLayout
+			}
+		case "state", "config", "credentials":
+			return errWorkspaceLayout
+		default:
+			if s.Source == workspace || strings.HasPrefix(s.Source, workspace+"/") {
+				return errWorkspaceLayout
+			}
+		}
+	}
+	if !covered {
+		return errWorkspaceLayout
+	}
+	return index.checkTree(m, m.payload(workspace))
+}
+
+func (index *reviewArchiveIndex) checkTree(m importManifest, workspace string) error {
+	state := m.payload(m.Paths.State)
+	isDir := func(name string) bool {
+		e := index.entries[strings.ToLower(name)]
+		return e.name == name && e.dir
+	}
+	if !isDir(state) || !isDir(workspace) {
+		return errWorkspaceLayout
+	}
+	count := 0
+	var size int64
+	for _, e := range index.entries {
+		if e.name == m.Root+"/manifest.json" || e.name == state {
+			continue
+		}
+		relative, ok := strings.CutPrefix(e.name, state+"/")
+		if !ok || !isDir(path.Dir(e.name)) {
+			return errWorkspacePath
+		}
+		lower := strings.ToLower(relative)
+		if strings.HasPrefix(lower, "workspace-") || (strings.HasPrefix(lower, "agents/") && relative != "agents/main" && !strings.HasPrefix(relative, "agents/main/")) {
+			return errWorkspaceLayout
+		}
+		if !strings.HasPrefix(e.name, workspace+"/") {
+			continue
+		}
+		// Directories count toward the tree limit regardless of their suffix.
+		// Only the regular file pass determines document eligibility.
+		count++
+		if count > maxWorkspaceEntries || e.size > maxWorkspaceFileBytes || e.size > maxWorkspaceBytes-size {
+			return errors.New("workspace exceeds 1024 entries, 1 MiB per file or 16 MiB in total")
+		}
+		size += e.size
+	}
+	return nil
+}
+
+func workspaceObject(m map[string]any, key string) (map[string]any, bool) {
+	value, exists := m[key]
+	if !exists {
+		return nil, true
+	}
+	object, ok := value.(map[string]any)
+	return object, ok
+}
+
+func onlyWorkspaceKeys(m map[string]any, allowed ...string) bool {
+	for key := range m {
+		if !slices.Contains(allowed, key) {
+			return false
+		}
+	}
+	return true
+}
+
+// Inspect authored JSON, not a runtime-resolved config: do not evaluate includes,
+// environment substitutions, profiles, plugins or legacy roster migrations.
+func checkWorkspaceConfig(config map[string]any, m importManifest) error {
+	// Unrelated settings (for example, logging and channel options) do
+	// not change ownership. Reject legacy layout declarations instead.
+	for _, key := range []string{"agent", "workspace", "workspaceDir", "agentDir"} {
+		if _, exists := config[key]; exists {
+			return errWorkspaceLayout
+		}
+	}
+	environment, ok := workspaceObject(config, "env")
+	if !ok || !onlyWorkspaceKeys(environment, "vars") {
+		return errWorkspaceLayout
+	}
+	vars, ok := workspaceObject(environment, "vars")
+	if !ok {
+		return errWorkspaceLayout
+	}
+	for name := range vars {
+		name = strings.ToUpper(name)
+		if strings.HasPrefix(name, "OPENCLAW_") || strings.HasPrefix(name, "CLAWDBOT_") || slices.Contains([]string{"HOME", "USERPROFILE", "PREFIX", "ANDROID_DATA"}, name) {
+			return errWorkspaceLayout
+		}
+	}
+	agents, ok := workspaceObject(config, "agents")
+	if !ok || !onlyWorkspaceKeys(agents, "defaults", "entries", "ownership") {
+		return errWorkspaceLayout
+	}
+	defaults, ok := workspaceObject(agents, "defaults")
+	if !ok {
+		return errWorkspaceLayout
+	}
+	main, ok := gatewayMainEntry(agents)
+	if !ok || (agents["entries"] != nil && main == nil) {
+		return errWorkspaceLayout
+	}
+	if ownership, exists := agents["ownership"]; exists && (ownership != "explicit" || main == nil) {
+		return errWorkspaceLayout
+	}
+	if declared, exists := main["agentDir"]; exists && declared != m.Paths.Agents[0].Source && declared != "~/.openclaw/agents/main/agent" {
+		return errWorkspaceLayout
+	}
+	if _, exists := defaults["agentDir"]; exists {
+		return errWorkspaceLayout
+	}
+	for _, settings := range []map[string]any{defaults, main} {
+		if w, exists := settings["workspace"]; exists && w != m.Paths.Workspaces[0] && w != "~/.openclaw/workspace" {
+			return errWorkspaceLayout
+		}
+		system, ok := workspaceObject(settings, "systemAgent")
+		if !ok || (system != nil && (system["agentId"] != "main" || !onlyWorkspaceKeys(system, "agentId"))) {
+			return errWorkspaceLayout
+		}
+	}
+	return nil
+}
+
+type workspaceCandidate struct {
+	source, destination, disposition string
+	limit                            int64
+}
+
+// Only list document metadata in the operator's private report. A file suffix
+// never grants consent to place a file or activate instructions.
+var documentPart = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 _-]*$`)
+
+func classifyWorkspaceFile(name string) (workspaceCandidate, bool) {
+	switch name {
+	case "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md":
+		return workspaceCandidate{name, "", "bootstrap-omitted", maxBootstrapBytes}, true
+	}
+	dir, rel, ok := strings.Cut(name, "/")
+	if !ok || (dir != "docs" && dir != "memory") || !slices.Contains([]string{".md", ".txt"}, strings.ToLower(path.Ext(rel))) {
+		return workspaceCandidate{}, false
+	}
+	// Do not offer nested startup files, Skills, hooks or hidden directories
+	// as inert documents. Names do not establish sensitivity.
+	for part := range strings.SplitSeq(strings.TrimSuffix(rel, path.Ext(rel)), "/") {
+		if !documentPart.MatchString(part) || strings.TrimSpace(part) != part {
+			return workspaceCandidate{}, false
+		}
+		switch strings.ToLower(part) {
+		case "agents", "soul", "identity", "user", "bootstrap", "boot", "heartbeat", "tools", "memory", "skill", "skills", "hooks", "plugins", "extensions", "node_modules":
+			return workspaceCandidate{}, false
+		}
+	}
+	return workspaceCandidate{name, "imported/" + rel, "document-not-selected", maxWorkspaceFileBytes}, true
+}
+
+// Keep ordinary Markdown headings, lists and tables. Exclude markup, code
+// blocks, terminal control sequences and key envelopes. Text remains untrusted.
+func plainReviewDocument(data []byte) bool {
+	if bytes.ContainsAny(data, "<>") || bytes.Contains(data, []byte("-----BEGIN")) || bytes.Contains(data, []byte("```")) || bytes.Contains(data, []byte("~~~")) {
+		return false
+	}
+	for _, c := range string(data) {
+		if (unicode.IsControl(c) && c != '\r' && c != '\n' && c != '\t') || unicode.Is(unicode.Cf, c) {
+			return false
+		}
+	}
+	return true
+}
+
+// The archive and proposed destinations must agree on the exact spelling
+// and type of every parent. No selected file can replace another file.
+func (index *reviewArchiveIndex) reserve(name string) error {
+	key := strings.ToLower(name)
+	if _, occupied := index.entries[key]; occupied {
+		return errWorkspacePath
+	}
+	for parent := path.Dir(name); parent != "." && parent != "/"; parent = path.Dir(parent) {
+		lower := strings.ToLower(parent)
+		if e, exists := index.entries[lower]; exists {
+			if !e.dir || e.name != parent {
+				return errWorkspacePath
+			}
+			break
+		}
+		index.entries[lower] = reviewEntry{name: parent, dir: true}
+	}
+	index.entries[key] = reviewEntry{name: name}
+	return nil
+}
+
+func (app *application) reviewGatewayWorkspace(ctx context.Context, archive string) error {
+	index := reviewArchiveIndex{entries: make(map[string]reviewEntry)}
+	files := make(map[string]map[string]any)
+	omitted := 0
+	_, err := withImportSnapshot(ctx, archive, &index, func(staged string, m importManifest) error {
+		root := m.payload(m.Paths.Workspaces[0])
+		config, err := readImportConfig(ctx, staged, m, plainWorkspaceConfig)
+		if err != nil {
+			return err
+		}
+		if err := checkWorkspaceConfig(config, m); err != nil {
+			return err
+		}
+
+		return scanGatewayArchive(ctx, staged, false, func(h *tar.Header, r io.Reader) error {
+			name, owned := strings.CutPrefix(h.Name, root+"/")
+			if !owned || h.Typeflag == tar.TypeDir {
+				return nil
+			}
+			c, ok := classifyWorkspaceFile(name)
+			if !ok || h.Mode&0o7111 != 0 {
+				omitted++
+				return nil
+			}
+			if h.Size > c.limit {
+				return errors.New("workspace candidate exceeds its file size limit")
+			}
+			// Only a recognized candidate is read as text. Nothing is interpreted
+			// or returned to the caller except byte length and digest.
+			data, err := io.ReadAll(io.LimitReader(r, c.limit+1))
+			if err != nil || int64(len(data)) != h.Size {
+				return errors.New("cannot read the complete workspace candidate")
+			}
+			if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+				return errors.New("workspace candidates must be UTF-8 text without NUL")
+			}
+			if c.destination != "" {
+				if !plainReviewDocument(data) {
+					omitted++
+					return nil
+				}
+				if err := index.reserve(root + "/" + c.destination); err != nil {
+					return err
+				}
+			}
+			row := map[string]any{"path": c.source, "bytes": h.Size, "sha256": fmt.Sprintf("%x", sha256.Sum256(data)), "disposition": c.disposition}
+			if c.destination != "" {
+				row["proposedDestination"] = c.destination
+			}
+			files[c.source] = row
+			return nil
+		})
+	})
+	if err != nil {
+		return err
+	}
+	rows := make([]any, 0, len(files))
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		rows = append(rows, files[name])
+	}
+	if app.output != "table" {
+		return app.printStructured(map[string]any{"files": rows, "omittedFiles": omitted, "imported": false})
+	}
+	rows = append(rows, map[string]any{"disposition": fmt.Sprintf("other files omitted: %d", omitted)})
+	return app.printItems(rows, true, []column{{title: "RELATIVE PATH", key: "path"}, {title: "BYTES", key: "bytes"}, {title: "SHA-256", key: "sha256"}, {title: "PROPOSED DESTINATION", key: "proposedDestination"}, {title: "DISPOSITION", key: "disposition"}})
+}

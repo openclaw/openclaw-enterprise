@@ -44,6 +44,7 @@
     "integration/sandbox-driver-adoption-cases.ts",
     "integration/sandbox-driver-hook-probe-cases.ts",
     "**/*.test.ts",
+    "helpers/gateway-import-version.ts",
     "helpers/qa-http-chat.ts",
     "helpers/qa-scim-group-values.ts",
     "helpers/qa-scim-staging.ts",

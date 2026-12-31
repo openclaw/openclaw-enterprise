@@ -1,8 +1,14 @@
+import { requireGatewayVersionCommissioning } from "../gateway-version-commissioning.ts";
 import {
   reservedGatewayPluginIds,
   gatewayExtensionConflict,
   EXTENSION_ROOT,
 } from "./gateway-extension-policy.ts";
+import {
+  measureGatewayVersion,
+  cleanupGatewayVersion,
+  observeReleasedGatewayVersion,
+} from "./gateway-version.ts";
 import { gatewaySystemPromptDocument, SYSTEM_PROMPT_FILE } from "./gateway-system-prompt.ts";
 import { GatewayPlatformPolicy, platformResource } from "../../platform/gateway-policy.ts";
 import { checkConsumer, digest as platformDigest } from "../../platform/manifest.ts";
@@ -191,6 +197,7 @@ import type {
   AgentRuntimeCredentialStatus,
   ComputeAgentProvisioningInput,
   ComputeDriver,
+  ReleasedGatewayInspection,
   AgentChatCompletionsResolution,
   ComputeAgentBinding,
   ComputeAgentRevisionBinding,
@@ -12431,6 +12438,215 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return this.options.executionCluster === undefined
       ? (await this.resolveNamespace(namespaceId)).name
       : { name: kubernetesGatewayNamespaceName(namespaceId), plane: "control" };
+  }
+
+  gatewayVersionImageDigest(namespace?: Readonly<Namespace>): string | undefined {
+    const image = this.options.images.gateway;
+    if (
+      namespace?.existingNamespace !== undefined ||
+      this.options.executionCluster !== undefined ||
+      this.options.runtime === undefined ||
+      !IMMUTABLE_IMAGE_DIGEST.test(image)
+    ) {
+      return undefined;
+    }
+    return image.slice(image.lastIndexOf("@") + 1);
+  }
+
+  private async gatewayVersionContext(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly signal: AbortSignal;
+    readonly placementReceipt?: string;
+    readonly creationReceipt?: string;
+    readonly recordCreation: (receipt: string | null) => Promise<void>;
+    readonly observeOnce?: true;
+    readonly released?: ReleasedGatewayInspection;
+    readonly beginCreation?: (placementReceipt: string) => Promise<void>;
+  }) {
+    const { name, external } = await this.resolveNamespace(input.namespaceId);
+    if (external || this.options.executionCluster !== undefined) {
+      throw new ConfigurationFailure(
+        "Gateway version inspection requires managed single-cluster placement.",
+      );
+    }
+    const namespace = await this.getNamespace(name);
+    if (!namespace) {
+      return undefined;
+    }
+    this.verifyNamespaceOwnership(namespace, { namespaceId: input.namespaceId }, false);
+    const clients = await this.clients(name.plane);
+    const placement = async () => {
+      const cluster = await this.request(() => clients.core.readNamespace({ name: "kube-system" }));
+      const observed = await this.getNamespace(name);
+      if (!observed || observed.metadata.uid !== namespace.metadata.uid) {
+        throw new OwnershipFailure("Gateway inspection placement changed.");
+      }
+      this.verifyNamespaceOwnership(observed, { namespaceId: input.namespaceId }, false);
+      return createHash("sha256")
+        .update(
+          JSON.stringify([
+            "gateway-version-v1",
+            required(cluster.metadata?.uid, "Cluster UID"),
+            name.name,
+            required(observed.metadata.uid, "Namespace UID"),
+          ]),
+        )
+        .digest("hex");
+    };
+    const requirePlacement = async (receipt: string | undefined) => {
+      if (!receipt || (await placement()) !== receipt) {
+        throw new OwnershipFailure("Cannot verify the original Gateway inspection placement.");
+      }
+    };
+    let dispatchPlacement: string | undefined;
+    return {
+      ...input,
+      ...clients,
+      requirePlacement,
+      recordCreation: async (uid: string | null) => {
+        // Recheck after observing the Job: a namesake Namespace could have replaced
+        // the one checked at cleanup entry. DELETE is fenced by this observed Job UID.
+        if (uid !== null) {
+          await requirePlacement(dispatchPlacement ?? input.placementReceipt);
+        }
+        await input.recordCreation(uid);
+      },
+      beginCreation: async () => {
+        requireGatewayVersionCommissioning();
+        if (!input.beginCreation) {
+          throw new ConfigurationFailure("Cleanup cannot create inspection Jobs.");
+        }
+        const receipt = await placement();
+        await input.beginCreation(receipt);
+        dispatchPlacement = receipt;
+      },
+      namespace: name.name,
+      releaseGate: async (pod: import("@kubernetes/client-node").V1Pod) => {
+        requireGatewayVersionCommissioning();
+        await requirePlacement(dispatchPlacement);
+        await this.request(
+          () =>
+            clients.core.patchNamespacedPod(
+              {
+                name: required(pod.metadata?.name, "Inspection Pod name"),
+                namespace: name.name,
+                body: {
+                  metadata: {
+                    uid: required(pod.metadata?.uid, "Inspection Pod UID"),
+                    resourceVersion: required(
+                      pod.metadata?.resourceVersion,
+                      "Inspection Pod version",
+                    ),
+                  },
+                  spec: { schedulingGates: [] },
+                },
+              },
+              this.mergePatchOptions,
+            ),
+          { mutating: true },
+        );
+      },
+      request: <T>(operation: () => Promise<T>, options?: { readonly mutating?: boolean }) =>
+        this.request(operation, options),
+    };
+  }
+
+  async cleanupGatewayVersion(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly signal: AbortSignal;
+    readonly placementReceipt?: string;
+    readonly creationReceipt?: string;
+    readonly observeOnce?: true;
+    readonly released?: ReleasedGatewayInspection;
+    readonly recordCreation: (receipt: string | null) => Promise<void>;
+  }): Promise<void | "pending"> {
+    return withComputeAbortSignal(input.signal, async () => {
+      const context = await this.gatewayVersionContext(input);
+      if (!context) {
+        throw new OwnershipFailure("Cannot verify the original Gateway inspection placement.");
+      }
+      await context.requirePlacement(input.placementReceipt);
+      const observation = await cleanupGatewayVersion(context);
+      // A pending observation cannot discharge custody either.
+      await context.requirePlacement(input.placementReceipt);
+      return observation;
+    });
+  }
+
+  async observeReleasedGatewayVersion(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly signal: AbortSignal;
+    readonly placementReceipt: string;
+    readonly released: ReleasedGatewayInspection;
+  }): Promise<string | "pending"> {
+    return withComputeAbortSignal(input.signal, async () => {
+      requireGatewayVersionCommissioning();
+      if (this.gatewayVersionImageDigest() !== input.released.imageDigest) {
+        throw new OwnershipFailure("The inspection image changed.");
+      }
+      const context = await this.gatewayVersionContext({
+        ...input,
+        recordCreation: () =>
+          Promise.reject(new OwnershipFailure("Observation cannot record a CREATE.")),
+      });
+      if (!context) {
+        throw new OwnershipFailure("Cannot verify the original Gateway inspection placement.");
+      }
+      await context.requirePlacement(input.placementReceipt);
+      const observed = await observeReleasedGatewayVersion(
+        context,
+        this.options.images.gateway,
+        input.released,
+      );
+      await context.requirePlacement(input.placementReceipt);
+      return observed;
+    });
+  }
+
+  async measureGatewayVersion(input: {
+    readonly namespaceId: string;
+    readonly checkId: string;
+    readonly imageDigest: string;
+    readonly prepareReleaseForDeferral?: (released: ReleasedGatewayInspection) => Promise<void>;
+    readonly signal: AbortSignal;
+    readonly recordCreation: (receipt: string | null) => Promise<void>;
+    readonly beginCreation: (placementReceipt: string) => Promise<void>;
+  }): Promise<string | ReleasedGatewayInspection> {
+    return withComputeAbortSignal(input.signal, async () => {
+      // Refuse without touching workload state or invoking any callback. Only
+      // the worker can prove non-creation for its specific never-started claim.
+      requireGatewayVersionCommissioning();
+      let handedOff = false;
+      try {
+        if (this.gatewayVersionImageDigest() !== input.imageDigest) {
+          throw new ConfigurationFailure("The immutable Gateway image changed or is unavailable.");
+        }
+        const context = await this.gatewayVersionContext(input);
+        if (!context) {
+          throw new ConfigurationFailure("The Gateway namespace is unavailable.");
+        }
+        handedOff = true;
+        const version = await measureGatewayVersion(
+          context,
+          this.options.images.gateway,
+          input.imageDigest,
+          this.options.runtime?.gatewayNodeSelector ?? {},
+          input.prepareReleaseForDeferral,
+        );
+        if (this.gatewayVersionImageDigest() !== input.imageDigest) {
+          throw new ConfigurationFailure("The Gateway image changed during inspection.");
+        }
+        return version;
+      } catch (error) {
+        if (!handedOff) {
+          await input.recordCreation(null);
+        }
+        throw error;
+      }
+    });
   }
 
   private async clients(plane: KubernetesNamespaceAddress["plane"]): Promise<KubernetesApiClients> {
