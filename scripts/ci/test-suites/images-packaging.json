@@ -197,6 +197,8 @@
       "expectedTests": [
         "automatic tenant bindings are opt-in and limit bind authority to the chart roles",
         "OpenShell Envoy cleanup reports rejected deletes and continues remaining cleanup",
+        "Helm projects Agent audit export only into the Worker",
+        "Helm rejects inconsistent or unsupported Agent audit export settings",
         "Helm rejects the retired OpenShell network audit exporter before installation or upgrade",
         "database CA mounts stay distinct from active production volume mounts",
         "two-cluster packaging separates remote API identities without optional services",
@@ -225,6 +227,8 @@
           "Only the API Pod receives Google workload identity for a configured provider": "drivers/token-service/renew",
           "Vault login identity mounts only in API and Worker containers": "drivers/secret/rotate",
           "the chart configures API disclosure independently of private Gateway HTTPS and audit Secrets": "observability/trace-audit",
+          "Helm projects Agent audit export only into the Worker": "observability/trace-audit",
+          "Helm rejects inconsistent or unsupported Agent audit export settings": "observability/trace-audit",
           "Helm rejects the retired OpenShell network audit exporter before installation or upgrade": "delivery/verify-artifact",
           "console themes mount only on the API and restart it when the checksum changes": "console/apply-theme",
           "operator-named Secrets, keys and namespaces reject YAML booleans and numbers": "installation/initialize",

@@ -127,6 +127,53 @@ function failureDiagnostics(value: unknown) {
   };
 }
 
+test("the reporter retains only bounded Agent audit export receipts", async () => {
+  const sample = {
+    kind: "production-audit-export",
+    stage: "rotation",
+    status: 200,
+    eventHash: "a".repeat(64),
+    workerHash: "b".repeat(64),
+    receipts: 1,
+    generation: 2,
+    queued: false,
+  };
+  const allowed = [
+    sample,
+    { ...sample, stage: "disabled", receipts: 0, generation: null, queued: true },
+  ];
+  const canary = "private-receiver-detail";
+  const invalid = [
+    { raw: canary },
+    { stage: canary },
+    { eventHash: canary },
+    { workerHash: canary },
+    { status: canary },
+    { receipts: -1 },
+    { receipts: 9 },
+    { generation: canary },
+    { queued: canary },
+  ];
+  const input = [...allowed, ...invalid.map((fields) => ({ ...sample, ...fields }))].map(
+    (entry) => ({
+      type: "test:diagnostic",
+      data: { file: "audit.test.ts", message: "openclaw-ci-measurement " + JSON.stringify(entry) },
+    }),
+  );
+  for (const type of ["test:pass", "test:fail"]) {
+    const kept = [];
+    for await (const line of reporter([...input, { type, data: { name: "audit" } }])) {
+      assert.ok(!line.includes(canary), "private receiver input escaped into CI");
+      const event: unknown = JSON.parse(line);
+      assert.ok(isRecord(event) && isRecord(event.data));
+      if (event.data.kind === "measurement") {
+        kept.push(event.data.measurement);
+      }
+    }
+    assert.deepEqual(kept, allowed);
+  }
+});
+
 test("only bounded Gateway observations survive passing and failing reports", async () => {
   const kind = "gateway-after-refusal";
   const allowed = [

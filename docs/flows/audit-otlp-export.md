@@ -1,7 +1,7 @@
 ---
 created: "2026-12-09"
-updated: "2026-12-11"
-last_updated_session: "authoring-run/8eb9b52a-083a-4855-8e3e-51fbb017f0a6"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/c8f06c08-556f-4198-838a-d5a08f082e12"
 ---
 
 # Agent audit export flow
@@ -28,7 +28,9 @@ graph TD
   Approved -->|No| Ledger["Commit ledger rows"]
   Capacity -->|Yes| Queue[("PostgreSQL outbox")]
   Capacity -->|No| Ledger
-  Queue --> Claim["Lease up to 32 when<br/>the receiver is ready"]
+  Queue --> Configured{"Worker has a Collector<br/>and Native IAM?"}
+  Configured -->|No| Pending["Leave references queued"]
+  Configured -->|Yes| Claim["Lease up to 32 when<br/>the receiver is ready"]
   Claim --> Current{"Current authority and evidence?"}
   Current -->|No| Cancel["Cancel pending export"]
   Current -->|Yes| TLS["Verify Collector TLS identity"]
@@ -46,9 +48,9 @@ graph TD
   classDef storage fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
   classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#25364A,stroke-width:1px
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
-  class Queue,Ledger storage
+  class Queue,Ledger,Pending storage
   class Append,Claim,TLS,Receiver,Health,Cancel operation
-  class Approved,Capacity,Current,Send,Retry gate
+  class Approved,Capacity,Configured,Current,Send,Retry gate
 ```
 
 ## Execution Trace
@@ -71,6 +73,19 @@ send intents as unconfirmed in the same transaction. The worker
 discards any later commit under the old ID when it checks the queue.
 
 ### 2. The worker rechecks authorization, retention, and evidence
+
+For stock Helm releases, `deploy/helm/openclaw-enterprise/templates/_helpers.tpl:openclaw.validateAuditOtlpExport`
+checks the opt-in settings. It stops the render if any Collector hostname label
+starts with `xn--`. With audit and export enabled,
+`deploy/helm/openclaw-enterprise/templates/deployments.yaml:320` projects only
+the selected Secret keys. The Worker alone mounts the directory and receives
+the endpoint, certificate pin and file paths. The directory mount lets
+Kubernetes replace the token. The Worker reads the optional CA at startup.
+
+`apps/controller/src/worker-startup.ts:startWorker` reports invalid settings as
+`AUDIT_OTLP_CONFIGURATION_INVALID`. Without a Collector, or when
+`apps/controller/src/worker.ts:1697` rejects the IAM Driver, the Worker does
+not start the export loop. Neither condition disables the database trigger.
 
 `packages/occ/src/state/postgres-audit-otlp.ts:createPostgresAuditOtlp` leases
 up to 32 records for one approval using PostgreSQL row locks that skip other
@@ -131,6 +146,9 @@ have accepted part of the batch before interruption.
 
 ## Debugging and Verification
 
+- Run `node --test --test-name-pattern="Agent audit export" tests/integration/production-kubernetes-packaging.test.mjs`
+  with Helm and yq to check the rendered Worker and its configuration loader.
+  This does not test a live Secret projection or Collector delivery.
 - Read `audit.otlp_health` in the worker logs for queue age, overload, failed
   requests, rejected records, unconfirmed attempts, and latest full acceptance.
 - Verify persistence at the downstream consumer. A Collector acknowledgment
@@ -148,6 +166,8 @@ have accepted part of the batch before interruption.
 
 ## Changelog
 
+- 2026-12-16 22:46: Document the Helm restriction on Collector hostname labels. (authoring-run/c8f06c08-556f-4198-838a-d5a08f082e12 - f33afb6d0a587c72cc936ffe61310dbf234b303a)
+- 2026-12-16 15:02: Trace the stock Helm configuration and Worker-only Secret projection. (authoring-run/0b10ea49-790f-4212-bc7b-434d42ba0be1 - 296f1f205ee5c80c00051b1b868a912289da9974)
 - 2026-12-11 21:04: Move export to 0145 and account for revoked send intents. (authoring-run/8eb9b52a-083a-4855-8e3e-51fbb017f0a6 - 78883406355e2e091a55b39964c1b7c3d11255d0)
 
 - 2026-12-11 07:28: Move export to 0143 after retention. (authoring-run/fc086f45-37d7-4a6b-85c8-2eddc5992b4d - 0e66b76552e4da81b5e560065ba5742cae7775e1)

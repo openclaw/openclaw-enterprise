@@ -10,6 +10,7 @@ import type { OpenClawConfigurationDocument } from "../../packages/contracts/src
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { run as runCommand } from "../fixtures/repository-credentials/process.ts";
 import { prepareObservabilityNativeRepository } from "./observability-native-repository.ts";
+import { installAuditReceiver } from "./production-audit-receiver.ts";
 import { createObservabilityCollector } from "./production-observability-collector.ts";
 import { installProductionHelmControlPlane } from "./production-helm-real.ts";
 import {
@@ -51,7 +52,7 @@ type Labels = Record<string, string>;
 type InstallationOptions = {
   modelTurns?: boolean;
   nativeRepository?: boolean;
-  monitoring: "metrics-and-logs" | "logs" | "none";
+  monitoring: "metrics-and-logs" | "logs" | "audit-export" | "none";
   initialAgentImageTag?: string;
 };
 
@@ -347,6 +348,21 @@ export async function installObservabilityControlPlane(
     );
     repositoryCredentials = prepared;
   }
+  const createSecret = (name: string, stringData: Record<string, string>, namespace = system) =>
+    apply({ apiVersion: "v1", kind: "Secret", metadata: metadata(name, namespace), stringData });
+  const auditReceiver =
+    monitoringMode === "audit-export"
+      ? await installAuditReceiver({
+          directory,
+          monitoring,
+          image: images.node,
+          secret,
+          createSecret,
+          apply,
+          metadata,
+          kubectl,
+        })
+      : undefined;
   const { serviceKey } = await installProductionHelmControlPlane({
     selection,
     images,
@@ -358,6 +374,7 @@ export async function installObservabilityControlPlane(
     authBaseURL: "https://observability.example.invalid",
     agentNativeAdminDomain: "agents.example.invalid",
     installationName: "Observability acceptance",
+    controlPlaneAudit: auditReceiver?.values,
     repositoryCredentials,
     databaseName: `openclaw_k8s_observability_${suffix}`,
     apiClients: [{ namespace: system, podLabels: { app: "operator" } }],
@@ -746,9 +763,8 @@ export async function installObservabilityControlPlane(
       forbidden: [sentinel, readString(agent.name, "Agent name")],
     };
   }
-  const createSecret = (name: string, stringData: Record<string, string>, namespace = system) =>
-    apply({ apiVersion: "v1", kind: "Secret", metadata: metadata(name, namespace), stringData });
   return {
+    auditReceiver,
     selection,
     images,
     suffix,

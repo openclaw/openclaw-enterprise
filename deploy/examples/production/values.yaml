@@ -80,6 +80,20 @@ channelEgress:
   enabled: false
   excludedCidrs: []
 
+# Optional: after enabling Control Plane audit, arrange approval, Collector access and
+# existing Secrets as described in docs/guides/topics/audit-export.md. Replace the pin.
+# controlPlaneAudit:
+#   enabled: true
+#   otlpExport:
+#     enabled: true
+#     endpoint: https://collector.example.invalid:4318/v1/logs
+#     certSha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+#     tokenSecretName: audit-export-token
+#     tokenSecretKey: collector.token
+#     # Omit both CA fields for Node.js default trust.
+#     caSecretName: audit-export-roots
+#     caSecretKey: roots.pem
+
 # Metrics listeners are enabled privately. Set both selectors to admit your scraper.
 metrics:
   enabled: true
