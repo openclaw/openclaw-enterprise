@@ -141,13 +141,10 @@ the commit still matches.
 
 ## Linear tool-use qualification
 
-The opt-in `openshell-linear-read` scenario boots the shipped Kubernetes and
-OpenShell stack. Through OCE APIs it creates the credential source and a dedicated
-Linear Agent with the shipped Codex configuration. A normal turn through the
-configured OCE Gateway route must call a native Linear tool and return known
-data successfully. Kubernetes access runs the API client in the existing
-controller and reads evidence without replacing Drivers, reading Gateway
-passwords from Secrets, or patching workloads.
+The opt-in `openshell-linear-read` scenario starts Kubernetes and OpenShell.
+OCE creates a Credential Source and dedicated Linear Agent with stock Codex settings.
+A Gateway turn must call a native Linear tool and return known data. The controller
+runs the API client without replacing Drivers, reading Gateway passwords or patching workloads.
 
 Set `OCC_TEST_QA_CODEX_TOKEN_FILE` to an existing connected account's token file
 and `OCC_TEST_QA_CODEX_MODEL` to an authorized model ID. Supply the harmless read
@@ -166,14 +163,12 @@ cannot prove a Linear tool call.
 
 See [host relay diagnostics](docker.md#verify-host-routing-relay-diagnostics).
 
-Stop reusable environments first. Tests own disposable clusters.
-Install the [prerequisites](README.md#requirements-and-credentials), Docker or
-Podman, k3d, kubectl and Helm, then run `pnpm cli:build`.
+Stop reusable environments. For disposable clusters, install Docker or Podman,
+k3d, kubectl, Helm and the [prerequisites](README.md#requirements-and-credentials).
+Run `pnpm cli:build`.
 
 ```sh
-# Kubernetes: real first-Agent reply and browser access.
-# Install certutil and sandboxed Chromium per the prerequisites.
-# Select an authorized OpenAI API key and model.
+# Kubernetes: certutil, sandboxed Chromium, authorized model and key.
 OPENAI_API_KEY_FILE=/secure/oce/openai-api-key OCC_TEST_OPENAI_MODEL="$MODEL" \
 OCC_TEST_DEV_UP_OPENSHELL_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
@@ -183,26 +178,30 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Each command skips the other case. Both check setup, Workspace reconciliation,
-and cleanup. Kubernetes adds browser access and a real Agent reply using an OIDC
-fixture and `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`; PATs are excluded. Compose
-needs no model credential or call. Docker is default; set
-`OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman` for Podman.
+Gateway import requires the runtime verifier. Enrollment uses a Python 3 POSIX
+terminal and compares synthetic input with the loopback registration request,
+not stored credentials. A separate ephemeral k3d Pod verifies a stock backup
+with PostgreSQL shared state and SQLite Agent data before testing refusal.
+No host mounts, Services or service account tokens.
 
-For prepared Docker Compose images, set `OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE`
-to an immutable development-controller reference under
-`127.0.0.1:<port>/openclaw-ci-first-images-<id>/controller` and
-`OCC_KUBERNETES_RUNTIME_IMAGE` to an immutable runtime reference. Use locally
-inspectable images built from and labeled with this checkout's revision. Never
-relabel images. Retain provenance. The override replaces all five builds and preserves assertions.
-Unset both variables for source-build coverage.
+On cache misses, keep the loopback registry running. Install Skopeo and reserve
+space for verified blobs, the uncompressed archive and loaded layers.
 
-For Kubernetes, `OCC_TEST_NATIVE_BROWSER_RECEIPT` selects a new file in an existing
-directory for source, image identities, and assertions; otherwise a temporary
-path is printed. Overwrites are refused. CI retains `native-browser-receipt-*`
-JSON for seven days, including successes, without cookies, OAuth exchanges,
-model text, or media. [Console visual review](../contributing/console-storybook.md#appearance-review)
-separately requires screenshots and video.
+Both profiles test setup, Workspace reconciliation and cleanup. Kubernetes tests
+OIDC browser access and a reply with `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`,
+never PATs. Compose needs neither credentials nor inference.
+Set `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman` to replace Docker.
+
+To skip all five Compose builds, pin `OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE`
+under `127.0.0.1:<port>/openclaw-ci-first-images-<id>/controller` and
+`OCC_KUBERNETES_RUNTIME_IMAGE`. Both images must be locally inspectable and built
+and labeled at this revision. Never relabel. Unset both for source builds.
+
+Kubernetes writes image, source and assertion evidence to a new
+`OCC_TEST_NATIVE_BROWSER_RECEIPT` file in an existing directory or prints a
+temporary path. CI keeps all `native-browser-receipt-*` JSON for seven days
+without cookies, OAuth exchanges, model text or media.
+[Console review](../contributing/console-storybook.md#appearance-review) also requires screenshots and video.
 
 ## OpenShell
 

@@ -9,6 +9,119 @@ see [Resume an installation in progress](deploy/production-handoff.md#resume-an-
 For all commands and flags, see the [CLI command reference](../reference/cli.md).
 To deploy through the browser, see [Create and deploy Agents in the console](../reference/console/create-and-deploy.md).
 
+## Check a Gateway backup
+
+Before you transfer a backup, use an Installation-scoped key with Installation
+and Namespace read access. Select a ready Namespace. Install a trusted
+`openclaw` CLI on the machine with the archive. Run:
+
+```sh
+occ agent import --check --archive "$ARCHIVE" --output json
+```
+
+The command checks Dedicated OpenClaw provisioning and runs
+`openclaw backup verify` locally. It requires a verified SQLite inventory,
+an explicit empty PostgreSQL snapshot inventory, no symbolic links and a
+recognized release version. If the inventory is missing, create a fresh backup
+from SQLite state. Backups with PostgreSQL captures are not supported. Run `openclaw backup create
+--verify` without `--only-config`. Do not use a local-companion checkpoint.
+Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
+and verifier scratch. Before verification, the CLI rejects archives that
+expand beyond 4 GiB or contain more than 16,384 tar entries. The count includes
+directories and entries outside the manifest because the verifier indexes every
+member. A writable relative `TMPDIR` resolves from the directory where you run
+`occ`. If the Installation read rejects a Namespace key, use
+an Installation-scoped key. Changing `--namespace` does not fix that error.
+The manifest and verification report must each fit in 1 MiB. Increase
+`--timeout-seconds` for large archives. If the selected Sandbox is unavailable,
+restore it and check `occ installation get` before retrying. If a Sandbox
+setting prevents Dedicated OpenClaw, review the reason and select a compatible Installation.
+
+Success reports the backup version, `versionMatch: unchecked` and
+`imported: false`. The check does not compare the image version, inspect all
+settings, upload data or create an Agent. Keep the backup private. It can
+contain credentials. See the [check flow](../flows/gateway-import.md).
+
+### Preview Agent settings
+
+To check a proposed Dedicated OpenClaw draft, select a destination name and
+an OpenAI model. This sends the proposed settings to OCC, not the backup:
+
+```sh
+occ agent import --preview-settings --archive "$ARCHIVE" \
+  --name "$NAME" --model openai/gpt-5.1 --output json
+```
+
+Use a full Linux or macOS gzip backup with one default Agent. Preview accepts
+up to 16,384 tar entries, 1 GiB compressed and 4 GiB expanded. The manifest and
+each configuration file must fit in 1 MiB. Relative `$include` references must
+stay inside the original configuration directory and identify archived JSON
+configuration files. Later includes override earlier ones, then sibling settings
+override the result. Arrays concatenate. Preview never reads missing fragments
+from the host. For JSON5, ambiguous paths or [oversized include graphs](../flows/gateway-import.md#3-validate-an-unsaved-agent),
+consolidate the source configuration as JSON and create another verified backup.
+Use a protected local temporary directory with space for a private copy and
+uncompressed database snapshots. Check it after an interruption.
+
+Preview needs Namespace read and Agent create access, not Installation read.
+Use an implicit main or one native `agents.entries` key normalized to `main`.
+For legacy `agents.list`, normalize a copy, then create a new full verified backup.
+For an `unresolved` model, check the original alias or profile on the source.
+Preview uses your selected model. It cannot confirm that the two match.
+A kept model ID does not preserve its Harness. The draft replaces source
+routing with native OpenClaw. The report names each configured routing scope
+(defaults, `main` or both). A bare `agentRuntime.id` means neither scope
+specified a runtime ID.
+The report identifies replaced default and main workspaces and the main Agent
+directory by setting name. It does not print or send the source paths.
+Add `--source-id "$SOURCE_ID"` to check Source
+readiness and your permission to operate it in this Namespace. The JSON field
+`sourceAccessChecked` records this check, not compatibility with the model.
+OCC does not save the draft or reserve the name.
+
+Review the report before you proceed. The preview uses the selected model and
+the standard OpenAI Responses endpoint. For thinking and verbosity, it uses
+each `main` override or the corresponding default. A fallback list alone does
+not replace the default primary model. It replaces Gateway listener settings and
+omits archived credentials, endpoints, plugins and other settings. The report
+lists decisions without copying values. Review unlisted settings locally.
+A valid draft does not prove deployment, version compatibility or state transfer.
+
+### Prepare one OpenAI Credential Source
+
+Both commands require Installation and Namespace read access, a ready Namespace,
+Dedicated Proxy model delivery and the OpenAI preset. Use HTTPS or a development
+loopback IP.
+
+Enrollment requires Linux or macOS, Source create permission and a **fresh OpenAI
+project key**, not an archived sign-in. Windows refuses enrollment before prompting
+or creating a receipt. Choose a new receipt in a private directory:
+
+```sh
+occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIVE" \
+  --enroll-openai "Gateway model" --enrollment-receipt ./gateway-model.jsonl
+```
+
+Check the destination. Enter the key and press Enter. **This does not send it.**
+To authorize transfer, type the displayed `ENROLL` phrase with its one-time code
+and press Enter. Both inputs stay hidden. A blank or incorrect confirmation or
+Ctrl-C at either prompt cancels without a receipt or Source. The CLI rejects
+tabs and other controls without editing or trimming the key.
+
+Keep the metadata-only receipt. Follow any denial instructions. If custody is
+unknown, **do not repeat enrollment**. List Sources in that Namespace. If none
+matches, ask the TokenService operator to reconcile custody first.
+
+To check a ready static OpenAI Source with read access, without changing it:
+
+```sh
+occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import --archive "$ARCHIVE" \
+  --openai-source "$SOURCE_ID"
+```
+
+Neither mode tests the key against OpenAI. Use [settings preview](#preview-agent-settings)
+with `--source-id` to check operate access.
+
 ## Install the CLI and start a local stack
 
 `install.sh` installs a SHA-256-verified `occ` release binary along with pinned

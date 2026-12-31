@@ -63,6 +63,7 @@ var commandPermissions = map[string]commandPermission{
 	"service-key create":                  {[]string{"createServiceKey"}, []string{"installation.administer"}, ""},
 	"service-key revoke":                  {[]string{"revokeServiceKey"}, []string{"installation.administer"}, ""},
 	"agent create":                        {[]string{"createAgent"}, []string{"agent.create", "configuration.read"}, "access to the ServiceAccount and credential sources it binds"},
+	"agent import":                        {[]string{"getNamespace"}, []string{"namespace.read"}, "Agent create for --preview-settings, Credential Source operate for --source-id, Credential Source create for --enroll-openai, Credential Source read for --openai-source or Installation read outside preview"},
 	"agent list":                          {[]string{"listAgents"}, []string{"namespace.read"}, ""},
 	"agent get":                           {[]string{"getAgent"}, []string{"agent.read"}, ""},
 	"agent update":                        {[]string{"updateAgent"}, []string{"agent.update", "configuration.read"}, "access to the ServiceAccount and credential sources it binds, and SandboxPolicy read when the Agent has saved network policy additions and repository bindings"},
@@ -216,6 +217,18 @@ type refusalHintError struct {
 func (err *refusalHintError) Error() string { return err.err.Error() + "\n" + err.hint }
 func (err *refusalHintError) Unwrap() error { return err.err }
 
+// A multi-operation command can name the failing read. Preserve its hint
+// instead of adding a second, potentially conflicting command-wide remedy.
+func (app *application) withRefusalHint(command *cobra.Command, path string, err error) error {
+	if _, hinted := err.(*refusalHintError); err == nil || hinted {
+		return err
+	}
+	if hint := app.refusalHint(command, path, err); hint != "" {
+		return &refusalHintError{err: err, hint: hint}
+	}
+	return err
+}
+
 // addRefusalHints wraps every runnable command under root so a 403 also
 // prints the hint for that command.
 func (app *application) addRefusalHints(root *cobra.Command) {
@@ -228,11 +241,7 @@ func (app *application) addRefusalHints(root *cobra.Command) {
 		path := strings.TrimPrefix(command.CommandPath(), root.Root().Name()+" ")
 		command.RunE = func(command *cobra.Command, args []string) error {
 			app.commandPath = path
-			err := run(command, args)
-			if hint := app.refusalHint(command, path, err); hint != "" {
-				return &refusalHintError{err: err, hint: hint}
-			}
-			return err
+			return app.withRefusalHint(command, path, run(command, args))
 		}
 	}
 }

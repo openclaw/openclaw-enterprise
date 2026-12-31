@@ -237,7 +237,11 @@ func decodeResponseData(status int, responseBody []byte) (any, error) {
 }
 
 func (client *Client) sendEmpty(method string, segments []string) error {
-	status, header, responseBody, err := client.execute(method, segments, nil)
+	return client.expectNoContent(method, segments, nil)
+}
+
+func (client *Client) expectNoContent(method string, segments []string, body any) error {
+	status, header, responseBody, err := client.execute(method, segments, body)
 	if err != nil {
 		return err
 	}
