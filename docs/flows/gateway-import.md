@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-31"
-last_updated_session: authoring-run/19c959b2-2708-459e-ba70-a4ef3f14ca28
+last_updated_session: authoring-run/75832da3-581b-4de3-a6d9-029c66401bf1
 ---
 
 # Gateway backup check flow
@@ -173,10 +173,11 @@ selects or restores files.
   continues prose but starts code at a block boundary. Hyphens or equals signs
   indented at most three columns can underline a paragraph. Neither indented code
   nor a link definition supplies the next paragraph's operand. Definitions can
-  start items, not interrupt prose. Within one list and quote container, the
-  destination and optional title may each start on the next line.
-  A final percentage item (`* 50%`) ends a complete comparison; separated `%`
-  needs an operand. Signed numbers can wrap; ordered markers aren't operands.
+  start items, not interrupt prose. Labels (999 characters) and titles may wrap
+  within one nonblank container; destinations may start on the next line.
+  Quantity captions like `* 50% **complete**` end complete comparisons. Labels
+  allow emphasis, links, quotes and code. Separated `%` needs an operand.
+  Signed numbers can wrap; ordered markers aren't operands.
   Borrowed expressions end at siblings, new blocks or outdents after blanks.
   Paired stars mark prose; attached factors multiply. Notes close before another `<`.
   Table headers and dividers match width and quote depth; trailing cells are optional.
@@ -229,6 +230,8 @@ and checks that staging is empty. It does not interrupt a filesystem removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31 01:35: Bound quantity captions and wrapped definitions. (authoring-run/75832da3-581b-4de3-a6d9-029c66401bf1 - 6ac29587)
 
 - 2026-12-31 00:24: Separate percentage lists and continued link definitions from comparison operands. (authoring-run/19c959b2-2708-459e-ba70-a4ef3f14ca28 - 5997546277)
 

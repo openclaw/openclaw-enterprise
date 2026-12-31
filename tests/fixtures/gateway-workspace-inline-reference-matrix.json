@@ -1,0 +1,278 @@
+[
+  {
+    "id": "caption-bad-close",
+    "text": "0<x && y>10\n* 5% **ready*",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-bad-link",
+    "text": "0<x && y>10\n* 4% [stage](notes(v2).md",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-code-run",
+    "text": "0<x && y>10\n* 12% ``phase `one` ``",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-code",
+    "text": "0<x && y>10\n* 12% `phase two`",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-crlf",
+    "text": "> 0<x && y>10\r\n>  * -6.25% [ready](./notes.md)\r\n",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-emphasis",
+    "text": "0<x && y>10\n- 31% *stable*.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-fold",
+    "text": "0<x && y>10\n* 50% **complete**\n  2 *",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-link-ref",
+    "text": "0<x && y>10\n* 9% [stage][release]",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-link",
+    "text": "0<x && y>10\n* 9% [stage](notes(v2).md)",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-modulo-factor",
+    "text": "0<x && y>10\n* 11% scale *",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-modulo",
+    "text": "0<x && y>10\n- 84 % 5",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "caption-no-bound",
+    "text": "0<x && y>10 +\n* 50% **complete**",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-number-tail",
+    "text": "0<x && y>10\n* 11% 3 +",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-punctuation",
+    "text": "0<x && y>10\n* 70%: **ready**, `verified`!",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-quoted-escape",
+    "text": "0<x && y>10\n* 51% \"say \\\"ready\\\"\"!",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-quotes",
+    "text": "0<x && y>10\n+ .5% “ready now”.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-raw",
+    "text": "0<x && y>10\n* 50% **complete**\n\n<details open>",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-strong",
+    "text": "0<x && y>10\n* 50% **complete**",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-term",
+    "text": "0<x && y>10\n* 13% factor * 2",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "caption-trailing-operator",
+    "text": "0<x && y>10\n* 82% **done** +",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "caption-underscore",
+    "text": "0<x && y>10\n+ 6% __ready__",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-at-limit",
+    "text": "[𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸\n abc]: docs.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-bad-destination",
+    "text": "[release\n notes]: docs(v2.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-blank",
+    "text": "[release\n\n notes]: docs.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-broken-url",
+    "text": "[release\n notes]: docs(\n v2).md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-escaped",
+    "text": "[release\\[\n notes\\]]: docs.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-heading",
+    "text": "[release\n# cut\nnotes]: docs.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-in-code",
+    "text": "    [release\n    notes]: docs.md\n    Text 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "reference-item-exit",
+    "text": "- [release\n- notes]: docs.md\n  <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-item",
+    "text": "- [release\n  notes]: docs.md\n  <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-nested",
+    "text": "[release\n [bad]]: docs.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-next-title",
+    "text": "[r]:\n docs.md\n (release\n notes)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-one-line",
+    "text": "[release]: docs.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "reference-over-limit",
+    "text": "[𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸\n abc]: docs.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-paragraph",
+    "text": "Some notes\n[release\n notes]: docs.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-quote-boundary",
+    "text": "[release\n> notes]: docs.md\n> <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-quote-crlf",
+    "text": "> [release\r\n> notes]: docs.md\r\n> <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-raw",
+    "text": "[release\n notes]: docs.md\n<details open>\n<x && y>10",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "reference-soft-label",
+    "text": "[release\n notes]: docs.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-three-lines",
+    "text": "[release\n cycle\n notes]:\n  docs(a(b)c).md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-title-blank",
+    "text": "[r]: docs.md (release\n\n notes)\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-title-escape",
+    "text": "[r]: docs.md (release\\)\n notes)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-title-fold",
+    "text": "[r]: docs.md (release\n notes)\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-title-garbage",
+    "text": "[r]: docs.md (release\n notes) trailing\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-title-open",
+    "text": "[r]: docs.md (release\n notes\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "reference-title-quote",
+    "text": "[r]: docs.md \"release\n notes\"\n    Limit 12\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  }
+]
