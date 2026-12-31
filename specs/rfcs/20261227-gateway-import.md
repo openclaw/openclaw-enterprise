@@ -14,21 +14,17 @@ author: roboclaw-bot
 
 ## Summary
 
-Recommend **Migrate** first: restore conversations and reviewed settings from verified backup to a new OpenClaw Enterprise (OCE) Agent. **Attach** proposes in-place management, including macOS.
+Recommend **Migrate** for one SQLite `main` Agent with the default workspace on disposable k3d. The operator imports a verified backup into a new Agent and continues an old conversation. The first code change is [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102). A single follow-on change implements pre-start restore in bundled Kubernetes Compute.
 
 ## Motivation
 
-[Provisioning](../../docs/flows/agent-provisioning.md) omits sessions. Copying the
-Gateway home imports sign-ins and grants. [SSH Compute](../../docs/reference/drivers/ssh-compute.md)
-refuses foreign units.
+[Provisioning](../../docs/flows/agent-provisioning.md) creates an Agent without the old sessions. Copying a Gateway home also copies sign-ins and grants. The [Embedded Gateway](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage) already mounts both the Agent database and workspace from its own claim. Use that boundary instead of adding a second runtime or handing a writable mount between Pods.
 
 ## Goals and limits
 
-Support one native `main` Agent, SQLite, default workspace and Dedicated
-OpenClaw on single-cluster Kubernetes with a [worker-capable Sandbox](../../docs/reference/harness-execution.md#native-worker-support).
-Keep [one Gateway per Agent](../../docs/design.md#details) and separate Harness storage.
-Refuse other layouts before provisioning. Never merge histories, replace an
-Agent or run both copies.
+Use [Embedded OpenClaw in development mode](../../docs/reference/agents/deployment.md#development-mode), Kubernetes Compute and no Sandbox Driver. This is a development recommendation, not a production isolation claim. The Gateway, Harness and tools share a Pod and can read the delivered model credential. Use an authorized disposable static Source. Never substitute Embedded for a requested sandboxed deployment.
+
+Keep [one Gateway per Agent](../../docs/design.md#details). Do not adopt, overwrite or run the source alongside the destination. Do not merge histories. Dedicated execution and Attach are later work.
 
 ## Proposal
 
@@ -46,32 +42,9 @@ Pre-upload inspection cannot identify the restoring image. Omit inspection Jobs,
 
 ### Protect the archive and every temporary copy
 
-Recommend a separately installed, default-off allocator-owned broker. Its unprivileged
-Container Storage Interface (CSI) frontend registers through kubelet's driver-specific
-sockets. Operator-approved bootstrap on designated nodes confines broker operations
-in-kernel to the dedicated pool, exclusive device and granted target parent.
-Neither pathnames nor Pod UIDs enforce confinement. No frontend, Compute or helper
-mount or device privileges. `ReadWriteOnce` permits same-node writers;
-post-mount tickets check too late.
+Use one isolated staging owner per import. Do not transfer its writable mount to a successor. Before upload, reserve bounded encrypted storage for the archive, [verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167), extraction, journals and conversion. Verify mount identity and quota, disable swap, use a read-only root and keep home, working directory, `TMPDIR`, `TMP`, `TEMP` and restore target inside protection. No API or proxy spooling, host fallback or content logs.
 
-Before upload, jointly cap encrypted archive, [verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167),
-extraction, journals, scratch and conversion output. Only the isolated helper reads
-archives. Verify mounts, read-only root, home, working directory, `TMPDIR`,
-`TMP`, `TEMP` and restore target. Forbid fallback paths, API/proxy spooling and content logs.
-
-At `NodePublishVolume`, match kubelet's trusted request to the grant outside the
-tenant Namespace: original Installation, cluster, Namespace and Node UIDs, pool,
-registration UID, allocation, observed backing identity, phase, restricted Job/Pod UIDs,
-publish generation, handle and target. Caller attributes
-grant nothing. Serialize allocation, attachment, publish and unpublish with retirement.
-Persist intent before attach. Retry only identical live grants; unpublish only
-recorded mounts. Before handoff, verify mount, writer and writable-alias drain on-node.
-
-Completion, failure, cancellation or expiry permanently fences creates and publishes;
-only drain and dispose. Recover on the original pool after restart or Namespace loss.
-Before unlink, require durable retirement and verified nonattachment or detach.
-`NeverAllocated` requires affirmative history; `Destroyed` requires verified key absence
-and backing destruction. Hold changed or inaccessible originals; retry with redacted audit receipts.
+Bind the original allocation and writer to the Installation, Namespace UID, import, image and expiry. Keep cleanup evidence outside the workload. Only offline tools read the archive. Loss of the original owner before completion requires a fresh preview, not another mount. Fence further writes on termination. Verify writer and mount drain, key absence and destruction of temporary copies, including after expiry or a crash. Hold uncertain cleanup. Pod deletion alone is not proof.
 
 ### Review the workspace separately
 
@@ -94,17 +67,13 @@ trust extensions. Files and history never authorize access or tool use.
 
 ### Apply the reviewed result
 
-Select a [Credential Source](../../docs/reference/credential-sources.md); enroll fresh static keys only via TokenService’s Source enrollment API. After enrollment or rebinding, renew consent, POST archive and Source ID to `import-preview`, confirm and apply the new preview. GET and Apply cannot rebind Sources.
+Bind a ready [Credential Source](../../docs/reference/credential-sources.md) through `harnessAuth`. Enroll a fresh model key with TokenService, never from archived credentials. Reconfirm after rebinding. Keep values out of Configuration, work, receipts, reports, audit and logs. Use [normal startup delivery](../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw) only in the destination Gateway, not the restore process.
 
-Require fresh OAuth and Gateway credentials, `harnessAuth` for models and [SecretRefs](../../docs/reference/configuration/secrets.md) for Gateway settings. Ignore archived endpoints. Exclude credential values from Configuration, revisions, work, reports, logs and audit.
+Exclude and report all channel settings, credentials and network grants. Closing the user route does not stop [Slack Socket Mode](../../docs/reference/drivers/slack-channel.md#credential-validation). No channel connection may start during import. A later channel deployment requires separate authorization and a supported execution mode.
 
-Exclude and report channel settings, credentials and network grants. [Slack Socket Mode](../../docs/reference/drivers/slack-channel.md#credential-validation) needs no inbound route. Require separate authorized post-activation channel deployment.
+Use `occ agent import --apply PREVIEW_ID --receipt FILE --development`. Show proposed settings, omissions and destinations. Require the matching local archive to review any startup file before approval. Persist the private request receipt before submission. After reply loss, `--resume FILE` replays only the same request against the original destination, not the archive.
 
-`occ agent import --apply PREVIEW_ID --receipt FILE` fetches the OpenClaw Control Plane (OCC) preview. Prompt for destinations; default to omission. Before local instruction display, require `--archive FILE`; verify archive and file digests against OCC. Confirm paths, digests, omissions, activations and mode; only `--development` selects development. Preserve deployment checks.
-
-Before sending, save actor, OCC origin, Installation, Namespace and complete request in a new private receipt without file paths, contents or credentials. After reply loss, `occ agent import --resume FILE` replays it unchanged to that destination without rereading inventory.
-
-Dashed: proposed. Solid: existing provisioning.
+Dashed arrows are proposed. The solid arrow is existing provisioning.
 
 ```mermaid
 ---
@@ -162,9 +131,9 @@ Only stock SDK/Doctor rebuilds supported text and branches in clean stores. Pref
 Keep the new identity's [state and client database binding](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
 Never execute archived SQL/DDL, copy raw databases, write source/live stores, restore grants, sign-ins, deliveries, approvals or schedules, or replay jobs.
 
-Require a separate fresh Agent-owned `ReadWriteOncePod` (RWOP) Gateway claim, no competing writers and initial importer/authorized-administrator access only. Otherwise refuse.
+Compute creates a fresh Agent-owned `ReadWriteOncePod` claim. Bind its UID, volume and StorageClass to the first revision. A separate offline writer receives only the verified packet and approved files over an authenticated one-use stream, not the archive. Bind delivery to the live work, writer Pod UID, claim UID, digests and deadline. Never expose the staging mount to the writer.
 
-Initialize the reserved Sandbox without enrollment or execution. Before enrollment-only Gateway start, verify both durable store receipts against Agent, archive digest, workspace manifest and storage identities. Enroll that instance, recheck its workspace receipt and activate the Harness before admitting users. Block competing deployments through activation and provisioning, even after saving revision one. Retain failures, partial writes and changed identities for recovery; never overwrite later work. Recover replies from status, report retained resources and enrolled Sources, and preserve shared Sources. Isolate and stop failed targets before source restart.
+Restore the state, client and Agent stores and reviewed workspace to the [Gateway subpaths](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage). Verify the session graph, file digests and database binding before recording completion. Require independent disposal of the writer's encrypted scratch and absence of the writer before creating the Gateway Deployment. No partial start. Reuse committed receipts, never replay bytes. Verify the same claim on restart and redeploy. Never recreate a missing imported claim. On deletion drain writers, delete the original claim by UID and confirm absence before releasing the binding.
 
 ### Attach: design only
 
@@ -185,7 +154,7 @@ unknown. Detach revokes access but preserves files and service.
 `{kind: "gatewayImport", requestId, previewId, inventoryDigest, optionIds, development}`.
 Reject extra fields; fingerprint the whole body. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts), authorize, then look up Namespace, actor and request ID first. Reauthorize replays: match returns the handle even after cleanup; changes conflict. Neither reads staging nor enqueues.
 
-Only new requests lock unused, unexpired previews. Resolve frozen name, Configuration, Dedicated mode and `harnessAuth` server-side. Recheck owner, grants, archive digest, image, Sources and policy. Reject drift and missing, duplicate or unknown choices. Atomically bind choices, consume preview and enqueue; set a separate job cleanup deadline.
+Only new requests lock unused, unexpired previews. Resolve frozen name, Configuration, Embedded development mode and `harnessAuth` server-side. Recheck owner, grants, archive digest, image, Sources and policy. Reject drift and missing, duplicate or unknown choices. Atomically bind choices, consume preview and enqueue; set a separate job cleanup deadline.
 
 ### IAM
 
@@ -197,7 +166,7 @@ before effects. Audit actor, destination, result and denials without content.
 
 ### Database entities
 
-Persist preview owner, expiry and opaque staging references in PostgreSQL; bind the confirmed selection digest to one request. Keep manifests and contents, including approved instructions, in protected staging, never `initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields, `workspace_setups` or the bootstrap Secret. Sandbox receives approved files by protected handoff; only the live destination retains them after cleanup. Retain restore status and volume identities. Bind the opaque nonsecret Configuration receipt to its provisioning effect, outside public status.
+Persist preview owner, expiry and opaque staging references in PostgreSQL; bind the confirmed selection digest to one request. Keep manifests and contents, including approved instructions, in protected staging, never `initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields, `workspace_setups` or the bootstrap Secret. Only the destination retains approved files after cleanup. Retain restore status and volume identities. Bind the opaque nonsecret Configuration receipt to its provisioning effect, outside public status.
 
 ### Driver contracts
 
@@ -205,68 +174,27 @@ Import alone requires [Configuration Driver](../../packages/contracts/src/driver
 
 After expiry, inspect and clean under a live claim only. Exclude recorded Configurations. Conditionally delete unchanged originals; preserve replacements and hold uncertainty. Status and retry explain expiry, new previews and retained Agents. Ordinary provisioning stays unchanged.
 
-[Compute](../../packages/contracts/src/drivers/compute/index.ts) owns staging and the offline helper,
-isolated from the Gateway and its credentials. Verify image and storage identities,
-placement and capacity. Optional initial state accepts an Agent-bound restore
-reference in `prepareRevision`. Restore before Gateway Deployment creation;
-report completion or refusal and clean staging. Refuse unsupported Drivers,
-missing helpers, expired reservations and changed targets.
-
-Extend [Sandbox](../../packages/contracts/src/drivers/sandbox/index.ts) with
-optional workspace validation, pre-enrollment staging and reserved-instance
-activation. Keep the bootstrap Secret separate. Compute supplies an immutable
-manifest digest, setup ID and one-use approved-file reference scoped to
-Namespace, Agent and Sandbox instance. Sandbox validates paths and storage
-limits before writes, locks setup, verifies files and records workspace
-completion. Return a receipt or refusal. Recover lost replies from the receipt,
-not stream replay. Deny raw-backup and Gateway-claim access. Reject unsupported
-providers before upload.
-
-At launch, require the Gateway to enforce the enrolled device's authority for
-worker commands and session hosting. Require the selected Credential Proxy to
-bind Source delivery to that reserved Sandbox and process before writing.
-[Provider attachment](../../apps/controller/src/backends/openshell/proto/gateway.proto)
-checks name and version, not [immutable identity](https://github.com/ai-openshell/openshell/issues/5794).
-Refuse upload without both guarantees.
-
-Attach separately needs enrollment, observation, scoped control and nondestructive
-release. Preserve SSH ownership checks.
+[Compute](../../packages/contracts/src/drivers/compute/index.ts) owns reservation, protected transfer, selection and cleanup. Its optional initial state binds the Agent, archive, image and approved manifest in `prepareRevision`. The bundled Kubernetes Driver restores before first start. Readback verifies stored receipts without rewriting data. Missing support must never start an empty replacement. No Sandbox contract change for Embedded.
 
 ## Simplifications
 
-Reuse provisioning, Credential Sources and deployment status. Image tags cannot
-verify package versions.
+Use one existing Gateway volume and normal model delivery. This removes the separate worker enrollment, Provider attachment and cross-Pod staging handoff from the first milestone. Keep provisioning authorization, private staging, cleanup and first-deployment ownership.
 
 ## Acceptance Criteria
 
-Open criteria: use disposable k3d (`occ dev up`), PostgreSQL, IAM, TokenService, Kubernetes Compute and a matching runtime.
-
-- **AC-1:** Back up several sessions, workspace files, a non-default setting and disposable credential on a real Gateway with `openclaw backup create --verify`. Authorize preview and apply. Compare report with saved Configuration; verify Source binding and credential absence from Configuration and restored sign-ins. Observe pre-start restore completion and history/workspace continuity across Pod replacement. Continue an imported conversation with a test credential; verify the model reply. Record missing model proof separately.
-- **AC-2:** Compare current and real older backups in-image; show both versions and mismatch remedy. Exercise changed image, corrupt archive, unsupported layout, wrong Namespace and revoked grant. Include a real full backup with detached cold history absent from SQLite; refuse unpreservable history despite database/SDK agreement. Require explicit refusals, audited denials, no new Agent or Gateway start. Interrupt restore; no competing deployment may start incomplete state.
-- **AC-3:** Apply from a fresh CLI; lose the reply and replay after cleanup: one handle and Agent. Refuse changed choices and expired unused previews. Interrupt restore: no partial start. Stall enrollment: no channel traffic or competing deployment through activation. Expire an unsent create, lose a write reply and interrupt cleanup; recover without late deployment. Preserve recorded, changed and replaced documents.
-- **AC-5:** Verify nested document and approved startup bytes in the real Harness; exclude unapproved instructions and hooks. Reject changed approval digests; preserve later edits on retry. Refuse unsupported Sandboxes before upload and changed destinations before queuing. Check instruction marker absence from PostgreSQL work/setup rows, backups and Secrets.
-- **AC-6:** Verify mounts and quota during verification/extraction. Observe the original Pod mounting pinned backing; deny replacements and post-retirement publishes. Interrupt each stage and restart the worker. Verify timeout disposal, no readable copies after cleanup and audited failures.
-- **AC-4 (future Attach):** On disposable macOS and Linux, pair, inspect, restart
-  and detach. Refuse second owners and commands after revocation. Preserve
-  the original service and files.
+- **AC-1:** Import a real `openclaw backup create --verify` archive with old sessions, workspace files and non-default settings. Show the new Agent, its Credential Source binding and omission report. Verify state and workspace before first start. Continue an old session with a real model reply. Confirm history and files after Pod replacement. No synthetic model substitute.
+- **AC-2:** Show both versions on an older backup mismatch. Preserve the original on failure. Reject unverifiable or incomplete history before provisioning.
+- **AC-3:** A repeated request returns the same work and Agent. Block competing deployments through activation. Interrupt restore and verify no Gateway starts with incomplete state. No archived channel traffic or credentials.
+- **AC-5:** Verify approved workspace digests and exclusions. Keep file contents out of work records, Secrets and audit. Preserve later edits on retry.
+- **AC-6:** Match the live staging Pod UID and backing to the original allocation. Deny competing writers. Reject reused delivery or a changed recipient before bytes or receipts. Kill sender and writer separately. Verify cleanup on failure, success and expiry, including scratch destruction before startup.
+- **AC-4 (future Attach):** On disposable Linux and macOS hosts, pair, inspect, restart and detach without losing the service or its files.
 
 ## Unresolved questions
 
-| Decision for reviewers | Recommendation and reason |
-| --- | --- |
-| Product: first path? | Migrate. Reuse the Agent lifecycle. |
-| Platform: verification location? | Isolated staging with consent. Verify the exact restored bytes. |
-| Runtime: older backups? | Require matching versions and verified schemas until upgrade pairs pass continuity checks. |
-| Storage: initial layouts? | One SQLite agent. Avoid cross-agent disclosure and external database writes. |
-| Storage: who publishes and confirms disposal? | Allocator-owned CSI publication and verified disposal, never claim deletion. |
-| Configuration: recover expired writes? | Driver receipts. Only the backend can distinguish a late write from a replacement. |
-| Security: archived identities? | Fresh identities and explicit Sources. Old grants cannot authorize OCE access. |
-| Sandbox: workspace trees? | Separate handoff. The bootstrap Secret cannot preserve a tree. |
-| Activation: who authorizes launch and Source delivery? | Gateway and selected Proxy, at the exact receiver. Stock observations are insufficient. |
-| Security: instructions active by default? | No. Startup reads require file-specific consent. |
-| Compute: check versions before upload? | Defer. Compare inside the restoring image so a stale result cannot authorize a different image. |
-| Compute: SSH for macOS? | Enrolled-host Driver. Linux units cannot express launchd or non-destructive detach. |
+- **First supported placement?** Recommend the disposable Embedded profile because it already keeps the workspace on the Gateway volume. Require explicit development consent.
+- **Production storage and Dedicated launch?** Defer the privileged node broker, separate Sandbox workspace, process-bound Provider delivery and enrollment routing. These require separate review before production use. Never relax staging protection or grant mount privileges to Compute to compensate.
+- **Compatibility?** Require matching OpenClaw versions until upgrade pairs prove continuity. Defer pre-upload inspection and commissioning.
 
 ## Delivery and verification
 
-Prove conversion before Apply; record commands, redacted results and gaps per change. Qualify Attach separately.
+[The plan](../plans/20261227-gateway-import.md) separates the CLI and provisioning change from the volume writer. Neither the proposal nor passing preparation checks establish an installed import.
