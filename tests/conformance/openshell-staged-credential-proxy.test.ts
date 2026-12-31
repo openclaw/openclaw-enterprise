@@ -2552,6 +2552,56 @@ test("OpenShell Source notification rejects stale readiness and can retry the pe
       }
     });
   }
+
+  for (const outcome of ["admitted", "superseded", "detached", "changed", "cancelled"] as const) {
+    await t.test(`delayed Sandbox admission: ${outcome}`, async (t) => {
+      const f = await fixture(t);
+      await f.configure();
+      f.observeServing();
+      f.setResolvedCredential("synthetic-material-v2", "source-v2");
+      const admission = record(f.sandbox.status.configuration_admission);
+      const previous = admission.provider_env_revision;
+      const controller = new AbortController();
+
+      // Keep the previous admission visible for the first Sandbox read after READY.
+      // A completed operation does not guarantee that the same target is still serving.
+      f.state.onNextProviderStatus = () => {
+        f.state.onNextSandboxRead = () => {
+          const updated = admission.provider_env_revision;
+          admission.provider_env_revision = outcome === "changed" ? "99" : previous;
+          f.state.onNextProviderStatus = () => {
+            if (outcome === "cancelled") {
+              controller.abort();
+              return;
+            }
+            admission.provider_env_revision = updated;
+            if (outcome === "superseded") {
+              f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_SUPERSEDED";
+            } else if (outcome === "detached") {
+              f.state.detachOnNextSandboxRead = true;
+            }
+          };
+        };
+      };
+      const delivery = f.notify(
+        "source-v2",
+        AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+      );
+      if (outcome === "admitted") {
+        await delivery;
+      } else if (outcome === "cancelled") {
+        await assert.rejects(delivery, () => controller.signal.aborted);
+      } else {
+        await assert.rejects(delivery, OpenShellCredentialDeliveryRefusedError);
+      }
+      assert.equal(f.state.updates.length, 1);
+      const receiptId = record(f.state.providerStatus!.receipt).receipt_id;
+      assert.deepEqual(
+        new Set(f.state.statusReads.map((read) => read.receipt_id)),
+        new Set([receiptId]),
+      );
+    });
+  }
 });
 
 test("OpenShell Source notification updates an unattached Provider after failed cleanup", async (t) => {

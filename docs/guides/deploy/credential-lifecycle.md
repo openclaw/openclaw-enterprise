@@ -80,7 +80,8 @@ or the [OpenShell prerequisites](../../reference/credential-sources/managed-stat
    - **Box.** Review the draft, Configuration and
      [Harness overrides](../topics/agent-revisions.md#choose-a-harness-destination).
      Deploy a new revision under the same registration.
-   - **OpenShell.** If delivery fails after commit, copies can differ. Fix the
+   - **OpenShell.** Wait for [PATCH to confirm delivery](../../reference/credential-sources/managed-static.md#update-a-source)
+     before you test the key. If delivery fails after commit, copies can differ. Fix the
      cause and [retry delivery](../../reference/credential-sources.md#retry-credential-delivery)
      for an active Agent. Check each Source for `succeeded`, even on HTTP `200`.
 4. [Verify a model request](../operate/model-verification.md) on each affected Agent.

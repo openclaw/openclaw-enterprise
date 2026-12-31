@@ -1592,6 +1592,7 @@ function recordingActiveGateway(
     },
     mainProcessInstanceId: networkInstanceId,
   };
+  let priorSandbox: typeof sandbox | undefined;
   const client = {
     async getWorkspace(name) {
       assert.equal(name, workspace);
@@ -1715,6 +1716,7 @@ function recordingActiveGateway(
               sandbox: sandboxName,
               provider_id: provider.id,
               provider_resource_version: provider.resourceVersion,
+              provider_env_revision: desired.providerEnvRevision,
             },
           },
         ],
@@ -1723,11 +1725,16 @@ function recordingActiveGateway(
     async getSandbox(request) {
       assert.equal(request.workspace, workspace);
       assert.equal(request.name, sandboxName);
-      return sandbox;
+      const snapshot = priorSandbox ?? sandbox;
+      // The supervisor can report READY before the Gateway persists the new admission.
+      if (status?.receipt && receiptReads.at(-1) === status.receipt.receiptId) {
+        priorSandbox = undefined;
+      }
+      return snapshot;
     },
     async listSandboxes(requestWorkspace) {
       assert.equal(requestWorkspace, workspace);
-      return [sandbox];
+      return [structuredClone(sandbox)];
     },
     async getSandboxProviderStatus(
       requestWorkspace,
@@ -1765,6 +1772,9 @@ function recordingActiveGateway(
     sandbox,
     provider: () => provider,
     status: () => status,
+    deferNextAdmission() {
+      priorSandbox = structuredClone(sandbox);
+    },
     setStale: (value: boolean) => {
       stale = value;
     },
@@ -3558,6 +3568,7 @@ cases.revisionTest(
       context.signal,
     );
     const { app, principalId, headers } = await authenticatedSourceOperator(fixture, controller);
+    context.after(() => app.close());
     // Additional password accounts receive an Installation-only grant; update is exact to the Source.
     await grantOperator(
       controller,
@@ -3568,19 +3579,18 @@ cases.revisionTest(
       "credential_source",
       source.id,
     );
-    const replacement = randomUUID();
-    try {
+    const patch = async (secret: string) => {
       const updated = await app.inject({
         method: "PATCH",
         url: `/namespaces/${namespaceId}/credential-sources/${source.id}`,
         headers,
-        payload: { secret: replacement },
+        payload: { secret },
       });
-      assert.equal(updated.statusCode, 200, updated.body);
-      assert.equal(updated.body.includes(replacement), false);
-    } finally {
-      await app.close();
-    }
+      assert.equal(updated.body.includes(secret), false);
+      assert.equal(updated.statusCode, 200);
+    };
+    const replacement = randomUUID();
+    await patch(replacement);
     const current = await tokenService.resolveCredential(sourceInstance, context.signal);
     assert.equal(current.credential, replacement);
     assert.notEqual(current.version, canonical.version);
@@ -3597,6 +3607,21 @@ cases.revisionTest(
     );
     assert.equal(gateway.provider()?.config.oce_source_version, current.version);
     assert.deepEqual(gateway.receiptReads, [gateway.status()?.receipt?.receiptId]);
+
+    // Restore the original key with the previous admission still visible after READY.
+    // Confirm the same UPDATE again without resending material or creating an OBSERVE receipt.
+    const prior = gateway.provider()!;
+    gateway.deferNextAdmission();
+    await patch(enrolledCredential);
+    const restored = gateway.provider()!;
+    assert.equal(restored.id, prior.id);
+    assert.ok(BigInt(restored.resourceVersion) > BigInt(prior.resourceVersion));
+    assert.equal(gateway.updates.length, 2);
+    assert.ok(gateway.updates[1]!.credentials.OPENAI_API_KEY === enrolledCredential);
+    const receiptId = gateway.status()?.receipt?.receiptId;
+    assert.ok(receiptId);
+    assert.ok(gateway.receiptReads.length >= 3);
+    assert.deepEqual(new Set(gateway.receiptReads.slice(1)), new Set([receiptId]));
     assert.equal((await currentAgent())?.activeRevisionId, revision.id);
     assert.deepEqual(
       (

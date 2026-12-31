@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-22"
-last_updated_session: "authoring-run/605ac3c0-7dbf-4da3-b2df-2ad84ade45cc"
+updated: "2026-12-31"
+last_updated_session: "authoring-run/a3815d8c-8a17-4713-ad35-5bbd6684f35c"
 ---
 
 # Credential source lifecycle flow
@@ -214,7 +214,9 @@ OCC checks permission on the Source. Under the admission locks, [TokenService](.
 
 Without `recipient`, Proxy updates every serving copy. TokenService checks Agent `operate` per push. One Box denial does not block others.
 
-With OCC custody, OpenShell Proxy uses trusted Namespace placement, checks each Provider’s recipients and resource version before resolving, and rechecks before writing (withdrawal can race). For matching versions, Proxy re-lists recipients after resolution and checks authorization and serving receipts without rewriting; versionless repairs rewrite until the version changes. Earlier writes stand.
+With OCC custody, OpenShell Proxy uses trusted Namespace placement. It checks recipients and Provider resource versions before resolution and rechecks authorization before writing. Withdrawal can race. Matching versions require fresh recipient and receipt checks without writes. Versionless repairs rewrite until the version changes. Earlier writes stand.
+
+If a verified `UPDATE` reaches `READY` while Sandbox admission still reports the previous environment, `pushCredentialUpdate` rechecks that receipt and Sandbox until they agree or the request expires.
 
 On conflict, [Box Proxy](strands-box-companion.md#renewal-after-release) rechecks authority, the refresh Secret and the token.
 
@@ -298,6 +300,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-31 19:01: Trace delayed Sandbox admission after a Provider update. (authoring-run/a3815d8c-8a17-4713-ad35-5bbd6684f35c - 07802cb5848936e59f9f8fae0d38c2a42daadbcc)
 - 2026-12-22 14:06: Recheck readiness after a credential renewal. (authoring-run/605ac3c0-7dbf-4da3-b2df-2ad84ade45cc - 56b6ac8f7983951cd49f33872ed01d34618385f6)
 - 2026-12-19 01:10: Describe signing key verification. (authoring-run/9b5bc6e9-7d69-4fc1-a195-5e526bf415c8 - 44ff54c46712b3cc24c8433443273515e0aa49f0)
 - 2026-12-18 23:55: Trace enrollment and refresh status. (authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60 - 43a072be13bf2ed74fe1d1570324d43d26083000)
