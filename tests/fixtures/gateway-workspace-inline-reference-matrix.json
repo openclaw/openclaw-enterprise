@@ -274,5 +274,101 @@
     "text": "[r]: docs.md \"release\n notes\"\n    Limit 12\n<x && y>10",
     "expect": "omit",
     "parent": "copy"
+  },
+  {
+    "id": "z-caption-blank",
+    "text": "0<x && y>10\n* 50% **complete**\n\n  Review continues Monday.",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "z-caption-continuation",
+    "text": "0<x && y>10\n* 50% **complete**\n  Review continues Monday.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "z-caption-heading",
+    "text": "0<x && y>10\n* 50% **complete**\n  ## Review schedule",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "z-caption-incomplete-group",
+    "text": "0<x && y>10\n* 50% **complete**\n  2 * (3 +)",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "z-caption-lazy",
+    "text": "0<x && y>10\n* 50% **complete**\nReview continues Monday.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "z-caption-missing-bound",
+    "text": "0<x && y>10 +\n* 50% **complete**\n  Review continues Monday.",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "z-caption-multiple-lines",
+    "text": "0<x && y>10\n* 75%: [checked](audit.md)!\n  First pass is complete;\n  second pass starts Friday.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "z-caption-nested-quote",
+    "text": "- > 0<x && y>10\n  > * 50% **complete**\n  >   Review continues Monday.",
+    "expect": "copy",
+    "parent": "omit"
+  },
+  {
+    "id": "z-reference-blank-list",
+    "text": "[release\n\n2) notes]: docs.md\n   <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "z-reference-container-exit",
+    "text": "- [release\n2) notes]: docs.md\n   <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "z-reference-incomplete",
+    "text": "[release\n2. notes] docs.md\n<x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "z-reference-ordered-interrupt",
+    "text": "[release\n1. notes]: docs.md\n   <x && y>10",
+    "expect": "copy",
+    "parent": "copy"
+  },
+  {
+    "id": "z-reference-ordered-label",
+    "text": "[release\n2) notes]: docs.md\n<x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "zz-caption-late-arithmetic",
+    "text": "0<x && y>10\n* 50% **complete**\n  Review continues Monday.\n  2 *",
+    "expect": "omit",
+    "parent": "omit"
+  },
+  {
+    "id": "zz-reference-item-fold",
+    "text": "- [release\n  2) notes]: docs.md\n  <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
+  },
+  {
+    "id": "zz-reference-quoted-fold",
+    "text": "> [release\r\n> 03. cycle\r\n> 8) notes]: docs.md\r\n> <x && y>10",
+    "expect": "omit",
+    "parent": "copy"
   }
 ]

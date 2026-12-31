@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-31"
-last_updated_session: authoring-run/0790ef6b-76c9-4e35-b785-6f1a2f48cca0
+last_updated_session: authoring-run/2b6170b9-b7b6-4273-a9ad-00cf704c4131
 ---
 
 # Gateway backup check flow
@@ -73,16 +73,16 @@ Report per-model `agentRuntime.id` scopes (defaults, main, both; bare field: nei
 
 ### 4. Review captured workspace files
 
-`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification. Require two terminator blocks, manifest, JSON without `$include`, default workspace and one main.
+`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` indexes before verification. Require two terminators, manifest, include-free JSON, default workspace and one main.
 
-`env.shellEnv` requires `enabled: false`; optional `timeoutMs` accepts nonnegative safe integers. Reject even shadowed layout overrides. Never execute shell settings.
+`env.shellEnv` requires `enabled: false`; optional `timeoutMs` accepts nonnegative safe integers. Reject shadowed layout overrides. Never execute shell settings.
 
 - **Archive:** 16,384 entries; 4 MiB of names. Printable ASCII paths: 1,024 bytes, 32 components, 255 bytes/component. Reject links, ambiguity and conflicts.
 - **Offline:** 1,024 entries including directories; 16 MiB including omissions; 1 MiB/file. Root `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` stay inactive (16 KiB each).
 - **Text:** Reject invalid UTF-8 or NUL in candidates. Omit other C0 except tab/CR/LF, DEL, C1 and Unicode format characters.
 - **Names:** Regular `.md`/`.txt` under `docs/` or `memory/`: 96-character stems start alphanumeric, then allow letters, digits, spaces, underscores or hyphens. Exclude reserved stems/directories case-insensitively, including `claude` and `gemini`.
 - **Content:** Omit nested instructions, executables, fenced code, tags (including Boolean and punctuated attributes), declarations, comments, processing instructions and angle-bracket autolinks.
-- **Comparisons:** Allow `latency < 20 ms` and `0<x && max(base, drift) >= budget + 2`, including `||`, `>`, digit-leading names and signed decimals (`-.12_50E+3`). Keep balanced groups within a paragraph/heading and quote depth. Blanks preserve list indentation. Underlines (`-` or `=`) allow three container-relative columns. Indented code, ordered markers and definitions cannot supply operands. Labels (999 characters) and titles wrap within containers. Percentage captions end comparisons; indented arithmetic continues. Allow spaced calls and attached factors. Notes allow paired stars and end before `<`.
+- **Comparisons:** Allow units, paired bounds (`&&`/`||`, `>`/`>=`), digit-leading names, signed decimals (`-.12_50E+3`), spaced calls and attached factors. Paragraphs, headings and quote depth bound groups. Blanks preserve list indentation. Underlines allow three columns. Code, ordered markers and definitions cannot supply operands. Wrapped labels (999 characters) retain noninterrupting `2)`. Captions allow folded prose, not dangling arithmetic. Notes allow paired stars until `<`.
 - **Tables:** Match header/divider widths and quote depths; allow trailing cells. Borders end cells before grouping. Grouped leading pipes outside rows need another unpaired delimiter. Preserve indentation and OR after `<name`; decode escapes only in rows. Prefer borders, operator/argument breaks, `<` fields, then incomplete bounds; break ties rightmost. Otherwise split unpaired pipes. Scan and hash original bytes.
 
 `classifyWorkspaceFile` separates instructions from [documents](../guides/cli.md#review-workspace-files-locally). Reject collisions. After cleanup report metadata and omissions; select nothing.
@@ -144,6 +144,10 @@ Cancellation leaves staging empty; removal continues.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31 02:42: Preserve paragraph boundaries through Apply. (authoring-run/2b6170b9-b7b6-4273-a9ad-00cf704c4131 - 7ebd35f5)
+
+- 2026-12-31 02:38: Keep folded captions and labels in their paragraph. (authoring-run/38f7391c-0ad1-4afe-8af3-bbc6af2290f7 - 094ce6a3)
 
 - 2026-12-31 01:37: Check captions and wrapped references before Apply. (authoring-run/0790ef6b-76c9-4e35-b785-6f1a2f48cca0 - 221dac27)
 
