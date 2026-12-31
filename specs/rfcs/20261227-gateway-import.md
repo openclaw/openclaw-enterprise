@@ -8,7 +8,7 @@ author: roboclaw-bot
 
 - **ID:** RFC-20261227-gateway-import
 - **Created:** 2026-12-27
-- **Last updated:** 2026-12-30
+- **Last updated:** 2026-12-31
 - **RFC PR:** [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062)
 - **Implementation plan:** [Migrate a standalone Gateway](../plans/20261227-gateway-import.md)
 
@@ -41,50 +41,55 @@ inside that image. Omit inspection Jobs, commissioning and version-check queues.
 
 ### Migrate: preview before creating an Agent
 
-1. Stop writes before `openclaw backup create --verify`. Databases are consistent
-   individually. Keep the source stopped through cutover and retain it for recovery.
+1. Stop writes before `openclaw backup create --verify`. Each database is consistent independently. Keep the source stopped through cutover; retain it for recovery.
 2. `occ agent import --archive FILE --name NAME` shows the destination and requests
-   consent. Send headers only. After Namespace authorization and encrypted storage
-   reservation, OCC sends HTTP 103 with one `x-occ-import-ready: reserved`. Only
-   then may the CLI transmit archive bytes. Reject URLs and server paths. Limit
-   upload, expansion, entries and retention per Installation. Check each destination volume.
-3. Before restore or database access, compare archived `runtimeVersion` with
-   OpenClaw installed in the isolated, digest-pinned Gateway image, not OCE.
-   Reject missing or unequal versions. On mismatch, show both versions. Recommend
-   a matching image or upgrading and backing up a separate source copy.
-4. Run `openclaw backup verify` offline in that image. Bind the comparison to
-   the verified manifest, archive digest and image digest. Recheck these before
-   restore and refuse drift. Require a complete SQLite inventory. Reject unsafe
-   or duplicate paths, links, config-only or local-companion backups, PostgreSQL
-   and unsupported schemas. Never load archived plugins or resolve host secrets.
+   consent. Send headers only. After Namespace authorization and encrypted reservation,
+   OCC sends HTTP 103 with one `x-occ-import-ready: reserved`; only then send bytes.
+   Reject URLs and server paths. Limit upload, expansion, entries and retention per
+   Installation; check each destination volume.
+3. Before restore or database access, compare archived `runtimeVersion` with OpenClaw
+   in the isolated, digest-pinned Gateway image, not OCE. Reject missing or unequal
+   versions. Report both on mismatch; recommend a matching image or upgrading and
+   backing up a separate source copy.
+4. Run `openclaw backup verify` offline there. Bind version comparison to the verified
+   manifest, archive and image digests; recheck before restore. Refuse drift, incomplete
+   SQLite inventories, unsafe or duplicate paths, links, config-only or local-companion
+   backups, PostgreSQL and unsupported schemas. Never load archived plugins or resolve host secrets.
 5. Build a new [Configuration](../../docs/reference/configuration.md) from recognized
-   nonsecret settings in `openclaw.json` and archived includes. Apply normal
-   schema and Driver checks. Report paths, decisions, reasons and remedies, never
-   values. Replace `gateway.bind` and `gateway.auth`. Flag host paths, plugins,
-   missing files and excluded transcripts. Require confirmation for omissions.
-   Block apply on missing required data or unresolved credentials.
+   nonsecret settings in `openclaw.json` and archived includes. Apply normal schema
+   and Driver checks. Replace `gateway.bind` and `gateway.auth`. Report paths,
+   decisions, reasons and remedies, never values. Flag host paths, plugins, missing
+   files and excluded transcripts. Confirm omissions; block apply on missing required
+   data or unresolved credentials.
 
 ### Protect the archive and every temporary copy
 
-Kubernetes import is opt-in. A separate allocator owns a dedicated bounded pool
-on designated nodes. Only the allocator gets pool device and mount privileges,
-not Compute or helpers.
+Recommend a separate, default-off, allocator-owned Container Storage Interface
+(CSI) node service. Its registrar registers the service with kubelet on designated
+nodes. Confine host privileges to the dedicated bounded pool, its devices, plugin
+and registration sockets, and validated per-Pod kubelet targets. No host access for Compute or helpers; no broad grants. `ReadWriteOnce`
+allows multiple Pods per node; a post-mount ticket checks too late.
 
-Before upload, reserve private encrypted storage. Cap each import's archive,
-[verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167),
-extraction, journals, scratch and conversion output together. Pin the sole
-writer per phase. Only the isolated helper reads the archive. Verify read-only
-root, mounts, home, working and temporary directories, `TMPDIR`, `TMP`, `TEMP`
-and restore target. Forbid fallback paths, API/proxy spooling and content logs.
+Before upload, reserve bounded encrypted storage. Cap archive, [verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167),
+extraction, journals, scratch and conversion output together. Only the isolated
+helper reads the archive. Verify read-only root, mounts, home, working directory,
+`TMPDIR`, `TMP`, `TEMP` and restore target. Forbid fallback paths, API/proxy
+spooling and content logs.
 
-Outside the tenant Namespace, durably bind each registration to original cluster,
-Namespace UID, node, pool and allocation identities. The allocator serializes
-creation and retirement. On completion, cancellation, failure or expiry, fence
-late creates, drain writers and permit only disposal. Recover after Namespace
-deletion. `NeverAllocated` requires allocator history proving nonallocation;
-`Destroyed` requires verified key removal and original backing destruction.
-Keep inaccessible or changed storage unresolved. Retry cleanup; retain redacted
-audit receipts only.
+Before mounting, `NodePublishVolume` matches kubelet's trusted request to the grant
+journaled outside the tenant Namespace: original Installation,
+cluster, Namespace and Node UIDs, pool, registration UID, allocation and backing
+identity, authorized phase, restricted Job and Pod UIDs, publish generation,
+volume handle and target. Caller-supplied attributes cannot authorize a mount.
+Serialize allocation, publish and unpublish with retirement. Retry only the
+identical live grant. Unpublish only its exact mount; verify mount and writer gone before handoff.
+
+On completion, failure, cancellation or expiry, fence late creates and publishes
+permanently. Drain writers; permit only disposal. Recover against the original
+pool after restart or Namespace loss. `NeverAllocated` needs affirmative history;
+`Destroyed` needs verified key absence and original backing destruction. Keep
+inaccessible or changed originals unresolved; retry cleanup and retain only
+redacted audit receipts.
 
 ### Review the workspace separately
 
@@ -177,40 +182,35 @@ flowchart TB
 
 ### Restore state before first start
 
-[OpenClaw archives](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md)
-can contain sign-ins in both shared and agent databases. Verification does not
-remove them. Run `openclaw backup restore FILE --target DIR` in private staging,
-never on the live volume.
+[Verified archives](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md)
+can retain shared and agent database sign-ins. Run `openclaw backup restore FILE --target DIR`
+only in private staging.
 
-Compute must inventory the verified archive independently of SQLite references.
-[Full backups](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#cold-transcript-backups)
-can retain detached cold transcripts that neither the database nor the SDK lists.
-Account for every transcript file, embedded payload, session, generation and event.
-Match verified duplicate copies once and compare the inventory with the OpenClaw
-reader. Before provisioning, refuse history that Compute cannot identify and
-preserve, including detached files without a verifiable session or branch.
+Inventory [full backups](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#cold-transcript-backups)
+independently of SQLite and SDK references, including detached cold transcripts.
+Account for every file, embedded payload, session, generation and event. Count
+verified duplicates once; compare with OpenClaw's reader. Before provisioning
+refuse history with unverifiable ownership, sessions or branches, or that cannot be preserved.
 Filenames cannot establish ownership.
 
-Copy supported text messages
-into clean stores with the OpenClaw SDK. Read back IDs, parent links, timestamps,
-content and the active branch. Keep the [state and client database binding](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
-valid for the new identity. Exclude old device grants, saved sign-ins, pending
-deliveries, approvals and schedules. Do not copy raw databases or replay jobs.
-Refuse conversion on any discrepancy. Do not silently flatten branches.
+Rebuild supported text messages in clean stores using the OpenClaw SDK.
+Compare IDs, parents, timestamps, content and active branch; refuse discrepancies.
+Preserve the new identity's [state and client database binding](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
+Exclude device grants, sign-ins, pending deliveries, approvals and schedules.
+Never copy raw databases or replay jobs.
 
-Restore to a fresh Agent-owned Gateway volume. Exclude other writers;
-ReadWriteOnce alone is insufficient. Restrict initial access to the importing
-operator and authorized administrators, or refuse.
+Require a separate, fresh Agent-owned `ReadWriteOncePod` (RWOP) Gateway claim.
+Exclude competing writers. Limit initial access to the importer and authorized
+administrators, or refuse.
 
-Reserve the Sandbox and initialize its workspace without enrollment or execution.
-Bind durable receipts for both stores to the Agent, archive digest, workspace manifest and storage identities.
-Verify both before starting the enrollment-only Gateway. Enroll that instance,
-recheck its workspace receipt and activate the Harness before admitting users.
-OCC blocks competing deployments until activation and provisioning succeed,
-including after saving the first revision. Hold failures, partial writes and
-identity changes for recovery. Never overwrite later work. Recover lost replies
-from provisioning status. Report retained resources, including enrolled Sources. Preserve shared Sources.
-Isolate and stop failed targets before restarting the source.
+Initialize the reserved Sandbox without enrollment or execution. Before enrollment-only
+Gateway start, verify durable receipts for both stores against Agent, archive digest,
+workspace manifest and storage identities. Enroll that instance; recheck its workspace
+receipt and activate the Harness before admitting users. Block competing deployments
+even after revision one is saved, until activation and provisioning succeed.
+Retain failures, partial writes and changed identities for recovery. Never overwrite
+later work. Recover replies from status; report retained resources and enrolled
+Sources. Preserve shared Sources. Isolate and stop failed targets before source restart.
 
 ### Attach: design only
 
@@ -344,9 +344,10 @@ Compute and a matching runtime. All criteria remain open.
   Sandboxes before upload and changed destinations before queuing. Verify an
   instruction marker stays absent from PostgreSQL work and setup rows, backups
   and Secrets.
-- **AC-6:** Check mounts and quota during verification and extraction. Interrupt
-  each stage; restart the worker. Verify disposal after timeout; require no
-  readable copies after cleanup. Audit failures.
+- **AC-6:** Check mounts and quota during verification and extraction. Observe the
+  original Pod mount the pinned backing; deny replacements and post-retirement
+  publishes. Interrupt each stage and restart the worker. Verify timeout disposal,
+  no readable copies after cleanup and audited failures.
 - **AC-4 (future Attach):** On disposable macOS and Linux, pair, inspect, restart
   and detach. Refuse second owners and commands after revocation. Preserve
   the original service and files.
@@ -359,7 +360,7 @@ Compute and a matching runtime. All criteria remain open.
 | Platform: verification location? | Isolated staging with consent. Verify the exact restored bytes. |
 | Runtime: older backups? | Require matching versions and verified schemas until upgrade pairs pass continuity checks. |
 | Storage: initial layouts? | One SQLite agent. Avoid cross-agent disclosure and external database writes. |
-| Storage: who confirms disposal? | The allocator, not claim deletion. |
+| Storage: who publishes and confirms disposal? | Allocator-owned CSI publication and verified disposal, never claim deletion. |
 | Configuration: recover expired writes? | Driver receipts. Only the backend can distinguish a late write from a replacement. |
 | Security: archived identities? | Fresh identities and explicit Sources. Old grants cannot authorize OCE access. |
 | Sandbox: workspace trees? | Separate handoff. The bootstrap Secret cannot preserve a tree. |

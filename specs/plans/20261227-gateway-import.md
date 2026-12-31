@@ -39,15 +39,21 @@ and commissioning. Compare versions during restore.
   the manifest before extraction. Reject missing or unequal versions and changed
   pins. Recheck manifest and image at restore. Use two real releases for AC-2.
   For mismatch, require both versions, a remedy and no new Agent or Gateway.
-- Require [protected staging](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy).
-  Connect the installed allocator to the selected Kubernetes Driver's preview
-  path. One proposed node-local implementation uses a fully allocated fixed-size
-  file per import as a loop device for ext4. Before upload, verify an active
-  encryption policy with a fresh allocation key on every writable staging path.
-  Check mounts, read-only root, home, `os.tmpdir()`, SQLite scratch and restore
-  target; refuse node fallback. Record intent before CREATE. Serialize retries
-  and retirement at the point of allocation. Pin each phase's writer to the
-  registration and allocation. After retirement allow only key and backing disposal.
+- Connect Kubernetes Compute to [protected staging](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy).
+  One proposed backing is a fully allocated fixed-size file per import, mounted as
+  loop-backed ext4. Verify fresh-key encryption on every writable path, mounts,
+  read-only root, home, `os.tmpdir()`, SQLite scratch and restore target before upload.
+  Refuse node fallback.
+- On designated nodes, the allocator's registrar registers its default-off Container
+  Storage Interface (CSI) node service with kubelet. Confine socket, dedicated
+  pool device and per-Pod publish-target access as proposed;
+  grant none to Compute or helpers. Journal intent outside the tenant Namespace
+  before CREATE. At `NodePublishVolume`, check the RFC's original identities,
+  worker-authorized phase and restricted Pod against kubelet's request and observed
+  backing. Serialize allocation, publish, unpublish and retirement. Never reuse a
+  volume handle/target pair across generations. Verify an identical live mount
+  on retry; unpublish only its recorded mount. Fence old calls and verify no mount
+  or writer remains before handoff. After retirement allow only drain and disposal.
 - Return separate archive and inventory SHA-256 digests on authorized creation
   and retrieval. Freeze name, Configuration, execution mode, model, Source bindings,
   Sandbox registration, image and policy. Report incompatible versions, incomplete
@@ -130,22 +136,17 @@ and commissioning. Compare versions during restore.
 
 ### 4. Restore once and start through normal provisioning
 
-- First verify a supported state conversion against the [pinned runtime](../../deploy/runtime/openclaw-source.json).
-  Full [backup restore](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md)
-  does not remove saved sign-ins. Read the verified snapshot catalog without
-  executing archived code. Enumerate transcript artifacts from the full archive
-  separately from all SQLite sessions, generations, events and cold references,
-  including inactive history. Check each file against its recorded size, digest
-  and history identity before counting an embedded copy and a file as one.
-  Refuse detached history without a verified mapping. Refuse unknown schemas,
-  unreadable generations, missing parents, duplicate IDs, unsupported events
-  and attachments before provisioning. A list of visible sessions cannot
-  establish completeness. Match the inventory to the SDK records exactly.
-  Rebuild supported text histories with the runtime's strict append operation,
-  parents first. Preserve explicit IDs and timestamps. Compare the complete
-  stored graph and active path, including inactive siblings, before first start
-  and after restart. Keep fresh identities and a valid client store binding.
-  If this cannot be demonstrated, block apply. Do not patch OpenClaw in OCE.
+- Verify conversion against the [pinned runtime](../../deploy/runtime/openclaw-source.json).
+  [Full restore](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md) preserves sign-ins. Read the verified snapshot catalog without
+  executing archived code. Enumerate transcript files independently of SQLite
+  sessions, generations, events and cold references, including inactive history.
+  Match size, digest and history identity before deduplicating embedded and file
+  copies. Refuse unmapped detached history, unknown schemas, unreadable generations,
+  missing parents, duplicate IDs, unsupported events and attachments before provisioning.
+  Compare the full inventory to SDK records. Use strict append, parents first;
+  preserve IDs, timestamps, inactive siblings and the active path. Compare the graph
+  before start and after restart. Require fresh identities and valid client store
+  binding. Block Apply without proof; never patch OpenClaw in OCE.
 - Bind one confirmed preview to one provisioning request in the same transaction.
   The [worker](../../packages/occ/src/agent-provisioning-worker.ts) creates the
   Configuration and Agent, then passes the restore reference with first revision
@@ -174,7 +175,7 @@ and commissioning. Compare versions during restore.
   credentials or a running Harness. Permit only the private initializer. Keep
   the reservation and workspace receipt through retries. On refusal or expiry,
   reconcile owned reservations without touching a replacement instance.
-- Restore the converted state to the fresh Gateway claim. Hold both execution
+- Restore to a separate fresh Agent-owned `ReadWriteOncePod` Gateway claim. Hold both execution
   and Gateway Deployment creation until Compute verifies both storage receipts.
   Never send the backup or the Gateway claim to the Sandbox. For AC-5 check
   nested documents, denied startup files, changed digests and a lost reply.
@@ -207,35 +208,34 @@ and commissioning. Compare versions during restore.
 
 ## Verification
 
-Extend [First Agent](../../tests/integration/local-first-agent-real.test.mjs)'s
-[OpenShell k3d fixture](../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs)
-with Dedicated native OpenClaw. Keep ordinary coverage. Neither Codex nor
-stock `occ dev up` proves import. The First Agent fixture owner must:
+Extend [First Agent](../../tests/integration/local-first-agent-real.test.mjs)'s [OpenShell fixture](../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs)
+with Dedicated native OpenClaw. Preserve ordinary coverage. Neither Codex nor stock
+`occ dev up` proves import.
 
-- Start the [disposable cluster](../../internal/occdev/openshell_k3d.go) with
+- Start [disposable k3d](../../internal/occdev/openshell_k3d.go) with
   `OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell occ dev up`. Verify native Harness
-  support, Kubernetes Compute and in-cluster PostgreSQL. Use the selected image
-  for verification and restore. Require the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml),
-  not administrator credentials, for provisioning.
-- For AC-6, the default [Installation](../../internal/occdev/kubernetes.go) must refuse missing storage before reading the body.
-  [Measure client traffic](https://github.com/openclaw/openclaw-enterprise/pull/9102): after HTTP 100 then 409, require zero archive bytes through EOF.
-  Exercise the allocator through Compute. Deny Compute pool privileges, reject
-  unencrypted scratch and a second writer, and exhaust the combined quota.
-  Retire before allocation, then deliver a delayed CREATE: require `NeverAllocated`.
-  Lose a create reply. Separately, crash after backing creation but before
-  recording success; restart the allocator and replace the Namespace. Recover
-  from the original pool and durable registration, never the replacement.
-  After helper death or expiry, verify key absence and backing destruction for
-  `Destroyed`. Unreachable originals stay unresolved. Remove fixture resources
-  on failure. Storage alone cannot qualify Sandbox or Proxy launch.
+  support, Kubernetes Compute and in-cluster PostgreSQL. Verify and restore with
+  the selected image. Provision with the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml), never administrator credentials.
+- For AC-6, [measure](https://github.com/openclaw/openclaw-enterprise/pull/9102) zero archive bytes through EOF after HTTP 100 then 409 on the
+  default [Installation](../../internal/occdev/kubernetes.go). Opt in on disposable k3d; exercise Compute without
+  an archive body. Compare filesystem identity and marker inode on the allocator's original
+  mount and in the authorized Pod. Require no mount for a sibling,
+  replacement or delayed publish after retirement. Deny Compute pool privileges,
+  reject unencrypted scratch and exhaust the combined quota.
+- Retire before delayed CREATE; require affirmative `NeverAllocated`. Lose a create
+  reply; crash after backing creation before recording success. Interrupt publish
+  and unpublish before acknowledgement. Restart and replace the Namespace; recover
+  only the original journal, pool and mount. A stale unpublish cannot disturb a
+  later writer. After helper death or expiry, require verified original key absence
+  and backing destruction for `Destroyed`. Hold unreachable originals. Clean up on
+  failure. Storage does not qualify Sandbox or Proxy launch.
 
-Extend [provisioning integration](../../tests/integration/kubernetes-compute-provisioning-api-case.ts)
-for admission, ownership and recovery. Register scenarios. Record behavioral
-failure on the parent and success on the candidate. Keep provider proof separate.
+Register admission, ownership and recovery cases in [provisioning integration](../../tests/integration/kubernetes-compute-provisioning-api-case.ts).
+Record parent failure and candidate success separately from provider proof.
 
-1. In the disposable environment, start an isolated standalone Gateway with
-   several identifiable sessions, workspace files, a non-default setting and
-   one disposable credential. Stop writes. Run `openclaw backup create --verify`.
+1. Start an isolated Gateway with identifiable sessions, workspace files,
+   a non-default setting and disposable credential. Stop writes; run
+   `openclaw backup create --verify`.
 2. Preview and apply through the CLI. Compare the report with saved settings,
    Source metadata and bindings. Verify key absence without printing it. Record
    restore and startup ordering, Agent readiness, session history and file
@@ -243,13 +243,11 @@ failure on the parent and success on the candidate. Keep provider proof separate
 3. Repeat with a real older release. Capture the version refusal and check for
    no new Agent. Check revoked access, expired staging, duplicate requests and
    interrupted writes. Confirm cleanup without touching the original Gateway.
-4. Capture a full backup with a retained cold transcript and no surviving
-   database reference. Verify the file is present in the archive and absent
-   from the database inventory. Confirm that preview refuses unmapped history
-   before provisioning and removes staging. As a control, verify that matching
-   embedded and file copies do not duplicate messages.
-5. Record commands, redacted results, versions and unproven outcomes in each
-   PR. Stop only the disposable stack using its recorded cleanup command.
+4. Verify a detached cold transcript exists in a full backup but not in the
+   database inventory. Preview must refuse unmapped history before provisioning
+   and remove staging. Matching embedded and file copies must not duplicate messages.
+5. Record commands, redacted results, versions and gaps per PR. Stop only
+   the disposable stack with its recorded cleanup command.
 
 ## Delivery record
 
@@ -264,6 +262,8 @@ and RFC implementation status with each affected change.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31: Propose allocator-owned CSI publication and physical mount checks. Revises `070d2a8d18b5`.
 
 - 2026-12-30: Require zero archive bytes before reservation. Revises `96aaffdd0215`.
 
