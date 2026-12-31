@@ -147,16 +147,12 @@ and commissioning. Compare versions during restore.
   preserve IDs, timestamps, inactive siblings and the active path. Compare the graph
   before start and after restart. Require fresh identities and valid client store
   binding. Block Apply without proof; never patch OpenClaw in OCE.
-- Bind one confirmed preview to one provisioning request in the same transaction.
-  The [worker](../../packages/occ/src/agent-provisioning-worker.ts) creates the
-  Configuration and Agent, then passes the restore reference with first revision
-  preparation. At [deploy admission](../../packages/occ/src/agent-deployment-requests.ts),
-  OCC must reject competing requests until activation and provisioning succeed.
-  Only the import worker can submit the first revision under its live claim.
-  Saving its ID does not release the hold. Keep the hold on failed imports.
-  Stall enrollment and try another deployment with valid deploy permission.
-  Require a conflict and no new revision. Repeat after failure. On a successful
-  import, verify that ordinary deployment works after activation.
+- Atomically bind one confirmed preview to one provisioning request. The
+  [worker](../../packages/occ/src/agent-provisioning-worker.ts) creates the Configuration and Agent, then supplies the first revision's restore reference.
+  Only that worker's live claim permits submission. [Reject competing deployments](../../packages/occ/src/agent-deployment-requests.ts)
+  until activation and provisioning succeed, even after saving the revision ID.
+  During stalled enrollment and after failure, require conflict without another
+  revision despite valid permissions. Verify normal deployment after activation.
 - Extend [Sandbox provisioning](../../packages/contracts/src/drivers/sandbox/index.ts)
   separately from the four-file Secret. Require a positive capability check
   before upload. In [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts),
@@ -168,21 +164,23 @@ and commissioning. Compare versions during restore.
   selects by name. Do not use it for import without [instance binding](https://github.com/ai-openshell/openshell/issues/5872). Recheck paths, sizes and digests under the workspace
   lock. Write to a fresh workspace, verify contents, then persist a receipt.
   A replacement Sandbox or missing marker must not trigger a blind replay.
-- Add a pre-enrollment workspace phase before Compute calls `prepareHarnessNode`.
-  Today `prepareWorkspaceNode` needs a ready Gateway to issue node setup.
-  Calling normal Harness provisioning first would wait for that Gateway.
-  Reserve a specific Sandbox and its workspace without node setup, model
-  credentials or a running Harness. Permit only the private initializer. Keep
-  the reservation and workspace receipt through retries. On refusal or expiry,
-  reconcile owned reservations without touching a replacement instance.
-- Restore to a separate fresh Agent-owned `ReadWriteOncePod` Gateway claim. Hold both execution
-  and Gateway Deployment creation until Compute verifies both storage receipts.
-  Never send the backup or the Gateway claim to the Sandbox. For AC-5 check
-  nested documents, denied startup files, changed digests and a lost reply.
-  Test a changed destination and concurrent confirmations. Check an approved
-  instruction marker in the destination only. Check its absence from the work
-  plan, setup rows, database backup, Secrets, audit and logs before and after
-  cleanup. Verify that expiry or a failed transfer leaves no readable copy.
+- Before `prepareHarnessNode`, reserve one Sandbox and workspace. Normal
+  `prepareWorkspaceNode` waits for Gateway setup. Allow only the private initializer,
+  without enrollment, model credentials or Harness execution. Retain the reservation
+  and receipt across retries. On expiry or refusal reconcile only the original.
+- Compute creates a separate, fresh Agent-owned `ReadWriteOncePod` Gateway claim.
+  Persist its UID, StorageClass and restore receipt with the Agent. On first start
+  and redeploy, verify that binding and marker instead of reconciling ordinary
+  `ReadWriteOnce` storage. Never recreate a missing imported claim. On deletion,
+  drain writers, delete by UID precondition and confirm absence before releasing
+  the binding. Hold mismatches; preserve replacements. If the restore owner
+  is unavailable, refuse deployment and deletion. Ordinary Agents keep their existing claims.
+- Block Gateway Deployment creation and execution until both receipts verify.
+  Never expose the archive or Gateway claim to Sandbox. For AC-5 test nested
+  documents, denied instructions, digest changes, lost replies, destination changes
+  and concurrent confirmations. Require the approved marker only at destination,
+  absent from work plans, setup rows, database backups, Secrets, audits and logs
+  before and after cleanup. Expiry or failed transfer leaves no readable copy.
 - After both receipts, start the Gateway for enrollment only. Omit and report
   archived channels. Reject effective channel settings, credentials or network
   grants before start. Supply fresh node setup to the reserved instance.
@@ -196,15 +194,12 @@ and commissioning. Compare versions during restore.
   Pause enrollment with [Slack Socket Mode](../../docs/reference/drivers/slack-channel.md#credential-validation)
   enabled in the backup. Verify no channel Secret, egress, socket or inbound
   traffic through activation. Require separate authorized deployment afterward.
-- After a lost admission reply, resend the receipt to recover the work handle.
-  Check fresh-process Apply, denied inventory reads by another actor or Namespace,
-  revoked grants, an expired unused preview, and replay after cleanup with
-  matching and changed choices. Replace the local archive and require refusal
-  before showing instructions. Replay with a changed development flag and expect
-  conflict. Assert one queue entry. On worker
-  restart, compare the durable receipt with the exact Agent, volume and digest.
-  Never repeat a completed restore or overwrite an ambiguous volume. Prove
-  AC-1 and AC-3, then enable apply. Verify ordinary provisioning still works.
+- Replay the receipt after lost admission. Check fresh-process Apply, cross-actor
+  and cross-Namespace denial, revoked grants, unused preview expiry and replay
+  after cleanup. Changed choices or development mode must conflict. Reject replaced
+  archives before displaying instructions. Require one queue entry. On restart,
+  match Agent, volume and digest to the receipt. Never repeat restore or overwrite
+  ambiguous state. Require AC-1, AC-3 and ordinary provisioning before enabling Apply.
 
 ## Verification
 
@@ -216,6 +211,10 @@ with Dedicated native OpenClaw. Preserve ordinary coverage. Neither Codex nor st
   `OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell occ dev up`. Verify native Harness
   support, Kubernetes Compute and in-cluster PostgreSQL. Verify and restore with
   the selected image. Provision with the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml), never administrator credentials.
+- On disposable k3d, provision the test-only CSI StorageClass [csi-hostpath-sc](https://github.com/kubernetes-csi/csi-driver-host-path/blob/bfacf5a315e76cbfe428bb2f1a2be8f3c97095f9/examples/csi-storageclass.yaml)
+  for imported destinations, not stock `local-path`. Prove second-writer refusal,
+  unchanged claim UID through redeploy and replacement-safe deletion. Without
+  that class, report the positive case as unproven.
 - For AC-6, [measure](https://github.com/openclaw/openclaw-enterprise/pull/9102) zero archive bytes through EOF after HTTP 100 then 409 on the
   default [Installation](../../internal/occdev/kubernetes.go). Opt in on disposable k3d; exercise Compute without
   an archive body. Compare filesystem identity and marker inode on the allocator's original
@@ -262,6 +261,8 @@ and RFC implementation status with each affected change.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31: Specify imported claim reuse and deletion. Revises `04c28d932eb3`.
 
 - 2026-12-31: Propose allocator-owned CSI publication and physical mount checks. Revises `070d2a8d18b5`.
 
