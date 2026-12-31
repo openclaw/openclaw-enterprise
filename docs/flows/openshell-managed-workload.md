@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-12-14"
-last_updated_session: authoring-run/953ce751-bd57-4753-b04f-764b4a828ae2
+updated: "2026-12-27"
+last_updated_session: authoring-run/afde4be6-1860-4cc8-b8b1-95418d86b9df
 ---
 
 # Managed OpenShell workload flow
@@ -79,10 +79,13 @@ and changes environment values with explicit directory bindings.
 The shared `filesystemPolicy` in `driver.ts` grants read and execute access to
 `/opt` by default. Managed OpenShell also permits writes to `/opt/oce/managed`.
 `OpenShellSandboxDriver.harnessSpecForLayout` adds process, network and
-Provider settings. `sandboxLaunchSpec` encodes sizing in the `template.resources`
+Provider settings. `agentResourceMaps` in `driver.ts` supplies the `ephemeral-storage`
+defaults for both startup validation and sizing. `sandboxLaunchSpec` encodes sizing
+in the `template.resources`
 protobuf Struct and omits `driver_config`. `canonicalSandboxSpec` normalizes resource
 Values; `immutableWorkload` and `comparableWorkload` retain sizing in replacement
-and readback checks. Missing or changed resources fail those checks.
+and readback checks. They compare quantities by value, so `1024Mi` matches `1Gi`.
+Missing or changed resources fail those checks.
 The image bootstrap prepares retained directories for dedicated OpenClaw
 in place of `prepareNativeWorkspace`.
 
@@ -248,6 +251,10 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-27 22:23: Compare retained resource quantities by value in the accompanying fix. (authoring-run/afde4be6-1860-4cc8-b8b1-95418d86b9df - d4cd9257396ab60b94c805e9b9398d9e07fd7b25)
+
+- 2026-12-27 12:56: Trace configured ephemeral storage in the accompanying fix. (authoring-run/30242cff-d151-4f18-8a81-88f463c87bc6 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 
 - 2026-12-14 09:51: Apply the shared OpenShell tool grant to Codex and OpenClaw. (authoring-run/953ce751-bd57-4753-b04f-764b4a828ae2 - 85c308bc5916458d407e024987cd2f1f212e3fed)
 

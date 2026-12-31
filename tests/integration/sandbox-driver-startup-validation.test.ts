@@ -186,6 +186,21 @@ test("startup refuses unknown OpenShell settings and invalid Agent resource quan
       },
     ],
   );
+  // A request or limit set alone is compared with the default for the other.
+  for (const [agentResources, message] of [
+    [
+      { requests: { "ephemeral-storage": "2Gi" } },
+      "The ephemeral-storage request (2Gi) cannot exceed its limit (1Gi).",
+    ],
+    [
+      { limits: { "ephemeral-storage": "128Mi" } },
+      "The ephemeral-storage request (256Mi) cannot exceed its limit (128Mi).",
+    ],
+  ] as const) {
+    await rejectsAtStartup(t, (c) => Object.assign(sandboxOf(c).kubernetes, { agentResources }), [
+      { path: "/kubernetes/agentResources/requests", code: "INVALID_RANGE", message },
+    ]);
+  }
   // An invalid limit is reported once, without also comparing the request against it.
   await rejectsAtStartup(
     t,

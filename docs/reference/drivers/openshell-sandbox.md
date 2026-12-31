@@ -84,10 +84,12 @@ An explicit `policy.filesystem` replaces the defaults. Include `/sandbox` in
 a fixed filesystem policy. Changing it requires a new Sandbox.
 
 Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses
-`spec.template.resources`. The ephemeral-storage defaults are a `256Mi` request
-and a `1Gi` limit. Provider templates can override sizing; verify the rendered
-container resources. Per-Agent overrides are unsupported. Configure RuntimeClass
-in Kubernetes or OpenShell.
+`spec.template.resources`. The `ephemeral-storage` defaults are a `256Mi` request
+and a `1Gi` limit. Set `ephemeral-storage` in `requests` or `limits` to replace
+that default. Startup rejects a request above its limit, including a default.
+Provider templates can override sizing; verify the rendered container resources.
+Per-Agent overrides are unsupported. Configure RuntimeClass in Kubernetes or
+OpenShell.
 
 Set `policy.process.runAsUser` and `runAsGroup`. The pinned OpenShell runs
 Sandbox processes as the workload identity, normally `10001:10001`.

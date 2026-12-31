@@ -160,7 +160,8 @@ export function registerManagedStartupRenderingCases(): void {
         ...base.kubernetes,
         agentResources: {
           requests: { cpu: "1", memory: "1Gi" },
-          limits: { cpu: "2", memory: "2Gi" },
+          // Only the limit is set, so the request keeps its default.
+          limits: { cpu: "2", memory: "2Gi", "ephemeral-storage": "4Gi" },
         },
       },
     };
@@ -241,7 +242,7 @@ export function registerManagedStartupRenderingCases(): void {
             fields: {
               cpu: { stringValue: "2" },
               memory: { stringValue: "2Gi" },
-              "ephemeral-storage": { stringValue: "1Gi" },
+              "ephemeral-storage": { stringValue: "4Gi" },
             },
           },
         },
@@ -312,15 +313,20 @@ export function registerManagedStartupRenderingCases(): void {
       );
     }
     currentRequest().spec.template = originalTemplate;
-    const resized = structuredClone(configuration);
-    resized.kubernetes.agentResources.requests.cpu = "1500m";
-    const resizedDriver = new ManagedOpenShellSandbox(resized, {
-      id: "openshell-sandbox",
-      backend: backendFor(client),
-    });
-    await assert.rejects(resizedDriver.provisionHarness({ ...context, revision, requirements }), {
-      code: "SANDBOX_WORKLOAD_IMMUTABLE",
-    });
+    const driverWithLimits = (limits: Readonly<Record<string, string>>) => {
+      const resized = structuredClone(configuration);
+      Object.assign(resized.kubernetes.agentResources.limits, limits);
+      return new ManagedOpenShellSandbox(resized, {
+        id: "openshell-sandbox",
+        backend: backendFor(client),
+      });
+    };
+    for (const limits of [{ cpu: "2500m" }, { "ephemeral-storage": "4097Mi" }]) {
+      await assert.rejects(
+        driverWithLimits(limits).provisionHarness({ ...context, revision, requirements }),
+        { code: "SANDBOX_WORKLOAD_IMMUTABLE" },
+      );
+    }
 
     // A server with the older image-only update contract can acknowledge an update
     // while retaining command/environment/metadata. Readback must prevent StartSandbox.
@@ -348,8 +354,8 @@ export function registerManagedStartupRenderingCases(): void {
     client.startSandbox = async () => {
       assert.fail("An incomplete workload update must never start");
     };
-    const replace = () =>
-      driver.provisionHarness({
+    const replace = (selected = driver) =>
+      selected.provisionHarness({
         ...context,
         revision: successor,
         requirements: {
@@ -417,16 +423,19 @@ export function registerManagedStartupRenderingCases(): void {
     }
     // Retrying with a server that stores the complete update must finish the
     // replacement, without resending the already committed Provider patch.
+    // UpdateSandbox keeps the stored sizing, so 4Gi must match 4096Mi on readback.
+    const { resources: storedResources } = currentRequest().spec.template;
     client.updateSandbox = async (value) => {
       assertManagedSandboxRequest(value);
-      request = value;
-      return storedSandbox(value, { phase });
+      request = structuredClone(value);
+      request.spec.template.resources = storedResources;
+      return storedSandbox(request, { phase });
     };
     client.startSandbox = async () => {
       phase = "SANDBOX_PHASE_READY";
       return storedSandbox(currentRequest(), { phase });
     };
-    await replace();
+    await replace(driverWithLimits({ cpu: "2000m", "ephemeral-storage": "4096Mi" }));
     assert.equal(phase, "SANDBOX_PHASE_READY");
     assert.equal((await readSandbox())?.labels["openclaw.dev/revision"], successor.id);
     assert.equal(currentRequest().annotations["openclaw.dev/revision-id"], successor.id);
