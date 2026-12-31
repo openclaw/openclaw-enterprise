@@ -411,6 +411,8 @@
           "an expired repository open reply is disposed before a fresh session reaches Compute": "drivers/repo/manage-session",
           "a missing never-delivered repository opening can recover without inventing disposal": "drivers/repo/manage-session",
           "exhausted repository maintenance during a dependency outage keeps the active runtime": "drivers/repo/manage-session",
+          "a lost deploy grant during repository maintenance keeps the active runtime": "drivers/repo/manage-session",
+          "a configuration read denial after the repository session is open keeps the active runtime": "drivers/repo/manage-session",
           "a repository authority check that fails before the pointer commit logs its cause": "observability/read-controller-logs",
           "an expired exhausted repository maintenance claim keeps the active runtime": "drivers/repo/manage-session",
           "repeated missing repository material fails the observation after one repair and cannot activate": "drivers/repo/manage-session",
