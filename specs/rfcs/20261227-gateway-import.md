@@ -64,32 +64,32 @@ inside that image. Omit inspection Jobs, commissioning and version-check queues.
 
 ### Protect the archive and every temporary copy
 
-Recommend a separate, default-off, allocator-owned Container Storage Interface
-(CSI) node service. Its registrar registers the service with kubelet on designated
-nodes. Confine host privileges to the dedicated bounded pool, its devices, plugin
-and registration sockets, and validated per-Pod kubelet targets. No host access for Compute or helpers; no broad grants. `ReadWriteOnce`
-allows multiple Pods per node; a post-mount ticket checks too late.
+Recommend a separately installed, default-off allocator-owned broker. Its unprivileged
+Container Storage Interface (CSI) frontend registers through kubelet's driver-specific
+sockets. Operator-approved bootstrap on designated nodes confines broker operations
+in-kernel to the dedicated pool, exclusive device and granted target parent.
+Neither pathnames nor Pod UIDs enforce confinement. No frontend, Compute or helper
+mount or device privileges. `ReadWriteOnce` permits same-node writers;
+post-mount tickets check too late.
 
-Before upload, reserve bounded encrypted storage. Cap archive, [verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167),
-extraction, journals, scratch and conversion output together. Only the isolated
-helper reads the archive. Verify read-only root, mounts, home, working directory,
-`TMPDIR`, `TMP`, `TEMP` and restore target. Forbid fallback paths, API/proxy
-spooling and content logs.
+Before upload, jointly cap encrypted archive, [verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167),
+extraction, journals, scratch and conversion output. Only the isolated helper reads
+archives. Verify mounts, read-only root, home, working directory, `TMPDIR`,
+`TMP`, `TEMP` and restore target. Forbid fallback paths, API/proxy spooling and content logs.
 
-Before mounting, `NodePublishVolume` matches kubelet's trusted request to the grant
-journaled outside the tenant Namespace: original Installation,
-cluster, Namespace and Node UIDs, pool, registration UID, allocation and backing
-identity, authorized phase, restricted Job and Pod UIDs, publish generation,
-volume handle and target. Caller-supplied attributes cannot authorize a mount.
-Serialize allocation, publish and unpublish with retirement. Retry only the
-identical live grant. Unpublish only its exact mount; verify mount and writer gone before handoff.
+At `NodePublishVolume`, match kubelet's trusted request to the grant outside the
+tenant Namespace: original Installation, cluster, Namespace and Node UIDs, pool,
+registration UID, allocation, observed backing identity, phase, restricted Job/Pod UIDs,
+publish generation, handle and target. Caller attributes
+grant nothing. Serialize allocation, attachment, publish and unpublish with retirement.
+Persist intent before attach. Retry only identical live grants; unpublish only
+recorded mounts. Before handoff, verify mount, writer and writable-alias drain on-node.
 
-On completion, failure, cancellation or expiry, fence late creates and publishes
-permanently. Drain writers; permit only disposal. Recover against the original
-pool after restart or Namespace loss. `NeverAllocated` needs affirmative history;
-`Destroyed` needs verified key absence and original backing destruction. Keep
-inaccessible or changed originals unresolved; retry cleanup and retain only
-redacted audit receipts.
+Completion, failure, cancellation or expiry permanently fences creates and publishes;
+only drain and dispose. Recover on the original pool after restart or Namespace loss.
+Before unlink, require durable retirement and verified nonattachment or detach.
+`NeverAllocated` requires affirmative history; `Destroyed` requires verified key absence
+and backing destruction. Hold changed or inaccessible originals; retry with redacted audit receipts.
 
 ### Review the workspace separately
 

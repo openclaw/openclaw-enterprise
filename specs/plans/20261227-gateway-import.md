@@ -44,16 +44,17 @@ and commissioning. Compare versions during restore.
   loop-backed ext4. Verify fresh-key encryption on every writable path, mounts,
   read-only root, home, `os.tmpdir()`, SQLite scratch and restore target before upload.
   Refuse node fallback.
-- On designated nodes, the allocator's registrar registers its default-off Container
-  Storage Interface (CSI) node service with kubelet. Confine socket, dedicated
-  pool device and per-Pod publish-target access as proposed;
-  grant none to Compute or helpers. Journal intent outside the tenant Namespace
-  before CREATE. At `NodePublishVolume`, check the RFC's original identities,
-  worker-authorized phase and restricted Pod against kubelet's request and observed
-  backing. Serialize allocation, publish, unpublish and retirement. Never reuse a
-  volume handle/target pair across generations. Verify an identical live mount
-  on retry; unpublish only its recorded mount. Fence old calls and verify no mount
-  or writer remains before handoff. After retirement allow only drain and disposal.
+- Package the default-off broker as a designated-node host service. Operator-approved
+  bootstrap confines it to the exclusive device and exact target parent, including
+  mount-leaf creation. The chart's unprivileged CSI frontend registers with kubelet;
+  the broker authenticates local requests. Refuse publication without confinement.
+- Journal intent outside the tenant Namespace before CREATE. Before first attach,
+  commit backing identity and grant generation under the retirement lock. First
+  implement this fence without mount privileges: clean known-unattached backing;
+  retain uncertain attachments across restart. A Pod binding is not attachment intent.
+  Match the RFC identities before publish; never reuse handle/target pairs
+  across generations. Retry only identical live
+  mounts; after retirement allow only drain and disposal.
 - Return separate archive and inventory SHA-256 digests on authorized creation
   and retrieval. Freeze name, Configuration, execution mode, model, Source bindings,
   Sandbox registration, image and policy. Report incompatible versions, incomplete
@@ -216,17 +217,17 @@ with Dedicated native OpenClaw. Preserve ordinary coverage. Neither Codex nor st
   unchanged claim UID through redeploy and replacement-safe deletion. Without
   that class, report the positive case as unproven.
 - For AC-6, [measure](https://github.com/openclaw/openclaw-enterprise/pull/9102) zero archive bytes through EOF after HTTP 100 then 409 on the
-  default [Installation](../../internal/occdev/kubernetes.go). Opt in on disposable k3d; exercise Compute without
-  an archive body. Compare filesystem identity and marker inode on the allocator's original
-  mount and in the authorized Pod. Require no mount for a sibling,
-  replacement or delayed publish after retirement. Deny Compute pool privileges,
-  reject unencrypted scratch and exhaust the combined quota.
+  default [Installation](../../internal/occdev/kubernetes.go). Opt in on k3d without an archive body.
+  Match the original filesystem and marker inode in the authorized Pod. Deny sibling,
+  replacement and post-retirement mounts. Verify kernel denial for other devices
+  and substituted target parents. Deny Compute pool access, reject unencrypted
+  scratch and exhaust the quota.
 - Retire before delayed CREATE; require affirmative `NeverAllocated`. Lose a create
-  reply; crash after backing creation before recording success. Interrupt publish
+  reply; crash before recording backing creation. Interrupt attachment, publish
   and unpublish before acknowledgement. Restart and replace the Namespace; recover
-  only the original journal, pool and mount. A stale unpublish cannot disturb a
-  later writer. After helper death or expiry, require verified original key absence
-  and backing destruction for `Destroyed`. Hold unreachable originals. Clean up on
+  only the original journal, pool and mount. Prove stale unpublish cannot disturb
+  later writers. Verify mount and writer drain on-node before handoff. After death
+  or expiry, require key absence and backing destruction for `Destroyed`. Hold unreachable originals. Clean up on
   failure. Storage does not qualify Sandbox or Proxy launch.
 
 Register admission, ownership and recovery cases in [provisioning integration](../../tests/integration/kubernetes-compute-provisioning-api-case.ts).
@@ -261,6 +262,8 @@ and RFC implementation status with each affected change.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31: Propose a confined node broker and durable pre-attachment fence. Revises `015acc936824`.
 
 - 2026-12-31: Specify imported claim reuse and deletion. Revises `04c28d932eb3`.
 
