@@ -1,7 +1,7 @@
 ---
 created: 2026-09-02
-updated: 2026-12-03
-last_updated_session: authoring-run/9b10fa13-0ca2-4f9f-bc6e-bd1ca4c371cc
+updated: 2026-12-16
+last_updated_session: authoring-run/6e6b6804-1fb5-460a-be3d-1277b3906885
 ---
 
 # Common Operational Logging Flow
@@ -92,6 +92,11 @@ operation suffix. Provisioning keys start with `agent-provisioning:` followed by
 exactly 32 lowercase hexadecimal characters. The local emitter keeps
 nonnegative safe-integer `stopYields` from throttled drain-yield and completion
 records. The Collector drops it.
+
+`apps/controller/src/worker/deployment-timing.ts:DeploymentTimings` uses
+`performance.now()` for deployment phases in local `worker.completed` logs.
+It rounds each duration to whole milliseconds at reporting time. The database
+timestamp for the predecessor stop and the work age keep their own time bases.
 
 The sanitizer keeps `check`, `failure`, `reasonCode`, `harnessState`, `hintCode`,
 and the `auth:maintain` event's `command` only as identifier codes. It keeps
@@ -356,6 +361,8 @@ covers credentials, supervision, queue storage and backend verification.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 10:47: Explain deployment phase timing across clock corrections. (authoring-run/6e6b6804-1fb5-460a-be3d-1277b3906885 - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 
 - 2026-12-03 03:13: Record the OpenShell audit refusal fields in Collector exports. (authoring-run/9b10fa13-0ca2-4f9f-bc6e-bd1ca4c371cc - f86fd189824776327dc8f7a495c103bc7eebd215)
 

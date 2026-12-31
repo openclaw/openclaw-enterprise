@@ -155,7 +155,8 @@ The worker emits fixed operational event classes through the same logger:
   when the Compute Driver or a participant composition hook supplies one: at most 256
   printable characters that never carry another tenant's values. These fields stay in
   the local log; the Collector exports only the result code. Each deployment pass adds
-  worker wall-clock milliseconds:
+  timings in milliseconds. The worker measures its own phases with a monotonic
+  clock so that adjusting system time does not change their durations. It reports
   `durationMs` for the pass, `deployPasses` and summed Compute `prepareMs` so
   far, `readinessWaitMs` from the first unready observation to the first ready
   one (or to now while pending), `activationMs` from the ready observation to

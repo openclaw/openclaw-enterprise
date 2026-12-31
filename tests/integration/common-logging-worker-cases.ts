@@ -2,10 +2,56 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
+import { DeploymentTimings } from "../../apps/controller/src/worker/deployment-timing.ts";
 import { occLogLine } from "../helpers/occ-log-line.ts";
 import { captureLogs, logAt } from "./common-logging-output.ts";
 
 export function registerWorkerCases(): void {
+  test("deployment logs keep phase durations across wall clock corrections", (t) => {
+    const output = captureLogs("occ-worker");
+    const emit = createWorkerLogEmitter(output.logger);
+    const workId = "agent_revision:rev_test:reconcile";
+    const timings = new DeploymentTimings();
+    let wall = Date.now();
+    let elapsed = 0.25;
+    t.mock.method(Date, "now", () => wall);
+    t.mock.method(performance, "now", () => elapsed);
+
+    // Both preparations round down separately, but their 30.75 ms total rounds up.
+    timings.beginPass(workId);
+    const first = timings.beginPreparation(workId);
+    assert.ok(first);
+    elapsed += 10.375;
+    first.observeReadiness({ ready: false });
+    first.finish();
+    timings.completionFields(workId, false, () => elapsed);
+
+    elapsed += 100.5;
+    timings.beginPass(workId);
+    const next = timings.beginPreparation(workId);
+    assert.ok(next);
+    wall -= 60_000;
+    elapsed += 20.375;
+    next.observeReadiness({ ready: true });
+    next.finish();
+    wall += 60_000;
+    elapsed += 5.75;
+    emit({
+      event: "worker.completed",
+      workId,
+      operation: "agent_revision.reconcile",
+      outcome: "success",
+      ...timings.completionFields(workId, true, () => elapsed),
+    });
+
+    const line = logAt(output.lines, 0);
+    assert.equal(line.durationMs, 26);
+    assert.equal(line.prepareMs, 31);
+    assert.equal(line.readinessWaitMs, 121);
+    assert.equal(line.activationMs, 6);
+    assert.equal(line.elapsedMs, elapsed);
+  });
+
   test("worker emitter reports health at debug and failures at error", () => {
     const output = captureLogs("occ-worker", "debug");
     const emit = createWorkerLogEmitter(output.logger);
