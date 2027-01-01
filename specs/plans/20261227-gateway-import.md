@@ -20,9 +20,7 @@ rfc: ../rfcs/20261227-gateway-import.md
 
 Only the administrator enables `gatewayImport.pilot: true` on the designated disposable Installation. Require Embedded consent and Namespace authority before upload. New Apply work requires a passing preview and qualified image.
 
-Disable by Helm rollout only with no import in progress. On shutdown the outgoing API cancels active uploads. Pod removal discards any residual staging. At API replacement, cancel imports without a committed Apply. The disabled API immediately refuses new intake and new Apply work.
-
-Immediately before first activation the worker reads the designated Installation’s live `gatewayImport.pilot`, not cached settings; off, mismatched or unavailable means stopped Agent, failed import and terminal cleanup.
+Disable only when idle. Helm updates `gatewayImport.pilot` in the release namespace’s `openclaw-enterprise-import-policy` ConfigMap before Pod replacement. From that write, live Kubernetes API reads govern preview, new Apply and first activation; workers cannot use cached permission. Off, missing, mismatched or unreadable means no start and terminal cleanup. The outgoing API cancels uploads at shutdown.
 
 The API deletes staged archives per import on the earliest of refusal, expiry, abandonment or Apply completion, including failure. Compute deletes scratch at Job end. Neither waits for Pod removal.
 
@@ -42,13 +40,15 @@ Authorized matching replay of a committed Apply returns the saved result even wh
 
 The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
 
-Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Show zero unauthorized bytes, cancellation during upload, no activation under disabled or unreadable live policy, and authorized replay after disablement without duplication. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove a saved sign-in is omitted and the fresh client identity works with the new Source. Repeat on main.
+Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Show zero unauthorized bytes, cancellation during upload, no activation by an old worker after the ConfigMap changes or becomes unreadable, and authorized replay after disablement without duplication. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove a saved sign-in is omitted and the fresh client identity works with the new Source. Repeat on main.
 
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Name the pilot ConfigMap and policy cutoff. Revises `9ca0f1808928`.
 
 - 2027-01-01: Assign live activation checks and per-import disposal. Revises `7c3c61069799`.
 

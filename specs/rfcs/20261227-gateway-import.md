@@ -32,11 +32,11 @@ Contributor recommendations for maintainer confirmation:
 
 Before acknowledging or accepting any archive bytes, OCC verifies the enabled Installation, Namespace authority, explicit development consent and protected staging. Bind the preview to that Installation, policy, archive, image and approved inventory. New Apply work requires the same enabled pilot.
 
-Disable by [Helm rollout](../../deploy/helm/openclaw-enterprise/templates/deployments.yaml) only with no import in progress. The cutoff is API replacement, not the Helm edit. The outgoing API stops intake and cancels reserved uploads at shutdown. Its Pod retains no staged bytes after removal. The replacement immediately rejects uploads, previews and new Apply work. Uncommitted imports are cancelled.
+During an idle [Helm rollout](../../deploy/helm/openclaw-enterprise/templates/deployments.yaml), Helm writes `gatewayImport.pilot` in the administrator-controlled `openclaw-enterprise-import-policy` ConfigMap in the Installation’s release namespace before replacing any Pod; that write is the policy cutoff. The API reads this key directly from the Kubernetes API at preview and new Apply admission, and every worker does so immediately before first activation, even during API replacement. Off, missing, mismatched or unreadable means no new work or activation: the Agent stays stopped, the import fails and terminal cleanup runs.
 
 Before new-work admission, reauthorize the original actor for the same Installation, Namespace and request. A matching committed Apply returns its recorded result regardless of pilot state. It creates nothing. Cleanup and authorized status remain available.
 
-Immediately before first activation, the worker reads `gatewayImport.pilot` live from the designated Installation’s administrator-controlled policy, never its startup cache; if off, mismatched or unavailable, it keeps the Agent stopped, fails the import and starts terminal cleanup.
+The outgoing API cancels reserved uploads at shutdown. Uncommitted imports are cancelled and residual staging disappears with the Pod.
 
 ## Interface changes
 
@@ -48,7 +48,7 @@ Preview inspects the archive and both snapshots before offering Apply. Confirm o
 
 ### IAM
 
-Require Namespace Agent and Configuration creation rights, exact Source and deployment permissions, and authorized deletion. Reauthorize dispatch and result reads. Audit outcomes and denials without contents.
+Limit API and worker policy access to `get` on that ConfigMap. Require Namespace Agent and Configuration creation rights, exact Source and deployment permissions, and authorized deletion. Reauthorize dispatch and result reads. Audit outcomes and denials without contents.
 
 ### Database entities
 
