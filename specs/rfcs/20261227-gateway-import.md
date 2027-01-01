@@ -46,7 +46,7 @@ Pre-upload inspection cannot identify the restoring image. Omit inspection Jobs,
 
 Use one isolated staging owner per import. Do not transfer its writable mount to a successor. Before upload, reserve bounded encrypted storage for the archive, [verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167), extraction and journals. Verify mount identity and quota, disable swap, use a read-only root and keep home, working directory, `TMPDIR`, `TMP` and `TEMP` inside protection. Apply the same controls to the restore Job’s separate temporary storage. No API or proxy spooling, host fallback or content logs.
 
-Bind the original allocation and writer to the Installation, Namespace UID, import, image and expiry. Keep cleanup evidence outside the workload. Only offline tools read the archive. Loss of the staging owner requires a fresh preview. Fence further writes on termination. Verify writer and mount drain, key absence and destruction of temporary copies, including after expiry or a crash. Hold uncertain cleanup. Pod deletion alone is not proof.
+Bind the original allocation and writer to the Installation, Namespace UID, import, image and expiry. Keep cleanup evidence outside the workload. Only offline tools read the archive. Losing staging before completion ends the attempt. Fence further writes on termination. Verify writer and mount drain, key absence and destruction of temporary copies, including after expiry or a crash. Hold uncertain cleanup. Pod deletion alone is not proof.
 
 ### Review the workspace separately
 
@@ -118,7 +118,7 @@ flowchart TB
 
 ### Restore state before first start
 
-**Pilot activation.** A [fresh SQLite target](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/snapshot/local-repository.ts#L447-L485) is not a fresh client identity. [Current-schema recovery](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/state/openclaw-state-db-repair.ts#L530-L535) requires a matching client receipt. [Replacement](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/infra/client-credential-migration.ts#L346-L396) is PostgreSQL-only. Use an image with proven upstream binding support. The [current pin](../../deploy/runtime/openclaw-source.json) lacks it. Reject unsupported images. Never fabricate receipts.
+**Pilot activation.** A [fresh SQLite target](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/snapshot/local-repository.ts#L447-L485) is not a fresh client identity. [Current-schema recovery](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/state/openclaw-state-db-repair.ts#L530-L535) requires a matching client receipt. [Replacement](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/infra/client-credential-migration.ts#L346-L396) is PostgreSQL-only. The [current pin](../../deploy/runtime/openclaw-source.json) lacks this support. Keep Apply unavailable for it. Compute rechecks the qualified digest before restore and stops on drift. Never fabricate receipts.
 
 Use one offline Job with the destination Gateway image. Compute binds a fresh Agent-owned `ReadWriteOncePod` claim, volume and StorageClass to the first revision. Authenticate archive delivery against live work, Pod and claim UIDs, digest and deadline. Mount separate encrypted per-Job storage at `/scratch`. Verify its backing, quota and independent key before delivery. Keep the archive, full extraction, snapshot repository and omitted data off the claim.
 
@@ -141,9 +141,11 @@ openclaw backup sqlite restore "$agent_snapshot" --target "$OPENCLAW_STATE_DIR/a
 
 [SQLite restore](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/snapshot/local-repository.ts#L449-L470) creates `.tmp-restore-*` and [`.tmp-verify-*`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/snapshot/local-repository.ts#L639-L654) copies in both target parents on the retained claim. Only approved, verified database bytes may enter them. Account for their peak space separately from `/scratch`.
 
-Before restore and after success, clean both parents: `/home/node/.openclaw/state` and `/home/node/.openclaw/agents/main/agent`. Remove and verify absence of attempt-owned temporary directories above, including `-wal` and `-shm` sidecars. Never follow links or infer ownership from names.
+Compute cleans `/home/node/.openclaw/state` and `/home/node/.openclaw/agents/main/agent` before restore, after success and after every interruption. Fence and drain the writer first. Check exclusive ownership, original claim UID, volume and directories. Remove attempt-owned temporary copies and sidecars. Verify absence, even without retry. Never follow links or infer ownership from names.
 
-After interruption, fence and drain the writer. Only for an uncommitted, never-started import, recheck exclusive ownership of the original claim UID and volume. Remove partial databases at both targets, their sidecars and trajectories, partial client and workspace output and `/home/node/.openclaw/state/.import-complete.tmp`. Restart from extraction with fresh authorization. Preserve replacements and unrelated data. Isolate uncertain state.
+For retryable, never-started work without completion, clear partial databases, sidecars, trajectories, client and workspace output and `/home/node/.openclaw/state/.import-complete.tmp`. Reauthorize and repeat extraction through Doctor.
+
+For incomplete restores, expiry, abandonment, staging loss or exhausted retries are terminal. Fence provisioning. Resolve uncertain completion before teardown. Use [Agent deletion](../../docs/reference/agents.md#deletion) for the new stopped Agent. Reauthorize exact-Agent deletion. Retire the original claim in foreground by UID if allocated. Verify Agent, claim and backing absence independently of scratch disposal. Preserve replacements. Block startup and reuse while cleanup or ownership is uncertain. Never reset a completed import on first-start failure.
 
 Copy only approved workspace files to `/home/node/.openclaw/workspace`. Resolve `assets[]` by `sourcePath` and `archivePath`. Use the reviewed destination Configuration. Require OpenClaw to bind a new `/home/node/.openclaw/client/credentials.sqlite` to the final shared store. Never copy the source client store. Run `openclaw doctor` with the final state root before startup. Require proof of a distinct identity on first start. Keep channels off.
 
@@ -168,9 +170,9 @@ unknown. Detach revokes access but preserves files and service.
 
 `POST /namespaces/:namespaceId/agents/provision` adds
 `{kind: "gatewayImport", requestId, previewId, inventoryDigest, optionIds, development}`.
-Reject extra fields; fingerprint the whole body. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts), authorize, then look up Namespace, actor and request ID first. Reauthorize replays: match returns the handle even after cleanup; changes conflict. Neither reads staging nor enqueues.
+Reject extra fields; fingerprint the whole body. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts), authorize, then look up Namespace, actor and request ID first. Reauthorize replays: return existing work or its retained terminal import result. Changes conflict. Never enqueue twice.
 
-Only new requests lock unused, unexpired previews. Resolve frozen name, Configuration, Embedded development mode and `harnessAuth` server-side. Recheck owner, grants, archive digest, image, Sources and policy. Reject drift and missing, duplicate or unknown choices. Atomically bind choices, consume preview and enqueue; set a separate job cleanup deadline.
+For new Apply requests, lock the unused, unexpired preview. Before consuming it or queuing work, require the [qualified image](../plans/20261227-gateway-import.md#1-verify-and-provision) bound to it. Reject unknown or changed digests, older runtimes, missing restore commands or unsupported SQLite binding. Leave the preview unused. Create no work, Configuration or Agent. Resolve frozen name, Configuration, development mode and `harnessAuth` server-side. Recheck owner, grants, archive digest, Sources, choices and policy. Reject drift, missing, duplicate or unknown choices. Atomically bind choices, consume and enqueue. Set a separate cleanup deadline.
 
 ### IAM
 
@@ -182,19 +184,19 @@ before effects. Audit actor, destination, result and denials without content.
 
 ### Database entities
 
-Persist preview owner, expiry and opaque staging references in PostgreSQL; bind the confirmed selection digest to one request. Keep manifests and contents, including approved instructions, in protected staging, never `initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields, `workspace_setups` or the bootstrap Secret. Only the destination retains approved files after cleanup. Retain restore status and volume identities. Bind the opaque nonsecret Configuration receipt to its provisioning effect, outside public status.
+Persist preview owner, expiry and opaque staging references in PostgreSQL. On consumption bind the request ID, actor, Namespace and fingerprint to the preview. Retain this nonsecret replay result independently of Agent deletion and staging expiry. Keep manifests and contents, including approved instructions, in protected staging, never `initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields, `workspace_setups` or the bootstrap Secret. Only the destination retains approved files after cleanup. Retain restore status and volume identities. Bind the opaque nonsecret Configuration receipt to its provisioning effect, outside public status.
 
 ### Driver contracts
 
 Import alone requires [Configuration Driver](../../packages/contracts/src/drivers/configuration/index.ts) recovery; check before consuming a preview. Distinguish non-dispatch, reserved but unsent, stored and uncertain writes. Bind opaque receipts to operation and persistent backend identity. Equal values do not prove ownership; absence cannot exclude late writes. Only the original sender attests an unsent reservation, for cleanup only.
 
-After expiry, inspect and clean under a live claim only. Exclude recorded Configurations. Conditionally delete unchanged originals; preserve replacements and hold uncertainty. Status and retry explain expiry, new previews and retained Agents. Ordinary provisioning stays unchanged.
+After expiry, inspect and clean under a live claim only. Exclude recorded Configurations. Conditionally delete unchanged originals; preserve replacements and hold uncertainty. Report outstanding cleanup and retained resources. Ordinary provisioning stays unchanged.
 
 [Compute](../../packages/contracts/src/drivers/compute/index.ts) owns reservation, protected transfer, selection and cleanup. Its optional initial state binds the Agent, archive, image and approved manifest in `prepareRevision`. The bundled Kubernetes Driver restores before first start. Readback verifies stored receipts without rewriting data. Missing support must never start an empty replacement. No Sandbox contract change for Embedded.
 
 ## Simplifications
 
-Use one existing Gateway volume and normal model delivery. This removes the separate worker enrollment, Provider attachment and writable staging mount handoff from the first milestone. Keep provisioning authorization, private staging, cleanup and first-deployment ownership.
+Use the existing Gateway volume and model delivery. No separate worker enrollment, Provider attachment or writable staging mount handoff.
 
 ## Acceptance Criteria
 
