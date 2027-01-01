@@ -57,6 +57,7 @@ async function inventory(previous: string, source: string) {
   ).split("\0");
   const changes = [];
   const numbers = new Set<string>();
+  const repeated = new Set<string>();
   for (let i = 0; i < fields.length - 1; i += 5) {
     const sha = fields[i]!;
     const { pr, title } = change(fields[i + 1]!, fields[i + 2]!);
@@ -64,6 +65,9 @@ async function inventory(previous: string, source: string) {
       continue;
     }
     if (pr) {
+      if (numbers.has(pr)) {
+        repeated.add(pr);
+      }
       numbers.add(pr);
     }
     const author = fields[i + 3]!;
@@ -73,18 +77,14 @@ async function inventory(previous: string, source: string) {
     changes.push({ sha, pr, title, author, coauthors });
   }
   const contexts = await pullContexts(numbers);
-  const seen = new Set<string>();
-  return changes.flatMap((item) => {
+  return changes.map((item) => {
     const { sha, pr } = item;
     const context = pr ? contexts.get(pr) : undefined;
-    if (!pr || context === null || (context && context.sha !== sha)) {
-      return [{ ...item, pr: undefined, link: commitLink(sha), context: undefined }];
+    // Without a lookup, Git cannot tell which of several commits belongs to the PR.
+    if (pr && (context === undefined ? !repeated.has(pr) : context?.sha === sha)) {
+      return { ...item, link: `[#${pr}](${repo}/pull/${pr})`, context };
     }
-    if (seen.has(pr)) {
-      return [];
-    }
-    seen.add(pr);
-    return [{ ...item, link: `[#${pr}](${repo}/pull/${pr})`, context }];
+    return { ...item, pr: undefined, link: commitLink(sha), context: undefined };
   });
 }
 

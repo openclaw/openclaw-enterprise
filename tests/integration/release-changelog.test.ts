@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { renderChangelog } from "../../scripts/ci/release-changelog.ts";
+import { setEnvironment } from "../helpers/environment.ts";
 import { preparePatchCheckout } from "../helpers/release-patch.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+
+const repo = "https://github.com/openclaw/openclaw-enterprise";
 
 test("release notes describe shipped changes and retain the complete first-parent record", async (t) => {
   const { git, checkout, base, source: previous, env } = await preparePatchCheckout(t);
@@ -98,7 +103,6 @@ test("release notes describe shipped changes and retain the complete first-paren
     });
     const input = { version: "0.1.11", source, previous, index: first.index, imagesOnly: true };
     const { page, index, record, status } = await renderChangelog(input);
-    const repo = "https://github.com/openclaw/openclaw-enterprise";
     assert.match(page, /## Highlights\n\n- Users can find Agents\./u);
     assert.match(page, /## Changes\n\n(?:- .*\n)*- Console searches now find Agents by name\./u);
     assert.ok(page.includes(`[#21](${repo}/pull/21)`));
@@ -156,6 +160,88 @@ test("release notes describe shipped changes and retain the complete first-paren
     } else {
       process.env.GH_TOKEN = token;
     }
+  }
+});
+
+test("release notes keep commits that share an unverified PR number", async (t) => {
+  const checkout = await temporaryDirectory(t, "oce-changelog-");
+  const env = {
+    PATH: process.env.PATH,
+    HOME: checkout,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_COMMITTER_NAME: "Release test",
+    GIT_COMMITTER_EMAIL: "release@example.test",
+  };
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: checkout, env, encoding: "utf8" }).trim();
+  const commit = (file: string, message: string, author = "Sam") => {
+    mkdirSync(dirname(join(checkout, file)), { recursive: true });
+    writeFileSync(join(checkout, file), message);
+    git("add", file);
+    git("commit", "-qm", message, "--author", `${author} <${author}@example.test>`);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "--quiet", "--initial-branch=main");
+  const previous = commit("app.ts", "initial");
+  // A test-only change repeats the product fix's number and sorts ahead of it in Git.
+  const fix = commit(
+    "app.ts",
+    "Merge pull request #22: fix: remove stale items\n\nCo-authored-by: Jo <jo@example.test>",
+    "Alex",
+  );
+  const tests = commit("tests/retry.ts", "fix: stop flaky retries (#22)");
+  const mismatch = commit("input.ts", "fix: handle empty input (#23)");
+  const missing = commit("filters.ts", "fix: restore saved filters (#24)");
+  const search = commit("search.ts", "feat: improve search (#21)", "Lee");
+  const source = commit("deploy/helm/chart.yaml", "fix: keep chart values (#25)");
+  const input = { version: "0.1.11", source, previous, index: "", imagesOnly: true };
+  const link = (sha: string) => `[${sha.slice(0, 12)}](${repo}/commit/${sha})`;
+  const cwd = process.cwd();
+  try {
+    process.chdir(checkout);
+    setEnvironment(t, { GH_TOKEN: undefined });
+    const offline = await renderChangelog({ ...input, source: tests });
+
+    // #21 verifies, #23 points to another commit, and #22 and #25 return 403.
+    // A 404 rules out a PR link even for the single reference to #24.
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const number = Number(url.split("/").at(-1));
+      if (number === 24) {
+        return new Response(null, { status: 404 });
+      }
+      if (number !== 21 && number !== 23) {
+        return new Response(null, { status: 403 });
+      }
+      return Response.json({
+        number,
+        merged: true,
+        base: { repo: { full_name: "openclaw/openclaw-enterprise" } },
+        merge_commit_sha: number === 21 ? search : previous,
+        user: { login: "search-author" },
+      });
+    });
+    setEnvironment(t, { GH_TOKEN: "fixture" });
+    const partial = await renderChangelog(input);
+    for (const [{ page, record }, counts] of [
+      [offline, /0 pull requests, 2 direct commits, 3 contributors/u],
+      [partial, /2 pull requests, 4 direct commits, 4 contributors/u],
+    ] as const) {
+      assert.match(page, counts);
+      assert.match(record, counts);
+      assert.ok(record.includes(`- ${link(tests)} fix: stop flaky retries · Sam`));
+      assert.ok(record.includes(`- ${link(fix)} fix: remove stale items · Alex, Jo`));
+      assert.ok(page.includes(`- Remove stale items. ${link(fix)}`));
+      assert.doesNotMatch(page + record, /pull\/(?:22|23|24)|example\.test/u);
+      assert.doesNotMatch(page, /flaky retries|chart values/u);
+    }
+    assert.ok(partial.record.includes(`- ${link(mismatch)} fix: handle empty input · Sam`));
+    assert.ok(partial.record.includes(`- ${link(missing)} fix: restore saved filters · Sam`));
+    assert.ok(partial.page.includes(`- Restore saved filters. ${link(missing)}`));
+    assert.match(partial.record, /\[#21\].*\[@search-author\]/u);
+    assert.ok(partial.record.includes(`[#25](${repo}/pull/25)`));
+    assert.deepEqual(await renderChangelog({ ...input, index: partial.index }), partial);
+  } finally {
+    process.chdir(cwd);
   }
 });
 
