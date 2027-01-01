@@ -20,7 +20,7 @@ rfc: ../rfcs/20261227-gateway-import.md
 
 The administrator sets `gatewayImport.pilot: true` only at installation. The setting is fixed until the administrator deletes the disposable Installation and its k3d cluster.
 
-Require Embedded consent and Namespace authority before upload. New Apply work requires a passing preview and qualified image. Authorized replay returns the recorded result without creating work.
+Require Embedded consent and Namespace authority before upload. New Apply work requires a passing preview, a qualified image and confirmation by an authenticated human Principal through the Console, not a ServicePrincipal. Authorized replay by the same human returns the recorded result without creating work.
 
 The API deletes each staged archive at the first of refusal, expiry, abandonment or Apply completion, including failure.
 
@@ -40,7 +40,7 @@ The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, 
 
 The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import archive disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
 
-Verify the preview and effective access agree: only the importer can open [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) through the normal exact-Agent Owner binding. After activation, select **Open chat** or **Open Agent UI**, select a known restored session, verify its prior messages and obtain a real model reply in that same session.
+Verify guided provisioning binds the configured Owner role to the confirming human and copies no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
 
 Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Verify zero bytes accepted outside the pilot, no duplicate work after reply loss and no surviving restore Pods after a crash. Process exit alone is not disposal. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove a saved sign-in is omitted and the fresh client identity works with the new Source. Repeat on main.
 
@@ -49,6 +49,8 @@ Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Require human confirmation of Apply and preserve Installation access policy. Revises `4ca6d5a92e57`.
 
 - 2027-01-01: Preserve creator ownership and verify browser continuation in a restored session. Revises `2b18621ff99b`.
 

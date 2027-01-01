@@ -22,7 +22,7 @@ Contributor recommendations for maintainer confirmation:
 
 - **Pilot:** Disposable k3d, [Embedded development mode](../../docs/reference/agents/deployment.md#development-mode), channels disabled. Require informed consent that tools acting on imported history and approved instructions can copy the dedicated model credential. Revoke it at the provider after the run.
 - **Intake:** Only the cluster administrator can set `gatewayImport.pilot: true` at install time; it defaults off and cannot change during the Installation’s lifetime. To end the pilot, the administrator deletes the disposable Installation and its k3d cluster.
-- **Audience:** [Guided provisioning](https://github.com/openclaw/openclaw-enterprise/pull/6364) gives the importer the normal configured Owner binding on the exact new Agent; import copies no source grants and grants nobody else access. Preview states that browser access starts with the importer alone; block activation if the importer lacks access or existing or inherited grants allow other readers. Only after activation may the importer [share access](../../docs/reference/console/agent-sharing.md).
+- **Access:** Import creates the Agent through normal guided provisioning. Access, Owner binding, chat and sharing follow existing Installation policy unchanged ([#6364](https://github.com/openclaw/openclaw-enterprise/pull/6364), [#8880](https://github.com/openclaw/openclaw-enterprise/pull/8880)). The import copies no grants from the source.
 - **Credentials:** Report provider profiles, channel tokens and device keys as “not carried”. A saved sign-in does not block import. Execution rules, stored approvals and grants do.
 - **Restore:** Use upstream OpenClaw, never direct database writes. Keep Apply disabled until the lifecycle rules below are documented and a pinned image proves restore, preflight, Doctor, credential omission and fresh SQLite binding without history loss. The [current pin](../../deploy/runtime/openclaw-source.json) lacks [SQLite replacement support](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/infra/client-credential-migration.ts#L346-L396).
 - **Storage:** Keep the archive, extraction and omitted secrets in memory-only upload staging. Only verified credential-free inputs reach separate memory scratch. Retain approved state on the Agent’s own Gateway claim.
@@ -31,7 +31,7 @@ Contributor recommendations for maintainer confirmation:
 
 ## Installation admission
 
-Before acknowledging or accepting any archive bytes, OCC verifies the enabled Installation, Namespace authority, explicit development consent and protected staging. Bind the preview to that Installation, policy, archive, image and approved inventory. New Apply work requires the same enabled pilot.
+Before acknowledging or accepting any archive bytes, OCC verifies the enabled Installation, Namespace authority, explicit development consent and protected staging. Bind the preview to that Installation, policy, archive, image and approved inventory. New Apply work requires the same enabled pilot. An authenticated human Principal, not a ServicePrincipal, must confirm Apply through a Console session so provisioning binds Owner to that human.
 
 Namespace requests cannot enable the pilot. Reauthorize the original actor for the same Installation, Namespace and request. A matching committed Apply returns its recorded result without creating work. Cleanup and authorized status remain available.
 
