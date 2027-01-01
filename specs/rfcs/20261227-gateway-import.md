@@ -31,9 +31,13 @@ Contributor recommendations for maintainer confirmation:
 
 ## Installation admission
 
-Before acknowledging or accepting any archive bytes, OCC verifies the enabled Installation, Namespace authority, explicit development consent and protected staging. Bind the preview to that Installation, policy, archive, image and approved inventory. New Apply work requires the same enabled pilot. An authenticated human Principal, not a ServicePrincipal, must confirm Apply through a Console session so provisioning binds Owner to that human.
+Show one Console **Import Gateway** page only when `gatewayImport.pilot` is on. In the same Console session, the authenticated human uploads the archive, reviews the preview and confirms Apply. The page submits an Embedded guided provisioning request with the selected static Credential Source. Ordinary **Create Agent** still provisions only Dedicated Agents and saves Embedded Agents as drafts.
 
-Namespace requests cannot enable the pilot. Reauthorize the original actor for the same Installation, Namespace and request. A matching committed Apply returns its recorded result without creating work. Cleanup and authorized status remain available.
+Before accepting archive bytes, OCC verifies the enabled Installation, human Principal, Namespace authority, development consent and protected staging. Bind preview, Apply and replay to that human, never a ServicePrincipal. Bind the preview to the Installation, policy, archive, image and reviewed inventory.
+
+Before confirmation, list every Principal and Group that could read the new Agent’s chat under existing Installation policy, including Namespace-wide bindings and Group membership. OCC rechecks effective readers at Apply, including the normal creator binding. Refuse before consuming the preview unless the importing human is the sole reader. Unknown or changed audiences cannot pass.
+
+Reauthorize the original actor for the same Installation, Namespace and request. A matching committed Apply returns its recorded result without creating work. Cleanup and authorized status remain available.
 
 ## Interface changes
 
@@ -53,7 +57,7 @@ PostgreSQL retains preview ownership, expiry, digests, opaque references and the
 
 ### Driver contracts
 
-Configuration recovery distinguishes owned writes from replacements. Extend Kubernetes Compute provisioning to Embedded imports only for the pilot. Recheck the qualified image, credential omission, approvals and destination identity before restoring. Confirm cleanup of temporary copies on both database paths even without retry. Require matching durable and on-volume completion evidence before first start. Missing or uncertain evidence prevents startup. Reuse the original claim on redeploy.
+Configuration recovery distinguishes owned writes from replacements. Kubernetes Compute advertises and accepts Embedded provisioning only for this pilot import path. Recheck the qualified image, credential omission, approvals and destination identity before restoring. Do not activate if the confirmed audience has changed. Confirm cleanup of temporary copies on both database paths even without retry. Require matching durable and on-volume completion evidence before first start. Missing or uncertain evidence prevents startup. Reuse the original claim on redeploy.
 
 ## Simplifications
 

@@ -13,14 +13,16 @@ rfc: ../rfcs/20261227-gateway-import.md
 ## Landing order
 
 1. [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062): [pilot decisions](../rfcs/20261227-gateway-import.md#decisions).
-2. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102): consolidate CLI, API, PostgreSQL, preview, Apply, admission and provisioning. It supersedes #9063, #9064, #9065, #9085, #9087, #9096, #9098, #9099 and #9110 for this chain. No separate landings.
+2. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102): consolidate the Console import page, API, PostgreSQL, preview, Apply, admission and provisioning. The service-key CLI preview from #9099 is not part of this chain. #9102 supersedes #9063, #9064, #9065, #9085, #9087, #9096, #9098, #9099 and #9110 for this chain. No separate landings.
 3. One bundled Kubernetes restore PR owns implementation details and installed proof. No image has qualified. Keep Apply disabled until the pinned image proves the [required capabilities](../rfcs/20261227-gateway-import.md#decisions).
 
 ## Pilot boundary
 
 The administrator sets `gatewayImport.pilot: true` only at installation. The setting is fixed until the administrator deletes the disposable Installation and its k3d cluster.
 
-Require Embedded consent and Namespace authority before upload. New Apply work requires a passing preview, a qualified image and confirmation by an authenticated human Principal through the Console, not a ServicePrincipal. Authorized replay by the same human returns the recorded result without creating work.
+Only the enabled pilot shows **Import Gateway**. Require Embedded consent and Namespace authority before upload. The human uploads, previews and confirms Apply in one Console session. Only that Principal can replay the request. No service-key handoff. The page submits Embedded guided provisioning with the selected static Credential Source and a qualified image. Kubernetes Compute advertises Embedded provisioning only for this path; **Create Agent** keeps its Dedicated-only provisioning and Embedded draft behavior.
+
+Confirmation lists all effective chat readers, including Principals, Groups and Namespace-wide grants. Refuse Apply unless the current audience is known, unchanged and limited to the importing human. Check Group members and the configured creator binding without changing Installation policy.
 
 The API deletes each staged archive at the first of refusal, expiry, abandonment or Apply completion, including failure.
 
@@ -40,7 +42,7 @@ The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, 
 
 The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import archive disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
 
-Verify guided provisioning binds the configured Owner role to the confirming human and copies no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
+Verify the page is absent outside the pilot and ordinary creation is unchanged. Prove that another Principal cannot use the preview or replay Apply, and that a Namespace-wide Group grant adding a reader prevents Apply. Guided provisioning must bind the configured Owner role to the confirming human and copy no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
 
 Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Verify zero bytes accepted outside the pilot, no duplicate work after reply loss and no surviving restore Pods after a crash. Process exit alone is not disposal. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove a saved sign-in is omitted and the fresh client identity works with the new Source. Repeat on main.
 
@@ -49,6 +51,8 @@ Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Specify Console-only pilot import and confirm the destination audience. Revises `427a9ec8c403`.
 
 - 2027-01-01: Require human confirmation of Apply and preserve Installation access policy. Revises `4ca6d5a92e57`.
 
