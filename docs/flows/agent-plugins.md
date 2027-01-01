@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: "2026-12-16"
-last_updated_session: "authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc"
+updated: "2026-12-28"
+last_updated_session: "authoring-run/e4a0c4a1-8698-4f36-9431-9adc3fc474aa"
 ---
 
 # Agent Plugin Deployment Flow
@@ -82,6 +82,7 @@ graph TD
 ### Publish a plugin release
 
 [Import](../../apps/controller/src/http/discovery-handlers.ts) requires Installation `administer` or Namespace `publish_plugins`.
+[`marketplacePicker`](../../apps/controller/src/console/plugin-marketplace-picker.mts) excludes nonmatches from bulk actions. [`pluginImportControl`](../../apps/controller/src/console/plugin-import.mts) keeps focused rows visible through presses across the Agent card. Preview sends checked entries and component choices.
 [GitHub imports](../../apps/controller/src/drivers/plugin/github-marketplace.ts) use public repositories. The [snapshot](../../apps/controller/src/drivers/plugin/github-snapshot.ts) includes linked packages and both commits but skips nested indexes.
 The [Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [contents](../reference/namespace-plugin-releases.md#package-contents). [OCC](../../packages/occ/src/plugin-releases.ts) verifies both hashes and atomically saves the [release summary and files](../../packages/occ/src/ports/plugin-releases.ts) with the audit record. Overlapping publications share one digest per ID. Declared versions stay immutable per scope after unpublishing.
 The [endpoint check](../../apps/controller/src/drivers/plugin/import-mcp-url.ts) preserves public query options. [Credential routes](../../apps/controller/src/drivers/plugin/managed-catalog.ts) cover every query on the approved path.
@@ -327,10 +328,6 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
-- 2026-12-15 22:57: Trace managed request admission before Plugin deployment. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
-
-- 2026-12-15 02:36: Separate Plugin selection from managed deployment. (authoring-run/bdf59387-c9f9-40dd-88fe-b87c389319f0 - 107637c5b1136abe16529a8826b99575ee1709c9)
-
-- 2026-12-14 21:33: Trace server selection and deployment for shared accounts. (authoring-run/b7245396-f1d8-478f-b43f-757d772cb4c2 - d01869112459201b5ee0c172aeda3c7b04d60434)
+- 2026-12-28 16:02: Stabilize inline marketplace actions. (authoring-run/e4a0c4a1-8698-4f36-9431-9adc3fc474aa - 0ffb6ce142eb5b62bd14db65aef4d0bdff075d1c)
 
 [Earlier entries](agent-plugins/history.md)

@@ -37,7 +37,7 @@ import {
 } from "../helpers/console-channel-directory.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { createConsoleAppFixture, fileConsoleApp } from "../helpers/console-app.mjs";
 import { importedPluginPackage, pluginArchive } from "../helpers/imported-plugin-package.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
@@ -1061,10 +1061,8 @@ test("A dedicated OpenClaw Agent can enable and disable Microsoft Graph without 
   assert.equal(new URL(page.url()).pathname, `/console/agents/${files.id}`);
 });
 
-test("A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL", async (t) => {
-  const repositoryUrl = "https://github.com/example/plugins";
-  const commit = "1f".repeat(20);
-  const archive = Buffer.from(
+async function marketplaceArchive() {
+  return Buffer.from(
     await pluginArchive([
       [
         ".agents/plugins/marketplace.json",
@@ -1105,6 +1103,382 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
     ]),
     "base64",
   );
+}
+
+// One fixed catalog for these previews. Each case owns its Namespace and browser context.
+const marketplaceApp = fileConsoleApp();
+let marketplaceController: OpenClawController | undefined;
+
+async function filteredMarketplace(t: TestContext, namespaceName: string) {
+  const fixture = await marketplaceApp(t);
+  const current = controller(fixture);
+  if (current !== marketplaceController) {
+    current.installPluginDrivers([new OCCPluginDriver()]);
+    marketplaceController = current;
+  }
+  const namespace = await fixture.createNamespace(namespaceName, { ready: true });
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, `/console/plugins?namespace=${namespace.id}`);
+  await page.getByRole("button", { name: "Import plugin", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Import plugin", exact: true });
+  await dialog.getByLabel("Publish to", { exact: true }).selectOption("namespace");
+  const archive = await marketplaceArchive();
+  await dialog.getByLabel("Package archive").setInputFiles({
+    name: "plugins.tar",
+    mimeType: "application/x-tar",
+    buffer: archive,
+  });
+  await dialog.getByRole("button", { name: "Preview package" }).click();
+
+  const check = (name: string) => dialog.getByRole("checkbox", { name, exact: true });
+  const row = (name: string) =>
+    dialog.getByRole("listitem").filter({ has: page.getByRole("checkbox", { name, exact: true }) });
+  const details = (name: string) =>
+    dialog.getByRole("button", { name: "Details for " + name, exact: true });
+  const search = dialog.getByRole("searchbox", { name: "Search marketplace" });
+  const matching = check("Select all matching");
+  const publish = dialog.getByRole("button", { name: "Publish to Namespace", exact: true });
+  async function preview(selection: object) {
+    // Listen after inspection and submit even if the displayed count is wrong.
+    const url = `${fixture.origin}/namespaces/${namespace.id}/plugin-releases/preview`;
+    const reply = responseTo(page, "POST", url);
+    await dialog.getByRole("button", { name: /^Preview / }).click();
+    const response = await reply;
+    assert.deepEqual(response.request().postDataJSON(), {
+      archiveBase64: archive.toString("base64"),
+      selections: [selection],
+    });
+    assert.equal(response.status(), 200, await response.text());
+    await dialog.getByRole("heading", { name: "Review plugin", exact: true }).waitFor();
+    await publish.waitFor();
+  }
+
+  await details("reports").click();
+  await row("reports").getByLabel("Description").fill("weekly-set reports");
+  await check("MCP server reports").uncheck();
+  await check("reports").uncheck();
+  await details("reviews").click();
+  await row("reviews").getByLabel("Description").fill("weekly-set reviews");
+  await check("Skill review").uncheck();
+  await search.fill("weekly-set");
+  return { page, dialog, check, row, details, search, matching, publish, preview };
+}
+
+async function expectMarketplaceFocus(page: Page, target: Locator) {
+  await nextFrames(page);
+  assert.ok(await target.isVisible(), "the focused control stays visible");
+  assert.ok(
+    await target.evaluate((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return (
+        node === document.activeElement &&
+        node.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+      );
+    }),
+    "the control still has focus and is not covered",
+  );
+}
+
+// Observe real focus before any locator action can put it back, and again after layout settles.
+async function marketplaceTab(page: Page, key: "Tab" | "Shift+Tab", target: Locator) {
+  await page.keyboard.press(key);
+  assert.ok(await hasFocus(target), key + " reaches the expected control");
+  await expectMarketplaceFocus(page, target);
+  assert.ok(await target.evaluate((node) => node.matches(":focus-visible")));
+}
+
+test("Marketplace bulk selection follows edited names and descriptions", async (t) => {
+  const { page, dialog, check, row, search, matching, publish, preview } =
+    await filteredMarketplace(t, "Marketplace bulk actions");
+  const reviews = row("reviews");
+  const notes = reviews.getByLabel("Description");
+  // Type through the first nonmatching character without refocusing the editor between keys.
+  await notes.press("ControlOrMeta+a");
+  await page.keyboard.type("New notes");
+  assert.ok(await hasFocus(notes));
+  assert.equal(await notes.inputValue(), "New notes");
+  await marketplaceTab(page, "Tab", check("Skill review"));
+  assert.equal(await check("Skill review").isChecked(), false);
+  await matching.click();
+  const reviewsHidden = await reviews.isHidden();
+  const count = await dialog.getByText(/^\d+ selected$/).textContent();
+  await preview({
+    marketplaceEntry: "reports",
+    description: "weekly-set reports",
+    components: { skills: ["summary"], mcpServers: [] },
+  });
+  assert.ok(reviewsHidden);
+  assert.equal(count, "1 selected");
+
+  // Editing a reviewed entry invalidates approval, not the restriction to reviewed rows.
+  const description = row("reports").getByLabel("Description");
+  await search.fill("weekly-set");
+  await description.fill("Morning reports");
+  assert.ok(await hasFocus(description));
+  assert.ok(await matching.isDisabled());
+  assert.ok(await publish.isHidden());
+  await marketplaceTab(page, "Tab", check("Skill summary"));
+  assert.ok(await matching.isDisabled());
+  await search.click();
+  await nextFrames(page);
+  assert.ok(await dialog.getByText("No matching plugins").isVisible());
+  await search.fill("reviews");
+  assert.ok(await dialog.getByText("No matching plugins").isVisible());
+  await dialog.getByRole("button", { name: "Show all" }).click();
+  assert.ok(await hasFocus(search));
+  assert.ok(await check("external").isDisabled());
+  assert.equal(await check("MCP server reports").isChecked(), false);
+  assert.equal(await check("Skill review").isChecked(), false);
+
+  // A direct click clears only current matches. Keep the separately chosen, renamed plugin.
+  const reviewsName = reviews.getByLabel("Display name");
+  await reviewsName.fill("Morning reviews");
+  await search.fill("morning");
+  assert.ok(await matching.evaluate((input: HTMLInputElement) => input.indeterminate));
+  await check("reviews").check();
+  await reviewsName.fill("Independent notes");
+  assert.ok(await hasFocus(reviewsName));
+  await matching.click();
+  assert.ok(await reviews.isHidden());
+  assert.ok(await dialog.getByText("1 selected", { exact: true }).isVisible());
+  await preview({
+    marketplaceEntry: "reviews",
+    displayName: "Independent notes",
+    description: "New notes",
+  });
+});
+
+test("Marketplace edits keep Tab and Shift+Tab on visible controls", async (t) => {
+  const { page, check, row, details, search, matching, preview } = await filteredMarketplace(
+    t,
+    "Marketplace keyboard",
+  );
+  await details("reviews").click();
+  const reports = row("reports");
+  const toggle = details("reports");
+  const name = reports.getByLabel("Display name");
+  const description = reports.getByLabel("Description");
+  const summary = check("Skill summary");
+  const server = check("MCP server reports");
+  assert.ok(await summary.isEnabled());
+
+  // A matching row keeps its normal Details, metadata and component tab stops.
+  await reports.evaluate((node) => node.scrollIntoView({ block: "start" }));
+  await name.focus();
+  await marketplaceTab(page, "Shift+Tab", toggle);
+  await marketplaceTab(page, "Tab", name);
+  await marketplaceTab(page, "Tab", description);
+  await marketplaceTab(page, "Tab", summary);
+
+  // The focused row remains editable, but only reviews contributes to the bulk checkbox.
+  await description.fill("Other reports");
+  await marketplaceTab(page, "Tab", summary);
+  await page.keyboard.press("Space");
+  await expectMarketplaceFocus(page, summary);
+  assert.equal(await summary.isChecked(), false);
+  await marketplaceTab(page, "Tab", server);
+  await page.keyboard.press("Space");
+  await expectMarketplaceFocus(page, server);
+  assert.ok(await server.isChecked());
+  assert.ok(await check("reports").isChecked());
+  assert.equal(await matching.isChecked(), false);
+  assert.equal(await matching.evaluate((input: HTMLInputElement) => input.indeterminate), false);
+  await marketplaceTab(page, "Tab", check("reviews"));
+  assert.ok(await reports.isHidden());
+
+  await search.clear();
+  await name.fill("weekly-set reports");
+  await search.fill("weekly-set");
+  await name.fill("Report tools");
+  await marketplaceTab(page, "Tab", description);
+  await marketplaceTab(page, "Shift+Tab", name);
+  await marketplaceTab(page, "Shift+Tab", toggle);
+  await page.keyboard.press("Enter");
+  await expectMarketplaceFocus(page, toggle);
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  await marketplaceTab(page, "Shift+Tab", check("reports"));
+  await marketplaceTab(page, "Shift+Tab", matching);
+  assert.ok(await reports.isHidden());
+  await marketplaceTab(page, "Shift+Tab", search);
+  await preview({
+    marketplaceEntry: "reports",
+    displayName: "Report tools",
+    description: "Other reports",
+    components: { skills: [], mcpServers: ["reports"] },
+  });
+});
+
+test("A marketplace edit keeps the next checkbox under a single press", async (t) => {
+  const { page, check, row, details, preview } = await filteredMarketplace(t, "Marketplace click");
+  await details("reviews").click();
+  const description = row("reports").getByLabel("Description");
+  const reviews = check("reviews");
+
+  // Never retry or follow a moving checkbox: both ends of the press use the same point.
+  async function selectReviews() {
+    await reviews.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await nextFrames(page);
+    const box = await reviews.boundingBox();
+    assert.ok(box);
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const hit = () =>
+      reviews.evaluate((node, { x, y }) => document.elementFromPoint(x, y) === node, point);
+    await page.mouse.move(point.x, point.y);
+    assert.ok(await hasFocus(description));
+    assert.ok(await hit(), "press on the reviews checkbox");
+    await page.mouse.down();
+    try {
+      await nextFrames(page);
+      assert.ok(await hit(), "release on the same checkbox");
+    } finally {
+      await page.mouse.up();
+    }
+    await nextFrames(page);
+    assert.ok(await reviews.isChecked());
+  }
+
+  await description.fill("weekly-set updated");
+  await selectReviews();
+  await reviews.uncheck();
+  await description.fill("Other reports");
+  await selectReviews();
+  assert.ok(await row("reports").isHidden());
+  await preview({ marketplaceEntry: "reviews", description: "weekly-set reviews" });
+});
+
+async function inlineMarketplace(t: TestContext) {
+  const { fixture, namespace, agent, path, page } = await savedOpenClawImportFixture(t);
+  await page.setViewportSize({ width: 1440, height: 1300 });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByText("Import plugin", { exact: true }).click();
+  const form = page.locator("details.plugin-import");
+  const archive = await marketplaceArchive();
+  await form.getByLabel("Package archive").setInputFiles({
+    name: "plugins.tar",
+    mimeType: "application/x-tar",
+    buffer: archive,
+  });
+  const preview = form.getByRole("button", { name: "Preview package", exact: true });
+  await preview.click();
+  await form.getByRole("button", { name: "Details for reports" }).click();
+  const reports = page.getByRole("checkbox", { name: "reports", exact: true });
+  const description = form.getByRole("listitem").filter({ has: reports }).getByLabel("Description");
+  await description.fill("weekly-set reports");
+  await reports.check();
+  await form.getByRole("checkbox", { name: "reviews", exact: true }).uncheck();
+  await form.getByRole("searchbox", { name: "Search marketplace" }).fill("weekly-set");
+  return { fixture, namespace, path, page, description, form, archive, preview };
+}
+
+async function pressFromDescription(page: Page, description: Locator, action: Locator) {
+  await description.fill("Other reports");
+  // Keep the pointer still from press to release, even if blur changes the layout.
+  await action.evaluate((button) => button.scrollIntoView({ block: "end" }));
+  await action.hover();
+  assert.ok(await hasFocus(description));
+  await page.mouse.down();
+  await expectMarketplaceFocus(page, action);
+  assert.ok(await action.evaluate((button) => button.matches(":hover")));
+}
+
+test("A single press previews the edited marketplace selection in Agent Plugins", async (t) => {
+  const { fixture, namespace, page, form, archive, description, preview } =
+    await inlineMarketplace(t);
+  const url = `${fixture.origin}/namespaces/${namespace.id}/plugin-releases/preview`;
+  const previews: Request[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url() === url) {
+      previews.push(request);
+    }
+  });
+  await pressFromDescription(page, description, preview);
+  const reply = responseTo(page, "POST", url);
+  await page.mouse.up();
+  const response = await reply;
+  assert.equal(response.status(), 200, await response.text());
+  await form.getByRole("heading", { name: "Review plugin", exact: true }).waitFor();
+  assert.equal(previews.length, 1);
+  assert.deepEqual(response.request().postDataJSON(), {
+    archiveBase64: archive.toString("base64"),
+    selections: [{ marketplaceEntry: "reports", description: "Other reports" }],
+  });
+});
+
+test("An inline marketplace edit leaves Agent Save and Discard under the pointer", async (t) => {
+  const { fixture, path, page, description, form } = await inlineMarketplace(t);
+  const requests = apiRequests(page, fixture.origin);
+  const writes = () => requests.filter((r) => r.method === "PATCH" && r.path === path);
+  const draft = { "occ-plugin:google@2.0.0": { enabled: false } };
+  const editor = page.getByLabel("Plugin selections JSON", { exact: true });
+  await page.locator(".plugin-json > summary").click();
+  const original = await editor.inputValue();
+  await editor.fill(JSON.stringify(draft));
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await pressFromDescription(page, description, button("Discard changes"));
+  await page.mouse.up();
+  assert.equal(await editor.inputValue(), original);
+  assert.equal(writes().length, 0);
+
+  await editor.fill(JSON.stringify(draft));
+  await form.getByRole("searchbox", { name: "Search marketplace" }).clear();
+  await description.fill("weekly-set reports");
+  await form.getByRole("searchbox", { name: "Search marketplace" }).fill("weekly-set");
+  await pressFromDescription(page, description, button("Save plugin selections"));
+  const reply = responseTo(page, "PATCH", fixture.origin + path);
+  await page.mouse.up();
+  assert.equal((await reply).status(), 200);
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.equal(writes().length, 1);
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, draft);
+});
+
+test("Canceling a marketplace press does not redirect later focus", async (t) => {
+  const { page, check, row, search, matching, preview } = await filteredMarketplace(
+    t,
+    "Marketplace cancellation",
+  );
+  await row("reports").getByLabel("Description").fill("Other reports");
+  const summary = check("Skill summary");
+  await summary.click();
+  await expectMarketplaceFocus(page, summary);
+  assert.equal(await summary.isChecked(), false);
+  const server = check("MCP server reports");
+  await server.check();
+  await expectMarketplaceFocus(page, server);
+  assert.ok(await server.isChecked());
+
+  // The press starts with a component focused, not the metadata editor.
+  await matching.hover();
+  await page.mouse.down();
+  try {
+    await nextFrames(page);
+    assert.ok(await row("reports").isVisible());
+    await search.hover();
+  } finally {
+    await page.mouse.up();
+  }
+  await nextFrames(page);
+  assert.ok(await row("reports").isHidden(), "canceling releases the edited row");
+  await search.click();
+  assert.equal(await check("reviews").isChecked(), false);
+
+  // Native click() activates without focusing. It must not finish the canceled press.
+  await matching.evaluate((input: HTMLInputElement) => input.click());
+  await nextFrames(page);
+  assert.ok(await hasFocus(search));
+  assert.ok(await check("reviews").isChecked());
+  await matching.uncheck();
+  await preview({
+    marketplaceEntry: "reports",
+    description: "Other reports",
+    components: { skills: [], mcpServers: ["reports"] },
+  });
+});
+
+test("A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL", async (t) => {
+  const repositoryUrl = "https://github.com/example/plugins";
+  const commit = "1f".repeat(20);
+  const archive = await marketplaceArchive();
   const archiveSha256 = createHash("sha256").update(archive).digest("hex");
   // Replace only the external GitHub download. The controller lists, inspects and publishes the archive.
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Import sources", {

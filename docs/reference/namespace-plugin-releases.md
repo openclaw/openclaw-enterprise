@@ -46,7 +46,7 @@ Linked repositories in a batch share a 128 MiB expanded download allowance and t
 
 ### Choose release contents
 
-Expand a marketplace row to inspect its skills and remote MCP servers. All supported items start checked. A standalone package shows the same controls after its first preview. Changing a selection requires a fresh preview.
+Expand a marketplace row to inspect its skills and remote MCP servers. All supported items start checked. A standalone package shows the same controls after its first preview. Changing a selection or editing a checked entry requires a fresh preview.
 
 On an archive or GitHub request, provide `components` with both arrays of exact names from the preview. For a batch, set it on each entry you want to customize. Omit `components` to include all supported items. The following selection publishes only one skill and no MCP servers.
 
@@ -57,6 +57,10 @@ On an archive or GitHub request, provide `components` with both arrays of exact 
 OCC checks that each name exists and that at least one item is selected. It preserves package order, filters the skill files, icons and servers, and hashes the resulting release. The archive hash still identifies the source. Only the selected contents reach the directory and Agent deployments.
 
 ### Import multiple plugins
+
+The Console searches entry names, display names and summaries. **Select all matching** changes only enabled matches. If an edit removes a match, the action skips that row immediately. The row stays visible while it has focus. Use Tab and Shift+Tab to move between the plugin checkbox, details, metadata and components. The row disappears when focus leaves and any pointer press ends.
+
+Preview includes every checked plugin. Search then covers the reviewed entries until you choose **Show all**.
 
 Use `/marketplace` with `archiveBase64` to list entries in an upload. For either marketplace, send the same source to `/preview` with a `selections` array in place of `marketplaceEntry`. For GitHub use the resolved commit. Each selection names one entry and can override its display name and description.
 
