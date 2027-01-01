@@ -225,7 +225,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status_class) (rate(occ_http_requests_total[1m]))",
+          "expr": "sum by (status_class) (\n  (rate(occ_http_responses_total[1m]) or rate(occ_http_requests_total[1m]))\n  and (\n    timestamp(occ_http_responses_total)\n      == on (job, instance, cluster, installation) group_left timestamp(up{job=\"occ-api\"})\n    or on (job, instance, cluster, installation)\n    timestamp(occ_http_requests_total)\n      == on (job, instance, cluster, installation) group_left timestamp(up{job=\"occ-api\"})\n  )\n  and on (job, instance, cluster, installation) (\n    (up{job=\"occ-api\"} == 1) and (time() - timestamp(up{job=\"occ-api\"}) < 15)\n  )\n) > 0",
           "legendFormat": "{{service}} {{outcome}} {{lifecycle_state}} {{status_class}} {{job}}"
         }
       ],
@@ -253,7 +253,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * (sum(rate(occ_http_requests_total{status_class=\"5xx\"}[5m])) or vector(0)) / sum(rate(occ_http_requests_total[5m]))",
+          "expr": "100 * (\n  sum(\n    (\n      rate(occ_http_responses_total{status_class=\"5xx\"}[5m])\n      or rate(occ_http_requests_total{status_class=\"5xx\"}[5m])\n    )\n    and (\n      timestamp(occ_http_responses_total)\n        == on (job, instance, cluster, installation) group_left timestamp(up{job=\"occ-api\"})\n      or on (job, instance, cluster, installation)\n      timestamp(occ_http_requests_total{status_class=\"5xx\"})\n        == on (job, instance, cluster, installation) group_left timestamp(up{job=\"occ-api\"})\n    )\n    and on (job, instance, cluster, installation)\n      (time() - timestamp(up{job=\"occ-api\"}) < 15)\n  ) or vector(0)\n) / (\n  sum(\n    (rate(occ_http_responses_total[5m]) or rate(occ_http_requests_total[5m]))\n    and (\n      timestamp(occ_http_responses_total)\n        == on (job, instance, cluster, installation) group_left timestamp(up{job=\"occ-api\"})\n      or on (job, instance, cluster, installation)\n      timestamp(occ_http_requests_total)\n        == on (job, instance, cluster, installation) group_left timestamp(up{job=\"occ-api\"})\n    )\n    and on (job, instance, cluster, installation)\n      (time() - timestamp(up{job=\"occ-api\"}) < 15)\n  ) > 0\n)\nand (min(\n  up{job=\"occ-api\"} and (time() - timestamp(up{job=\"occ-api\"}) < 15)\n) == 1)",
           "legendFormat": "5xx"
         }
       ],

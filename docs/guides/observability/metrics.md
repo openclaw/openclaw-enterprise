@@ -72,7 +72,17 @@ Verify every expected replica appears in Prometheus Targets. Each must have
 `up == 1`. For a selected deployment, useful queries are:
 
 ```promql
-sum by (cluster, installation) (rate(occ_http_requests_total[5m]))
+sum by (cluster, installation) (
+  (rate(occ_http_responses_total[5m]) or rate(occ_http_requests_total[5m]))
+  and (
+    timestamp(occ_http_responses_total)
+      == on (job, instance, cluster, installation) group_left timestamp(up)
+    or on (job, instance, cluster, installation)
+    timestamp(occ_http_requests_total)
+      == on (job, instance, cluster, installation) group_left timestamp(up)
+  )
+  and on (job, instance, cluster, installation) (up == 1)
+)
 
 histogram_quantile(0.95,
   sum by (cluster, installation, le)
@@ -91,6 +101,37 @@ histogram_quantile(0.95,
   sum by (cluster, installation, operation, le)
     (rate(occ_agent_operation_duration_seconds_bucket[5m])))
 ```
+
+On the [demo dashboard](demo.md), **Requests per second** shows positive
+one-minute rates by status class. **API 5xx percentage** divides the five-minute
+5xx rate by the total response rate.
+
+A remote-write agent can stop without marking old series as stale. Match each
+counter’s sample timestamp to the latest `up` sample for its target. The
+`or on` operator selects `occ_http_responses_total` if that scrape includes it,
+even before it has a rate. Otherwise, it selects only the
+[per-route counters](../../reference/metrics.md#application-families) from that scrape.
+
+The `and` operator without a label list matches each rate to the selected series
+with the same labels. Keep `process_run_id` through this match and apply `rate()`
+before summing. A decrease within one run is a counter reset. A replacement at
+the same address starts a new series. Its first scrape establishes a baseline.
+
+Older controllers start each route, method and status counter with the first
+response, so rates can miss that response. Without a run ID, identical route
+series can span restarts at the same address.
+
+The demo scrapes every five seconds. Both HTTP panels use a target only while
+its latest `up` sample is less than 15 seconds old. A stale marker removes the
+target immediately. If a Pod changes address while Prometheus is down, the old
+address might have no marker. Until the cutoff, the panels cannot distinguish
+a retired target from a delayed scrape and can still count its traffic.
+
+**Scrape health** shows the raw `up` values. A fresh `up == 0` excludes that
+target from **Requests per second** and leaves **API 5xx percentage** blank.
+An expired failure no longer blocks healthy targets. The percentage stays blank
+without measured traffic from fresh targets. A value of 0% means Prometheus
+measured traffic but no increase in 5xx responses.
 
 Never sum Agent inventory, queue depth, or oldest work age across workers: each reports shared
 database state. Monitor `up` alongside inventory so no data is not mistaken for

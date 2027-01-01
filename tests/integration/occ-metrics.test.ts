@@ -35,6 +35,7 @@ type ConsoleMetricsFixture = {
   bootstrap(): Promise<unknown>;
   createNamespace(name: string): Promise<Pick<Namespace, "id">>;
   request(method: "GET", path: string, options?: { session: null }): Promise<{ status: number }>;
+  withIamOutage: Awaited<ReturnType<typeof createConsoleAppFixture>>["withIamOutage"];
 };
 const setupConsoleMetrics: (
   context: CleanupRegistrar,
@@ -91,6 +92,19 @@ function sample(body: string, name: string, labels: Record<string, string>): num
   return value;
 }
 
+function responseCounters(body: string) {
+  // One registry owns exactly six run-labelled series, not one ID per request or route.
+  const ids = [...body.matchAll(/\bprocess_run_id="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(ids.length, 6);
+  const [process_run_id] = ids;
+  assert.ok(process_run_id && ids.every((id) => id === process_run_id));
+  return {
+    runId: process_run_id,
+    count: (status_class: string) =>
+      sample(body, "occ_http_responses_total", { service: "api", status_class, process_run_id }),
+  };
+}
+
 test("API metrics follow real authenticated routes and keep replica registries isolated", async (t) => {
   const metrics = createOccMetrics("api");
   const other = createOccMetrics("api");
@@ -99,6 +113,8 @@ test("API metrics follow real authenticated routes and keep replica registries i
   const fixture = await setupConsoleMetrics(t, { metrics });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Metrics namespace");
+  const getInstallation = () => fixture.request("GET", "/installation");
+  assert.equal((await getInstallation()).status, 200);
   assert.equal((await fixture.request("GET", "/installation", { session: null })).status, 401);
   assert.equal((await fixture.request("GET", `/namespaces/${namespace.id}/agents`)).status, 200);
   assert.equal(
@@ -136,7 +152,31 @@ test("API metrics follow real authenticated routes and keep replica registries i
   );
   assert.ok(!body.includes(namespace.id));
   assert.doesNotMatch(body, /do-not-export|metrics-private-nonexistent/);
-  assert.doesNotMatch(await other.exposition(), /^occ_http_requests_total\{/m);
+
+  // A single failed read needs a zero on the preceding scrape, even on an active route.
+  const before = responseCounters(body);
+  assert.equal(before.count("5xx"), 0);
+  assert.doesNotMatch(body, /^occ_http_requests_total\{.*status_class="5xx"/m);
+  const outage = await fixture.withIamOutage(() => true, getInstallation);
+  assert.equal(outage.status, 503);
+  assert.equal((await getInstallation()).status, 200);
+  const recovered = await scrape(`${listener.url}/metrics`);
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.body.match(/^occ_http_responses_total\{/gm)?.length, 6);
+  const after = responseCounters(recovered.body);
+  assert.ok(after.runId === before.runId, "A scrape must not rotate the counter identity");
+  assert.equal(after.count("5xx"), 1);
+  assert.equal(after.count("2xx"), before.count("2xx") + 1);
+  assert.equal(
+    sample(recovered.body, "occ_http_requests_total", {
+      service: "api",
+      route: "/installation",
+      method: "GET",
+      status_class: "5xx",
+    }),
+    1,
+  );
+
   assert.equal((await scrape(`${listener.url}/missing`)).status, 404);
   assert.equal((await scrape(`${listener.url}/metrics`, { method: "POST" })).status, 405);
   const occupied = { host: "127.0.0.1", port: Number(new URL(listener.url).port) };
@@ -145,6 +185,18 @@ test("API metrics follow real authenticated routes and keep replica registries i
   // Graceful close releases the port and can be called again by process cleanup.
   const replacement = await startMetricsListener(other, occupied);
   t.after(() => replacement.close());
+
+  // Probes on an otherwise idle replica must not create traffic or per-route series.
+  other.observeHttp("/healthz", "GET", 200, 0);
+  other.observeHttp("/readyz", "GET", 503, 0);
+  const idle = await scrape(`${replacement.url}/metrics`);
+  assert.equal(idle.status, 200);
+  const fresh = responseCounters(idle.body);
+  assert.ok(fresh.runId !== before.runId, "Reusing the address must not reuse the old series");
+  for (const statusClass of ["1xx", "2xx", "3xx", "4xx", "5xx", "other"]) {
+    assert.equal(fresh.count(statusClass), 0);
+  }
+  assert.doesNotMatch(idle.body, /^occ_http_requests_total\{/m);
   await listener.close();
   await replacement.close();
 });
@@ -700,6 +752,7 @@ test("API metrics expose bounded chat interruption counters and omit them from w
     1,
   );
   const workerExposition = await worker.exposition();
+  assert.doesNotMatch(workerExposition, /occ_http_responses_total|process_run_id=/);
   assert.ok(
     !workerExposition.includes("occ_agent_chat_interruptions_total"),
     "worker metrics registry must omit API chat interruption counter",

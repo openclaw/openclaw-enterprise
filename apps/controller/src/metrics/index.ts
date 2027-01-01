@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from "@prometheus-io/client";
 import type { PlatformMetricsSnapshot } from "@openclaw-enterprise/occ";
 import type {
@@ -77,6 +78,14 @@ export function createOccMetrics(
             labelNames: ["route", "method", "status_class"],
             registers: [registry],
           }),
+          // A replacement can reuse the scrape address. Split only the six status series.
+          processRunId: randomUUID(),
+          responses: new Counter({
+            name: "occ_http_responses_total",
+            help: "Completed OCC HTTP responses by status class across all routes and methods.",
+            labelNames: ["status_class", "process_run_id"],
+            registers: [registry],
+          }),
           httpDuration: new Histogram({
             name: "occ_http_request_duration_seconds",
             help: "Seconds to complete an OCC HTTP response.",
@@ -148,6 +157,9 @@ export function createOccMetrics(
   // These bounded label sets provide a baseline before the first observation.
   worker?.operationDuration.zero({ operation: "deploy" });
   worker?.operationDuration.zero({ operation: "stop" });
+  for (const status_class of ["1xx", "2xx", "3xx", "4xx", "5xx", "other"]) {
+    api?.responses.inc({ status_class, process_run_id: api.processRunId }, 0);
+  }
   for (const provider of ["google", "oidc"]) {
     api?.unmatchedCallbacks.inc({ provider }, 0);
   }
@@ -162,10 +174,10 @@ export function createOccMetrics(
         return;
       }
       const labels = { route, method: methods.has(method) ? method : "OTHER" };
-      api?.requests.inc({
-        ...labels,
-        status_class: status >= 100 && status < 600 ? `${Math.floor(status / 100)}xx` : "other",
-      });
+      const status_class =
+        status >= 100 && status < 600 ? `${Math.floor(status / 100)}xx` : "other";
+      api?.requests.inc({ ...labels, status_class });
+      api?.responses.inc({ status_class, process_run_id: api.processRunId });
       api?.httpDuration.observe(labels, seconds);
     },
     observeWork(work_kind: WorkKind, outcome: WorkOutcome, seconds: number) {

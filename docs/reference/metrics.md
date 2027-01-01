@@ -43,6 +43,7 @@ actor, credential, Driver-instance, payload, raw URL, or user-defined labels.
 | Family                                        | Type      | Additional labels                 | Meaning                                                                                  |
 | --------------------------------------------- | --------- | --------------------------------- | ---------------------------------------------------------------------------------------- |
 | `occ_http_requests_total`                     | Counter   | `route`, `method`, `status_class` | Completed API-process responses, including auth, console, denied and failing requests.   |
+| `occ_http_responses_total`                    | Counter   | `status_class`, `process_run_id`  | The same completed API responses across all routes and methods.                          |
 | `occ_http_request_duration_seconds`           | Histogram | `route`, `method`                 | Request-hook to response-completion seconds.                                             |
 | `occ_reconciliation_attempts_total`           | Counter   | `work_kind`, `outcome`            | Finished passes processing claimed work.                                                 |
 | `occ_reconciliation_attempt_duration_seconds` | Histogram | `work_kind`                       | Processing seconds, including Driver calls and finalization.                             |
@@ -58,6 +59,17 @@ a completed response. `route` is the registered template or `unmatched`; wildcar
 routes stay templates. Methods are `GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|OTHER`;
 status classes are `1xx|2xx|3xx|4xx|5xx|other`. Status classes cannot distinguish
 401/403 from other 4xx failures. These are not model-turn or WebSocket durations.
+
+Use `occ_http_responses_total` for rates across routes. Each API registry
+generates one random UUID (`process_run_id`) for its six status counters.
+All six start at zero. The ID stays fixed across requests and scrapes. A new
+registry gets a different ID even if it reuses the same Pod IP and port.
+No other family carries this label.
+
+A rate can include the first response of a class if Prometheus scrapes the same
+run before and after it within the rate window. Responses before the first
+scrape can be missed. `occ_http_requests_total` exposes each route, method and
+status class only after its first response. Do not add the two counters.
 
 `provider` is `google|oidc`; both start at zero. A callback counts
 when it is malformed or its state and browser cookie match no pending, unexpired
@@ -148,15 +160,21 @@ Unsupported platform measurements may be absent. No handle/resource breakdowns,
 heap-space labels, custom labels, configurable buckets, or exemplars. Client
 upgrades must explicitly review this list; new defaults are filtered out.
 
-For `R` observed registered route/method pairs, HTTP has at most `20R` series
-(six statuses plus fourteen histogram series). Unmatched methods add at most
-eight pairs. `occ_sign_in_unmatched_callbacks_total` adds two series per API
+For `R` observed route/method pairs, including up to eight unmatched pairs,
+HTTP has at most `6 + 20R` series per API process. Six status counters exist at
+startup. Each pair adds up to six detailed counters and fourteen histogram series.
+`occ_sign_in_unmatched_callbacks_total` adds two series per API
 registry, one for `google` and one for `oidc`. Both start at zero.
 `occ_agent_chat_interruptions_total` adds eleven pre-initialized series per API
 registry (`reason` in
 `client_disconnect|deadline|recheck_timeout|recheck_failed|upstream|upstream_truncated`,
 `stage` in `pre_headers|post_headers`, excluding pre-header
-`upstream_truncated`).
+`upstream_truncated`). The total application budget per API registry is
+`19 + 20R` series.
+
+This budget covers one live registry. For a fixed set of target labels,
+`G` API runs scraped during the retention period create `6G` distinct status
+series. Restarts do not multiply the per-route series by `G`.
 
 In one worker registry with a successful six-state snapshot, application metrics
 expose exactly `54 + 14K + P` series. `K` is the number of observed work kinds;

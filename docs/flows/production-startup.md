@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: "2026-12-22"
-last_updated_session: "authoring-run/57291ded-adc9-4bce-b709-67ab0f281e5d"
+updated: "2026-12-27"
+last_updated_session: "authoring-run/0ae221a9-dfbb-42d5-8906-58ba79d5addd"
 ---
 
 # Production Startup Flow
@@ -266,38 +266,38 @@ The `check-api-database-ca.mjs` preload requires the selected CA and DNS hostnam
 verification for PostgreSQL.
 
 `apps/controller/src/auth/configuration.ts:validateAuthSecret` rejects short
-secrets before Driver construction or PostgreSQL access. `composeProduction` and
-the auth factory repeat it. Endpoints include `/healthz` and `/readyz`.
+secrets before Driver construction or PostgreSQL access. `composeProduction`
+and the auth factory repeat validation.
+
+Startup failure thresholds: API `/healthz` 120 × 1s;
+[Worker startup](../../scripts/production-healthcheck.ts) 24 × 5s.
 `apps/controller/src/composition/postgres-readiness.ts:createPostgresReadinessCheck`
-shares one application-pool `SELECT 1` per instance across overlapping `GET` and
-implicit `HEAD` probes, even after disconnects; later probes query again once it
-returns. API startup allows 120 one-second failures; readiness times out after one
-second. [Worker startup](../../scripts/production-healthcheck.ts) allows 24
-five-second failures.
+shares one application-pool `SELECT 1` per instance across overlapping `/readyz`
+probes (`GET` or implicit `HEAD`, 1s timeout) until completion, despite disconnects.
 
+`apps/controller/src/metrics/index.ts:createOccMetrics` zeroes six API status
+counters per `process_run_id` before
 `apps/controller/src/metrics/listener.ts:startMetricsListener`
-[bounds scrapes](../reference/metrics.md#configuration-and-access).
+[accepts scrapes](../reference/metrics.md#configuration-and-access).
+`apps/controller/src/index.ts:createFastifyApp` counts completed responses
+[by status and route](../reference/metrics.md#application-families).
 
-`apps/controller/src/index.ts:createFastifyApp`
+On `SIGTERM`, the sole `Recreate` API replica (no `preStop`) refuses new
+connections. `Connection: close` bypasses 72s keep-alives during the 30s drain.
+`shutdown.started` (`signal`) without `shutdown.completed` (`durationMs`) or
+`shutdown.failed` (exit 1) indicates interruption.
 
-On `SIGTERM`, the API stops accepting connections and drains requests with
-`Connection: close`, avoiding the 72-second keep-alive wait. Its single `Recreate`
-replica has no peer or `preStop`; the 30-second grace cuts off unfinished requests.
-Logs show `shutdown.started` (`signal`), then `shutdown.completed` (`durationMs`),
-or `shutdown.failed` (exit 1). Only `shutdown.started` means an interrupted drain.
+Cleanup continues, preserving the first failure:
 
-The [production](../../apps/controller/src/composition/production.ts) and
-[development](../../apps/controller/src/composition/development-postgres.ts) APIs
-stop TokenService maintenance, then close the exchange binding,
-[Drivers](../../apps/controller/src/composition/close-resources.ts)
-and database. Cleanup continues after errors and preserves the first failure.
-
-`apps/controller/src/worker/shutdown.ts:closeWorkerComposition` stops the Worker
-loop and removes its readiness marker before closing the Git transport, prepared
-Git owner, receipt listener, metrics, and database. It continues after errors and logs
-`worker.error` with `SHUTDOWN_FAILED` (exit 1). An open listener holds the Pod
-until grace expires. Failed startup closes the installed Driver package, even
-if refused, and preserves the original error.
+- The [production](../../apps/controller/src/composition/production.ts) and
+  [development](../../apps/controller/src/composition/development-postgres.ts) APIs
+  stop TokenService maintenance, then close the exchange binding,
+  [Drivers](../../apps/controller/src/composition/close-resources.ts) and database.
+- `apps/controller/src/worker/shutdown.ts:closeWorkerComposition` stops the loop,
+  removes the readiness marker, then closes Git transport, prepared Git owner,
+  receipt listener, metrics and database. Failures log `worker.error`
+  (`SHUTDOWN_FAILED`, exit 1). Open listeners delay termination until grace expires.
+  Failed startup closes even rejected Driver packages without masking the cause.
 
 Optional `controlPlane.nodeSelector` places API, worker, migration,
 bootstrap and private proxy on reviewed nodes.
@@ -415,6 +415,14 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 18:40: Identify API runs. (authoring-run/0ae221a9-dfbb-42d5-8906-58ba79d5addd - e3896b453783d4120736964476c677a8dec51141)
+
+- 2026-12-27 17:31: Restore startup detail. (authoring-run/67155c4f-dd0f-48f8-b08b-920acb642b22 - 75a890409f5b6117eed7372ac7f04c3c7fbc50a2)
+
+- 2026-12-27 17:16: Condense API and worker startup. (authoring-run/e7c29217-ef5c-49c8-b82a-fd33aaa15513 - 860c11f8b80e816c77a166eaf56fbbdb7695c512)
+
+- 2026-12-27 16:27: Trace API status counters from startup to response completion. (authoring-run/01c64f49-35bb-4e07-8e16-7083a65cc975 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 
 - 2026-12-22 21:34: Merge inventory safety and tenant checkpoints. (authoring-run/57291ded-adc9-4bce-b709-67ab0f281e5d - 25458f0f35bd7084e0ccc5ad19b31a5a561f3256)
 
