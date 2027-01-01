@@ -1,7 +1,7 @@
 // Mounted by the k3d test beside worker.mjs. The shipped process never loads this file.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { lstat, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { checkClaimMarkers } from "./restore-evidence.mjs";
 import { BatchV1Api, CoreV1Api, KubeConfig } from "@kubernetes/client-node";
@@ -11,12 +11,24 @@ import {
   loadStartupConfigurationSnapshot,
 } from "./composition/installation-config.ts";
 import { kubernetesNamespaceName } from "./drivers/compute/kubernetes/index.ts";
-import { createOccLogger, createWorkerLogEmitter } from "./logging.ts";
+import { createOccLogger, createWorkerLogEmitter, emitOccLogEvent } from "./logging.ts";
+import {
+  controlPlaneAuditDatabaseOptions,
+  controlPlaneAuditEnabled,
+} from "./composition/control-plane-audit.ts";
+import { closeWorkerComposition } from "./worker/shutdown.ts";
 import { createControllerWorker, workerDatabasePoolOptions } from "./worker.ts";
 import { workerEnvironmentSettings } from "./worker/timer-settings.ts";
 
 const environment = process.env;
-const mode = "production";
+const mode = environment.NODE_ENV;
+assert.equal(mode, "production");
+const auditEnabled = controlPlaneAuditEnabled(mode, environment.OCC_CONTROL_PLANE_AUDIT_ENABLED);
+const readinessPath = environment.OCC_WORKER_READINESS_PATH;
+assert.ok(readinessPath);
+// The topology restarts this container in the same Pod. Its emptyDir survives,
+// so a stale readiness file here means the previous worker did not remove it.
+await assert.rejects(lstat(readinessPath), { code: "ENOENT" });
 const startupConfiguration = await loadStartupConfigurationSnapshot({ mode, environment });
 const logger = createOccLogger({
   component: "occ-worker",
@@ -27,7 +39,16 @@ const pool = await createPostgresPool(
   environment.OCC_DATABASE_URL,
   workerDatabasePoolOptions(databaseTimeoutMs),
 );
-const state = new PostgresPlatformState(pool);
+const auditPool = await createPostgresPool(environment.OCC_DATABASE_URL, {
+  ...controlPlaneAuditDatabaseOptions,
+  max: 1,
+});
+const state = new PostgresPlatformState(pool, {
+  auditPool,
+  auditDelivery: {
+    report: (health) => emitOccLogEvent(logger, { event: "audit.delivery_health", ...health }),
+  },
+});
 const drivers = await loadInstallationConfiguration({
   mode,
   environment,
@@ -120,13 +141,32 @@ const heartbeat = (path) => () => writeFile(path, Date.now() + "\n", { mode: 0o6
 const worker = createControllerWorker({
   mode,
   pool,
+  auditPool,
+  controlPlaneAuditEnabled: auditEnabled,
   drivers,
   ...timing,
   emit: createWorkerLogEmitter(logger),
-  onHealthy: heartbeat(environment.OCC_WORKER_READINESS_PATH),
+  onHealthy: heartbeat(readinessPath),
   onProgress: heartbeat(environment.OCC_WORKER_LIVENESS_PATH),
 });
 await worker.start();
-process.once("SIGTERM", () => {
-  void worker.stop();
-});
+let closing = false;
+async function shutdown() {
+  if (closing) {
+    return;
+  }
+  closing = true;
+  try {
+    await closeWorkerComposition({
+      worker,
+      readinessPath,
+      closeMetrics: () => state.auditDelivery.close(),
+    });
+    await assert.rejects(lstat(readinessPath), { code: "ENOENT" });
+  } catch {
+    emitOccLogEvent(logger, { event: "worker.error", code: "SHUTDOWN_FAILED" });
+    process.exitCode = 1;
+  }
+}
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);

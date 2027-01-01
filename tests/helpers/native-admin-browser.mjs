@@ -2021,6 +2021,7 @@ async function runPrivateRestoreScenario(context, artifacts, media) {
     nativeOptions: { controlUi: { enabled: true } },
     workspaceGateway: true,
     includeApprovedClient: false,
+    controlPlaneAuditEnabled: true,
     worker: { maxAttempts: 4, convergenceTimeoutMs: 300_000 },
     restoreFixture: async (options) => {
       fixture = options;

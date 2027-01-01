@@ -335,6 +335,42 @@ async function restartWorker({ resources, platformNamespace, kubectl, waitFor })
   );
 }
 
+// Restart the container, not the Pod: the next worker must see the same
+// readiness volume after the old worker has drained and removed its marker.
+async function terminateRestoreWorker({ resources, platformNamespace, kubectl, waitFor }) {
+  const workers = () =>
+    resources("pods", platformNamespace, "-l", "app.kubernetes.io/component=worker");
+  const before = await workers();
+  assert.equal(before.length, 1);
+  const pod = before[0];
+  const workerStatus = (item) => item.status.containerStatuses.find((c) => c.name === "worker");
+  const previous = workerStatus(pod);
+  assert.equal(previous.ready, true);
+  await kubectl(
+    "exec",
+    "-n",
+    platformNamespace,
+    pod.metadata.name,
+    "-c",
+    "worker",
+    "--",
+    "node",
+    "-e",
+    "require('node:fs').accessSync(process.env.OCC_WORKER_READINESS_PATH);process.kill(1, 'SIGTERM');",
+  );
+  await waitFor("restore worker clean SIGTERM and readiness renewal", async () => {
+    const [current] = await workers();
+    assert.equal(current.metadata.uid, pod.metadata.uid);
+    const status = workerStatus(current);
+    if (status.restartCount === previous.restartCount) {
+      return false;
+    }
+    assert.equal(status.restartCount, previous.restartCount + 1);
+    assert.equal(status.lastState.terminated.exitCode, 0);
+    return status.ready && status.containerID !== previous.containerID;
+  });
+}
+
 // Leave the successful receipt and the original claim intact. A worker that
 // trusts only the recorded digest and UID would incorrectly allow this retry.
 export async function checkLostCompletion(options, topology, restored) {
@@ -359,7 +395,7 @@ export async function checkLostCompletion(options, topology, restored) {
   });
   await topology.stopWorkerObservation();
   const target = { ...options, platformNamespace: topology.platformNamespace };
-  await restartWorker(target);
+  await terminateRestoreWorker(target);
   const retry = await request("POST", path + "/deploy", { development: true });
   assert.equal(retry.status, 202, JSON.stringify(retry.error));
   assert.notEqual(retry.data.id, options.revisionId);

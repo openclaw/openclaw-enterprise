@@ -2330,7 +2330,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     assert.equal(observation.status, 200);
     return observation.data.activeRevisionId === deployed.data.id ? observation.data : undefined;
   });
-  await waitFor(`production worker completion of ${deployed.data.id}`, () => {
+  const completion = await waitFor(`production worker completion of ${deployed.data.id}`, () => {
     inClusterWorker?.assertHealthy();
     return events.find(
       (event) =>
@@ -2339,6 +2339,18 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         event.outcome === "success",
     );
   });
+  if (options.restoreFixture) {
+    // The API queues the deployment, but only an audit-enabled worker records
+    // the claim. A successful deployment alone cannot prove the setting reached it.
+    assert.ok(completion.workId);
+    await waitFor("restore worker audit for guarded deployment", async () => {
+      const claim = await observerPool.query(
+        "SELECT 1 FROM occ.audit_events WHERE namespace_id = $1 AND action = 'openclaw.controller_work.claimed' AND details->>'workId' = $2 LIMIT 1",
+        [namespaceId, completion.workId],
+      );
+      return claim.rowCount === 1;
+    });
+  }
   // Guided provisioning deploys as the administrator through the worker, which writes its own
   // grants; only the caller's own deploy writes these.
   if (!options.provisionNativeAdmin) {
