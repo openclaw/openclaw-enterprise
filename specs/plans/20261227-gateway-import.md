@@ -24,16 +24,16 @@ Only the enabled pilot shows **Import Gateway**. Require Embedded consent and Na
 
 Preview reports saved credential stores as omitted. Before Apply require acknowledgement that unscanned, unchanged conversations and approved files may contain pasted secrets and expose them to the model provider.
 
-Require native IAM (omit `drivers.iam.package`). Refuse preview and Apply with an installed IAM Driver. OCC lists all effective readers from native policy at confirmation: human Principals, Groups and their members, and ServicePrincipals with `agent:read`, `agent:interact` or `agent:administer` from the creator binding, Agent, Namespace or Installation bootstrap policy. Apply requires the importing human alone. Unmodified bootstrap also grants a ServicePrincipal access, so it fails this condition. The worker rechecks immediately before first activation. A changed or unknown audience blocks startup and triggers terminal cleanup.
+Require native IAM (omit `drivers.iam.package`). Refuse preview and Apply with an installed IAM Driver. OCC lists all effective readers from native policy at confirmation: human Principals, Groups and their members, and ServicePrincipals with `agent:read`, `agent:interact` or `agent:administer` from the creator binding, Agent, Namespace or Installation bootstrap policy. Keep bootstrap policy unchanged. The human confirms the exact list, including the Installation ServicePrincipal. An audience check refuses Apply only if OCC cannot compute the list. Immediately before first activation the worker recomputes the audience. An unconfirmed identity or an unknown audience blocks startup and triggers terminal cleanup.
 
-The API deletes each staged archive at the first of refusal, expiry, abandonment or Apply completion, including failure.
+Before admission, delete the staged archive on refusal, preview expiry or abandonment. Apply transfers the archive to the admitted work in the same step that consumes the preview. The work deadline starts at admission and covers queue time and restore. Keep the archive through HTTP 202 and preview expiry. Delete it when the work activates the Agent, fails terminally or reaches its deadline.
 
 The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, OCE deletes the owned Job with foreground propagation and confirms its Pods are gone before declaring memory-backed `emptyDir` scratch disposed.
 
 ## Operator outcomes
 
 1. **Refused:** Explain the reason. No provisioning work, Agent, Configuration or claim.
-2. **Interrupted:** Show retry status. Only incomplete work with live staging can restart cleanly. Lost staging ends incomplete work.
+2. **Interrupted:** Show retry status. Only incomplete work with live staging can restart cleanly. Queue delay is not staging loss. Loss of the staging Pod and its archive is a terminal failure.
 3. **Terminal failure:** Report `failed-cleaning` and release the worker for authorized deletion. Remain pending on denial or uncertainty. Report `failed-clean` only after verified per-import disposal and confirmed absence of the Agent and original PVC.
 4. **Incompatible:** Reject newer archives before Apply. Report later schema refusal and clean incomplete state.
 5. **Doctor failed:** No startup. Show retry or terminal cleanup.
@@ -44,7 +44,12 @@ The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, 
 
 The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import archive disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
 
-Verify the page is absent outside the pilot and ordinary creation is unchanged. Confirm no file is sent before reservation and no bytes are accepted for missing, expired, reused or wrong-Principal IDs. Prove that another Principal cannot use the preview or replay Apply, and that a Namespace-wide Group grant adding a reader prevents Apply. Verify a read-only Namespace `agent:read` grant to another identity blocks Apply even without chat access. Verify that another human with only `agent:administer` on the Agent also blocks Apply. Guided provisioning must bind the configured Owner role to the confirming human and copy no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
+Verify the page is absent outside the pilot and ordinary creation is unchanged. Confirm no file is sent before reservation and no bytes are accepted for missing, expired, reused or wrong-Principal IDs. Prove that another Principal cannot use the preview or replay Apply. Confirm that the list includes the bootstrap ServicePrincipal, Group members and Namespace readers with only `agent:read`.
+
+- **A.** Give another human only `agent:administer` across the Namespace. Verify that the confirmation page lists that human before Apply.
+- **B.** After Agent creation but before first activation, grant `agent:administer` on that Agent to a new human. Verify that startup is blocked and terminal cleanup runs.
+
+Guided provisioning must bind the configured Owner role to the confirming human and copy no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
 
 Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Verify zero bytes accepted outside the pilot, no duplicate work after reply loss and no surviving restore Pods after a crash. Process exit alone is not disposal. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove saved sign-ins are omitted, a harmless pasted marker survives unchanged, the warning requires confirmation and the fresh identity works with the new Source. Repeat on main.
 
@@ -53,6 +58,8 @@ Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Confirm the native audience without narrowing bootstrap access. Transfer the archive to admitted work and check grants at the applicable lifecycle stage. Revises `0e1a03183823`.
 
 - 2027-01-01: Restrict the pilot to native IAM and include browser administrators and bootstrap grants. Revises `f3e3eb0afcda`.
 

@@ -26,7 +26,7 @@ Contributor recommendations for maintainer confirmation:
 - **Credentials:** Omit saved credential stores, including model provider keys and auth profiles, channel tokens, OAuth sign-ins, device keys and the secrets store. Report them as “not carried”. Saved sign-ins do not block import. Execution rules, stored approvals and grants do.
 - **Restore:** Use upstream OpenClaw, never direct database writes. Keep Apply disabled until the lifecycle rules below are documented and a pinned image proves restore, preflight, Doctor, omission of saved credential stores and fresh SQLite binding without history loss. The [current pin](../../deploy/runtime/openclaw-source.json) lacks [SQLite replacement support](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/infra/client-credential-migration.ts#L346-L396).
 - **Storage:** Keep the archive, full extraction and omitted stores in memory-only upload staging. Only approved inputs reach separate memory scratch. Retain approved state on the Agent’s own Gateway claim.
-- **Disposal:** The API deletes each staged archive at the first of refusal, expiry, abandonment or Apply completion (success or failure). The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, OCE deletes the owned Job with foreground propagation and confirms its Pods are gone before declaring memory-backed `emptyDir` scratch disposed.
+- **Disposal:** Before admission, delete the staged archive on refusal, preview expiry or abandonment. Apply atomically consumes the preview and transfers custody of the memory-backed archive to the admitted work. Its deadline runs from admission through queueing and restore. Neither preview expiry nor the HTTP 202 response releases the archive. Delete it on activation, terminal failure or deadline expiry. Lost staging is a terminal failure, not a queue delay. The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, OCE deletes the owned Job with foreground propagation and confirms its Pods are gone before declaring memory-backed `emptyDir` scratch disposed.
 - **Failure:** Never start partial state or overwrite a completed restore. Preserve completed state if first start fails.
 
 ## Installation admission
@@ -42,7 +42,7 @@ Bind preview, Apply and replay to that human, never a ServicePrincipal. Bind the
 
 The pilot requires [native IAM](../../docs/reference/drivers/iam.md). OCC refuses preview and Apply when `drivers.iam.package` selects an installed Driver. OCC computes the audience from its own native policy state without changing the IAM Driver contract.
 
-Confirmation lists every human Principal, Group and member, and ServicePrincipal with effective `agent:read`, `agent:interact` or `agent:administer` on the destination Agent. Include the prospective Owner binding, Agent-scoped, Namespace-wide and [Installation bootstrap grants](../../docs/reference/authorization.md#supported-policy-surface), subject to Restrictions. OCC rechecks at Apply and refuses before consuming the preview unless the importing human is the sole reader. An unknown or changed audience cannot pass.
+Confirmation lists every human Principal, Group member and ServicePrincipal with effective `agent:read`, `agent:interact` or `agent:administer` on the destination Agent. Count the prospective Owner binding, Agent and Namespace grants and [Installation bootstrap grants](../../docs/reference/authorization.md#supported-policy-surface), subject to Restrictions. Include the Installation ServicePrincipal without changing its bootstrap Role. The human confirms that exact list. For audience checks, OCC refuses Apply only if it cannot compute the audience, not because other readers exist.
 
 Reauthorize the original actor for the same Installation, Namespace and request. A matching committed Apply returns its recorded result without creating work. Cleanup and authorized status remain available.
 
@@ -60,11 +60,11 @@ Require Namespace Agent and Configuration creation rights, exact Source and depl
 
 ### Database entities
 
-PostgreSQL retains preview ownership, expiry, digests, opaque references and the request result across Agent deletion, not archive contents or credentials.
+PostgreSQL retains preview ownership, expiry, digests, opaque references, the confirmed audience, the work deadline and the request result across Agent deletion, not archive contents or credentials.
 
 ### Driver contracts
 
-Configuration recovery distinguishes owned writes from replacements. Kubernetes Compute does not advertise general Embedded provisioning: it requires the server-verified import context on first dispatch and retry, recorded when OCC guided provisioning verifies the enabled pilot and the same human Principal’s named, unused, unexpired Console preview and atomically consumes it with the provisioning request. Recheck the qualified image, exclusion of saved credential stores, approvals and destination identity before restoring. Immediately before first activation, the worker rechecks the full conversation and workspace audience against current native IAM policy. A change or unverifiable result prevents activation and triggers terminal cleanup. Confirm cleanup of temporary copies on both database paths even without retry. Require matching durable and on-volume completion evidence before first start. Missing or uncertain evidence prevents startup. Reuse the original claim on redeploy.
+Configuration recovery distinguishes owned writes from replacements. Kubernetes Compute does not advertise general Embedded provisioning: it requires the server-verified import context on first dispatch and retry, recorded when OCC guided provisioning verifies the enabled pilot and the same human Principal’s named, unused, unexpired Console preview and atomically consumes it with the provisioning request. Recheck the qualified image, exclusion of saved credential stores, approvals and destination identity before restoring. Immediately before first activation, the worker rechecks the full conversation and workspace audience against current native IAM policy. Any identity outside the confirmed list or an unverifiable audience prevents activation and triggers terminal cleanup. Confirm cleanup of temporary copies on both database paths even without retry. Require matching durable and on-volume completion evidence before first start. Missing or uncertain evidence prevents startup. Reuse the original claim on redeploy.
 
 ## Simplifications
 
@@ -93,7 +93,7 @@ flowchart LR
 - **AC-3:** Prove pilot isolation, saved credential omission, content warning acknowledgement, approval refusal and authorized replay after reply loss. No duplicate Agent or archived channel traffic.
 - **AC-4 (future Attach):** Detach without data loss.
 - **AC-5:** Match approved file digests. Omitted content never enters the live workspace.
-- **AC-6:** Verify exclusive access, memory limits, temporary-data disposal and the [failure outcomes](../plans/20261227-gateway-import.md#operator-outcomes).
+- **AC-6:** Verify audience confirmation, the pre-activation check, memory limits, temporary-data disposal and the [failure outcomes](../plans/20261227-gateway-import.md#operator-outcomes).
 
 ## Landing order
 
