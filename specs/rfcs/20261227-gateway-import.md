@@ -120,7 +120,7 @@ flowchart TB
 
 **Activation needs upstream support.** A [fresh SQLite target](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/snapshot/local-repository.ts#L447-L485) is not a fresh client identity. [Current-schema recovery](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/state/openclaw-state-db-repair.ts#L530-L535) requires a matching client receipt. [Replacement](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/infra/client-credential-migration.ts#L346-L396) is PostgreSQL-only. The [pinned image](../../deploy/runtime/openclaw-source.json) cannot activate this import. Keep Apply disabled until the restore PR identifies and proves a supported OpenClaw operation for this binding. No OCE database writes or receipt fabrication.
 
-Use one offline Job with the destination Gateway image. Compute binds a fresh Agent-owned `ReadWriteOncePod` claim, volume and StorageClass to the first revision. Authenticate archive delivery against live work, Pod and claim UIDs, digest and deadline. Mount separate encrypted per-Job storage at `/scratch`. Verify its backing, quota and independent key before delivery. Keep the archive, full extraction, snapshots and omitted data off the claim.
+Use one offline Job with the destination Gateway image. Compute binds a fresh Agent-owned `ReadWriteOncePod` claim, volume and StorageClass to the first revision. Authenticate archive delivery against live work, Pod and claim UIDs, digest and deadline. Mount separate encrypted per-Job storage at `/scratch`. Verify its backing, quota and independent key before delivery. Keep the archive, full extraction, snapshot repository and omitted data off the claim.
 
 Use [manifest ownership](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#restore-a-full-archive) after extraction. Resolve `state_asset` under `/scratch/restored` from the state asset’s `archivePath`, not the extraction root. Supply reviewed offline configuration mapping `main` to its extracted `agentDir`. Never load archived configuration as executable input.
 
@@ -138,6 +138,10 @@ export OPENCLAW_STATE_DIR=/home/node/.openclaw
 openclaw backup sqlite restore "$global_snapshot" --target "$OPENCLAW_STATE_DIR/state/openclaw.sqlite"
 openclaw backup sqlite restore "$agent_snapshot" --target "$OPENCLAW_STATE_DIR/agents/main/agent/openclaw-agent.sqlite"
 ```
+
+[SQLite restore](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/snapshot/local-repository.ts#L449-L470) creates `.tmp-restore-*` and [`.tmp-verify-*`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/snapshot/local-repository.ts#L639-L654) copies in both target parents on the retained claim. Only approved, verified database bytes may enter them. Account for their peak space separately from `/scratch`.
+
+Compute must verify both parents are clean before recording completion. After interruption or expiry, fence and drain the writer first. Recheck the original claim UID, backing volume and exclusive ownership. Remove only this attempt’s temporary copies and verify their absence. Names alone do not establish ownership. Preserve replacements, completed databases and unrelated files. If ownership or cleanup is uncertain, isolate the claim and block startup and reuse. Retiring `/scratch` does not clean the claim.
 
 Copy only approved workspace files to `/home/node/.openclaw/workspace`. Resolve `assets[]` by `sourcePath` and `archivePath`. Use the reviewed destination Configuration. Require OpenClaw to bind a new `/home/node/.openclaw/client/credentials.sqlite` to the final shared store. Never copy the source client store. Run `openclaw doctor` with the final state root before startup. Require proof of a distinct identity on first start. Keep channels off.
 

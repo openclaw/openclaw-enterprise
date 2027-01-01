@@ -53,6 +53,8 @@ openclaw backup sqlite restore "$global_snapshot" --target "$OPENCLAW_STATE_DIR/
 openclaw backup sqlite restore "$agent_snapshot" --target "$OPENCLAW_STATE_DIR/agents/main/agent/openclaw-agent.sqlite"
 ```
 
+- Before either restore, bind both initially empty target parents (`state` and `agents/main/agent`) to the attempt and original claim. Keep the verified snapshots immutable. Only approved database bytes may enter `.tmp-restore-*` and `.tmp-verify-*` on that claim.
+- Compute checks both parents before completion. After interruption, drain the original writer and reacquire exclusive access to the same claim UID, volume and directories. Remove only proven attempt-owned temporary entries. Verify absence independently of `/scratch` disposal. Never follow links or remove files by prefix alone. Preserve completed outputs and replacements. Hold uncertain cleanup without startup or reuse.
 - Copy only approved files to `/home/node/.openclaw/workspace`. Map `manifest.json` entries by `assets[].sourcePath` and `archivePath`. Never copy source credentials. Require upstream binding of a fresh `/home/node/.openclaw/client/credentials.sqlite` at the final paths. Run `openclaw doctor` with the final state root and reviewed Configuration before startup.
 - Verify original session IDs, messages, branches, timestamps, file digests and the new local identity. Record completion against the Agent, revision, claim UID, volume, image, archive and manifest. Never replay a completed write.
 - Stop on owner loss before commit. Isolate partial targets and require a fresh preview. On success, failure, death or expiry, the allocator verifies scratch drain, key absence and destruction independently of the writer. Block Gateway creation until the receipt and cleanup evidence match. Keep stale or uncertain resources for recovery.
@@ -73,7 +75,8 @@ Stock startup alone proves neither encryption nor exclusive storage. Use the [te
 1. Create ordinary Gateway sessions, a non-default setting and workspace files. Stop source writes. Run `openclaw backup create --verify`. Keep the source stopped through cutover.
 2. Verify and apply through the CLI to a new Agent. Show the carry report: settings kept, overridden or omitted and why. Verify Source metadata, not values. Confirm no credentials in Configuration and no archived sign-ins or grants. Check restoration before the first Gateway start.
 3. At first start prove a distinct destination client identity and matching receipt without exposing keys. Confirm it persists with the old sessions and workspace after Pod replacement. Continue an imported session. Record a real provider reply with an authorized disposable key. No reply means the proof is incomplete.
-4. Exercise the [failure criteria](../rfcs/20261227-gateway-import.md#acceptance-criteria), including owner loss and cleanup with the actual worker permissions. Record commands, redacted results, commit and skipped work. Run `occ dev down` for that Installation and release its lease.
+4. Interrupt SQLite publication during copying and verification for each target. Inspect both parents on the original claim after cleanup. Show no temporary copies remain, committed files survive and no incomplete Gateway starts. Confirm a replacement claim is untouched.
+5. Exercise the [failure criteria](../rfcs/20261227-gateway-import.md#acceptance-criteria), including owner loss and cleanup with the actual worker permissions. Record commands, redacted results, commit and skipped work. Run `occ dev down` for that Installation and release its lease.
 
 ## Delivery record
 
@@ -84,6 +87,8 @@ Stock startup alone proves neither encryption nor exclusive storage. Use the [te
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Account for SQLite publication copies on the retained claim after interruption. Revises `d56527e53508`.
 
 - 2027-01-01: Specify scratch extraction and SQLite snapshot restore. Block activation pending supported client binding. Revises `b1aeb95a9c60`.
 
