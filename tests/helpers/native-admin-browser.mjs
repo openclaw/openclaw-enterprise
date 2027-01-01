@@ -14,9 +14,9 @@ import {
 } from "./ci-keycloak-realm.ts";
 import { tlsPeerCertificate } from "./tls-peer-certificate.ts";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { chromium } from "playwright";
 
@@ -36,6 +36,13 @@ import {
 } from "../helpers/harness-topology-k3d-real.mjs";
 
 import { createNativeIngressTransport } from "./native-admin-ingress-transport.ts";
+import {
+  checkLostCompletion,
+  checkRefusedRestores,
+  checkRestoreRecovery,
+  deleteRestoredAgent,
+  restoreBeforeGateway,
+} from "./gateway-restore.mjs";
 
 // Keep review media separate from the private ingress key and certificate.
 async function nativeMediaDirectory(scenario) {
@@ -44,11 +51,25 @@ async function nativeMediaDirectory(scenario) {
   return mkdtemp(join(root, scenario + "-"));
 }
 
-async function recordNativeChatTurn(page, marker, frames, media, clip) {
-  if (!process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR) {
-    return submitChatTurnWithAssistantProof(page, marker, frames, waitFor);
+async function recordNativeChatTurn(
+  page,
+  marker,
+  frames,
+  media,
+  clip,
+  { existing, record = Boolean(process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR) } = {},
+) {
+  if (!record) {
+    return submitChatTurnWithAssistantProof(page, marker, frames, waitFor, undefined, existing);
   }
   let recording;
+  let replyFrames = 0;
+  let replyVisible = false;
+  const onFrame = () => {
+    if (replyVisible) {
+      replyFrames += 1;
+    }
+  };
   let stopping;
   let timer;
   const stop = () => (stopping ??= recording?.dispose());
@@ -58,22 +79,69 @@ async function recordNativeChatTurn(page, marker, frames, media, clip) {
   };
   let result;
   try {
-    result = await submitChatTurnWithAssistantProof(page, marker, frames, waitFor, async () => {
-      // The helper has navigated away from settings. Start only on the synthetic
-      // chat composer, after authentication; never record login or raw config.
-      await waitForStockUi(page);
-      await page.locator(".agent-chat__composer-combobox > textarea").first().waitFor();
-      recording = await page.screencast.start({
-        path: join(media, clip + ".webm"),
-        size: page.viewportSize(),
-      });
-      // Bound review footage without shortening the real model-turn deadline.
-      timer = setTimeout(() => {
-        void stop().catch(() => {
-          // finishRecording awaits the same promise when the turn settles.
+    result = await submitChatTurnWithAssistantProof(
+      page,
+      marker,
+      frames,
+      waitFor,
+      async () => {
+        // The helper has navigated away from settings. Start only on the synthetic
+        // chat composer, after authentication; never record login or raw config.
+        await waitForStockUi(page);
+        await page.locator(".agent-chat__composer-combobox > textarea").first().waitFor();
+        recording = await page.screencast.start({
+          path: join(media, clip + ".webm"),
+          size: page.viewportSize(),
+          ...(existing ? { onFrame } : {}),
         });
-      }, 60_000);
-    });
+        // Bound review footage without shortening the real model-turn deadline.
+        timer = setTimeout(() => {
+          void stop().catch(() => {
+            // finishRecording awaits the same promise when the turn settles.
+          });
+        }, 60_000);
+      },
+      existing,
+    );
+    if (existing) {
+      // A terminal WebSocket event alone does not mean the browser painted it.
+      const reply = page.getByRole("log").getByText(marker, { exact: true });
+      await reply.waitFor({ state: "visible", timeout: 60000 });
+      await reply.scrollIntoViewIfNeeded();
+      const inView = () =>
+        reply.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return (
+            box.width > 0 &&
+            box.height > 0 &&
+            box.top >= 0 &&
+            box.left >= 0 &&
+            box.bottom <= globalThis.innerHeight &&
+            box.right <= globalThis.innerWidth
+          );
+        });
+      assert.ok(await inView(), "restored reply outside recording viewport");
+      replyVisible = true;
+      // Give the compositor time to deliver a legible final frame. A clip that
+      // reached the cap, or a static page with no fresh frame, needs a new take.
+      await page.waitForTimeout(1200);
+      clearTimeout(timer);
+      if (stopping || !replyFrames) {
+        await finishRecording();
+        stopping = undefined;
+        replyFrames = 0;
+        const path = join(media, clip + "-reply.webm");
+        recording = await page.screencast.start({ path, size: page.viewportSize(), onFrame });
+        await waitFor("completed exchange screencast frame", () => replyFrames > 0, 10000);
+        await page.waitForTimeout(1500);
+        await finishRecording();
+        assert.ok((await stat(path)).size > 0, "missing completed exchange recording");
+      }
+      assert.ok(
+        replyFrames > 0 && (await reply.isVisible()) && (await inView()),
+        "no captured frame of the rendered reply",
+      );
+    }
   } catch (error) {
     try {
       await finishRecording();
@@ -1883,6 +1951,194 @@ export async function runNativeAdminScenario(context) {
   await currentSessionPage.close();
   context.diagnostic(
     "Native admin browser proof loaded stock assets, opened a deep link, established a WebSocket, sent a real chat turn, made/reverted a native config edit with managed mode off, restored OCE config and rejected a native config write after managed mode was re-enabled, denied a sibling host, preserved a workspace file across OCE stop/redeploy, wrote human connect/close audit evidence, reconnected to the current redeployed revision, and showed the earlier assistant reply in the automatically reconnected chat before reloading after Gateway Pod replacement.",
+  );
+}
+
+// Run inventory commands inside the target. The browser runner receives only a
+// pass/fail result, never configuration, stored identities or provider data.
+async function checkRestoredGateway(topology, pod, selected) {
+  await kubectl(
+    "exec",
+    pod.metadata.name,
+    "-n",
+    topology.gatewayPlacement,
+    "--",
+    "node",
+    "-e",
+    `const {spawnSync}=require('node:child_process');
+  const fs=require('node:fs');
+  const {createHash}=require('node:crypto');
+  function read(args){
+    const r=spawnSync(process.execPath,['/app/openclaw.mjs',...args,'--json'],{encoding:'utf8',timeout:60000});
+    if(r.status!==0)throw new Error('OpenClaw inventory failed: '+args[0]);
+    try{return JSON.parse(r.stdout)}catch{throw new Error('Invalid inventory result')}
+  }
+  for(const scope of [[],['--agent','main']]){
+    if(read(['models','auth','list',...scope]).profiles.length!==0)throw new Error('unexpected model sign-in');
+  }
+  const auth=read(['models','status','--agent','main']).auth;
+  if(auth.oauth.profiles.length || auth.providersWithOAuth.length || auth.unusableProfiles.length){
+    throw new Error('unexpected stored OAuth or token profile');
+  }
+  const [expected]=auth.providers;
+  if(auth.providers.length!==1 || expected.provider!=='openai' || expected.effective.kind!=='env' ||
+     expected.profiles.count!==0 || expected.syntheticAuth || !expected.env?.source?.endsWith('OPENAI_API_KEY')){
+    throw new Error('unexpected provider credential source');
+  }
+  // The CLI masks models.json values, including references. Audit the persisted
+  // catalog and config independently of which credential wins at runtime.
+  const audit=read(['secrets','audit']);
+  if(audit.status!=='clean' || audit.findings.length!==0){
+    throw new Error('stored credential residue after Gateway start');
+  }
+  if(read(['secrets','store','list']).length!==0||Object.keys(read(['channels','list']).chat).length!==0)throw new Error('restored secret or channel');
+  const path='/home/node/.openclaw/workspace/';
+  if(fs.existsSync(path+'not-selected.txt')||createHash('sha256').update(fs.readFileSync(path+'USER.md')).digest('hex')!==process.argv[1])throw new Error('workspace selection changed');
+  `,
+    selected,
+  );
+}
+
+export async function runRestoreScenario(context) {
+  const root =
+    process.env.OPENCLAW_CI_RESTORE_BROWSER_EVIDENCE_DIR ||
+    process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR;
+  // Stage outside the upload tree. Promote only checked media, never the ingress TLS files.
+  const artifacts = await mkdtemp(
+    join(root ? dirname(resolve(root)) : tmpdir(), "openclaw-restore-"),
+  );
+  try {
+    const media = await mkdtemp(join(artifacts, "native-restore-"));
+    await runPrivateRestoreScenario(context, artifacts, media, Boolean(root));
+    if (root) {
+      await mkdir(root, { recursive: true });
+      await rename(media, join(root, basename(media)));
+    }
+  } finally {
+    await rm(artifacts, { recursive: true, force: true });
+  }
+}
+
+async function runPrivateRestoreScenario(context, artifacts, media, record) {
+  const nativeDomain = process.env.OCC_TEST_NATIVE_ADMIN_DOMAIN ?? "native.example.test";
+  const ingress = await createNativeIngress(context, { artifacts, nativeDomain });
+  let restored;
+  let fixture;
+  const topology = await arrangeProductionTopology(context, "embedded", undefined, {
+    publicOrigin: ingress.origin,
+    gatewayPassword: true,
+    nativeAdmin: { enabled: true, domain: nativeDomain },
+    nativeOptions: { controlUi: { enabled: true } },
+    workspaceGateway: true,
+    includeApprovedClient: false,
+    controlPlaneAuditEnabled: true,
+    worker: { maxAttempts: 4, convergenceTimeoutMs: 300_000 },
+    restoreFixture: async (options) => {
+      fixture = options;
+      restored = await restoreBeforeGateway(options);
+    },
+  });
+  assert.ok(restored);
+  assert.equal(topology.revision.id, fixture.revisionId);
+  const first = await topology.request(
+    "GET",
+    "/namespaces/" +
+      topology.namespaceId +
+      "/agents/" +
+      topology.agent.id +
+      "/deployments/" +
+      fixture.revisionId,
+  );
+  assert.equal(first.status, 200);
+  assert.equal(first.data.deploymentId, fixture.revisionId);
+  assert.equal(first.data.status, "succeeded");
+  await checkRestoredGateway(topology, topology.gatewayPod, restored.selected);
+  context.diagnostic(
+    "Restored synthetic archive " + restored.archive + " with " + restored.version,
+  );
+  ingress.setUpstream(topology.controllerUrl);
+  const status = await nativeAdminStatus(topology);
+  assert.equal(status.status, "available");
+  const browser = await launchBrowser(context, ingress);
+  const page = await browser.newPage();
+  await page.goto(new URL(agentDetailPath(topology), ingress.origin).href);
+  await login(page, topology.credentials);
+  await page.getByRole("heading", { name: topology.agent.name }).waitFor();
+  const chat = await openNativeAdminConsole(page, status.origin);
+  const frames = [];
+  chat.on("websocket", (socket) =>
+    socket.on("framereceived", (frame) => frames.push({ ...frame, socket })),
+  );
+  const previous = restored.sessions[0];
+  const marker = "restore-reply-" + randomUUID();
+  const protectedValues = [
+    topology.gatewayPassword,
+    topology.workspaceGateway.apiKey,
+    topology.protectedModelCredential(),
+    process.env.OPENAI_API_KEY,
+  ];
+  await assertNoNativeCredentialLeak(chat, protectedValues);
+  await recordNativeChatTurn(chat, marker, frames, media, "restored-session", {
+    existing: previous,
+    record,
+  });
+  const transcript = chat.getByRole("log");
+  await transcript.getByText(marker, { exact: true }).waitFor({ timeout: 60000 });
+  await assertNoNativeCredentialLeak(chat, protectedValues);
+  await chat.screenshot({ path: join(media, "restored-session.png"), fullPage: true });
+  await assertNoNativeCredentialLeak(chat, protectedValues);
+  if (record) {
+    for (const extension of ["webm", "png"]) {
+      const artifact = await stat(join(media, "restored-session." + extension));
+      assert.ok(artifact.isFile() && artifact.size > 0, "missing restore browser " + extension);
+    }
+  }
+  const old = topology.gatewayPod.metadata;
+  await kubectl(
+    "delete",
+    "pod",
+    old.name,
+    "-n",
+    topology.gatewayPlacement,
+    "--wait=true",
+    "--timeout=120s",
+  );
+  const replacement = await waitForReadyGatewayPod(topology, topology.revision.id, old.uid);
+  assert.notEqual(replacement.metadata.uid, old.uid);
+  await checkRestoredGateway(topology, replacement, restored.selected);
+  await chat.reload({ waitUntil: "domcontentloaded" });
+  await waitForStockUi(chat);
+  for (const text of [previous.message, marker]) {
+    await transcript.getByText(text, { exact: true }).waitFor({ timeout: 60000 });
+  }
+  for (const { key, message } of restored.sessions) {
+    const { response } = await nativeRpc(chat, "chat.history", { sessionKey: key, limit: 100 });
+    assert.equal(response.ok, true);
+    assert.ok(
+      response.payload.messages.some((item) => JSON.stringify(item.content).includes(message)),
+    );
+    if (key === previous.key) {
+      assert.ok(
+        response.payload.messages.some(
+          (item) => item.role === "assistant" && JSON.stringify(item.content).includes(marker),
+        ),
+      );
+    }
+  }
+  await assertNoNativeCredentialLeak(chat, protectedValues);
+  await chat.close();
+  const options = {
+    ...fixture,
+    adminRequest: topology.adminRequest,
+    request: topology.request,
+    namespaceId: topology.namespaceId,
+  };
+  await checkLostCompletion(options, topology, restored);
+  await deleteRestoredAgent(options);
+  await checkRestoreRecovery(options);
+  await checkRefusedRestores(options, topology);
+  context.diagnostic(
+    "The guarded revision retained the restored chat and real reply across Pod replacement. Separate startup recovery and refusal cases passed.",
   );
 }
 

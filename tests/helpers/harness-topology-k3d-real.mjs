@@ -22,7 +22,11 @@ import { join } from "node:path";
 import { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
+import {
+  ConfigurationValidationError,
+  renderPresetTemplate,
+  requireConfiguration,
+} from "../../packages/contracts/src/index.ts";
 import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
 import {
   authenticatedHeaders,
@@ -553,6 +557,7 @@ async function startInClusterControllers(
     installationSecretNamespace,
     workerOptions,
     workspaceGateway,
+    restoreFixture,
   },
 ) {
   const databaseServiceName = "occ-test-postgres";
@@ -598,6 +603,29 @@ async function startInClusterControllers(
       workerOptions,
       workspaceGateway,
     });
+  if (restoreFixture) {
+    const worker = manifests.items.find(
+      (item) => item.metadata.name === workerName && item.kind === "Deployment",
+    );
+    const spec = worker.spec.template.spec;
+    const entry = "restore-worker.mjs";
+    const mount = "apps/controller/src/" + entry;
+    const probe = manifests.items.find(
+      (item) => item.metadata.name === probeConfigMap && item.kind === "ConfigMap",
+    );
+    spec.volumes.push({ name: "restore-entry", configMap: { name: probeConfigMap } });
+    for (const file of [entry, "restore-evidence.mjs"]) {
+      probe.data[file] = await readFile("tests/fixtures/gateway-routing/" + file, "utf8");
+      spec.containers[0].volumeMounts.push({
+        name: "restore-entry",
+        mountPath: "/app/apps/controller/src/" + file,
+        subPath: file,
+        readOnly: true,
+      });
+    }
+    spec.containers[0].env.push({ name: "OCC_TEST_RESTORE_IMAGE", value: gatewayImage });
+    spec.containers[0].args = [mount];
+  }
   if (oidc !== undefined) {
     await configureInClusterOidc({
       oidc,
@@ -1369,7 +1397,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     { loadInstallationConfiguration },
     { composeProduction },
     { createControllerWorker },
-    { kubernetesNamespaceName },
+    { kubernetesNamespaceName, KubernetesComputeDriver },
   ] = await Promise.all([
     import("pg"),
     import("../../packages/occ/src/index.ts"),
@@ -1422,6 +1450,15 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
           ...(managedChannelEgress === undefined ? {} : { channelEgress: managedChannelEgress }),
         },
   );
+  if (options.restoreFixture) {
+    // The test worker adds its hook in code, never by changing accepted configuration.
+    const compute = workerConfiguration.drivers.compute.configuration;
+    requireConfiguration(KubernetesComputeDriver, compute);
+    assert.throws(
+      () => requireConfiguration(KubernetesComputeDriver, { ...compute, restoreSource: {} }),
+      ConfigurationValidationError,
+    );
+  }
   workerConfiguration.drivers.token_service = { id: "occ", configuration: {} };
   // Cases share an Installation, so keep its policy after the Default user case
   // creates durable Owner bindings. Kubernetes cleanup does not remove those grants.
@@ -1678,6 +1715,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       installationSecretNamespace,
       workerOptions,
       workspaceGateway,
+      restoreFixture: options.restoreFixture,
     });
     inClusterWorker = controllerApi.worker;
     restartInClusterApi = controllerApi.restart;
@@ -2143,10 +2181,20 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     agent = await request("POST", `/namespaces/${namespaceId}/agents`, {
       ...launch.agent,
       configurationId: configuration.data.id,
+      ...(options.restoreFixture
+        ? { nativeAdmin: true, expectedConfigurationGeneration: configuration.data.generation }
+        : {}),
     });
     assert.equal(agent.status, 201, JSON.stringify(agent.error));
     assert.deepEqual(agent.data.harnessAuth, launch.agent.harnessAuth);
     assert.deepEqual(agent.data.credentialSources, launch.agent.credentialSources);
+    if (options.restoreFixture) {
+      configuration = await request(
+        "GET",
+        "/namespaces/" + namespaceId + "/configurations/" + configuration.data.id,
+      );
+      assert.equal(configuration.status, 200);
+    }
     await assertPresetIndependent(configuration);
     const provisionedGatewayPassword = await provisionAgentTransportSecret(
       directory,
@@ -2167,10 +2215,77 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     // ServicePrincipal's operate grants. A deploy by a caller who cannot operate a source writes
     // none and is refused; tests/integration/postgres-default-users.test.ts covers that refusal.
 
-    deployed = await request("POST", `/namespaces/${namespaceId}/agents/${agent.data.id}/deploy`, {
-      development: true,
-    });
-    assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
+    if (options.restoreFixture) {
+      assert.equal(mode, "embedded");
+      assert.ok(inClusterWorker);
+      const path = "/namespaces/" + namespaceId + "/agents/" + agent.data.id;
+      const admit = async (agentId, config) => {
+        const receipt = await request(
+          "POST",
+          "/namespaces/" + namespaceId + "/agents/" + agentId + "/deploy-first",
+          {
+            key: randomUUID(),
+            development: true,
+            expectedConfigurationId: config.id,
+            expectedGeneration: config.generation,
+          },
+        );
+        assert.equal(receipt.status, 202, JSON.stringify(receipt.error));
+        return receipt.data.revisionId;
+      };
+      const revisionId = await admit(agent.data.id, configuration.data);
+      await options.restoreFixture({
+        revisionId,
+        gatewayConsumesRevision,
+        async retryGateway(agentId, id) {
+          const gatewayPod = await waitForReadyGatewayPod(
+            { gatewayPlacement, agent: { id: agentId } },
+            id,
+          );
+          return gatewayRpc({ gatewayPlacement, gatewayPod });
+        },
+        kubectl,
+        applyManifest,
+        resource,
+        resources,
+        waitFor,
+        namespace: gatewayPlacement,
+        image: gatewayImage,
+        agentId: agent.data.id,
+        async admitAnother(variant) {
+          const config = await request("POST", "/namespaces/" + namespaceId + "/configurations", {
+            kind: "agent",
+            ...launch.configuration,
+          });
+          assert.equal(config.status, 201, JSON.stringify(config.error));
+          const draft = await request("POST", "/namespaces/" + namespaceId + "/agents", {
+            ...launch.agent,
+            name: "restore-" + variant + "-" + randomUUID(),
+            configurationId: config.data.id,
+          });
+          assert.equal(draft.status, 201, JSON.stringify(draft.error));
+          const agentId = draft.data.id;
+          await provisionAgentTransportSecret(directory, placement, agentId);
+          return {
+            agentId,
+            configuration: config.data,
+            revisionId: await admit(agentId, config.data),
+          };
+        },
+      });
+      // The regular activation and worker checks below must observe the exact
+      // guarded revision, not a replacement from the recovery exercise.
+      deployed = await request("GET", path + "/revisions/" + revisionId);
+      assert.equal(deployed.status, 200);
+      assert.equal(deployed.data.id, revisionId);
+    } else {
+      deployed = await request(
+        "POST",
+        "/namespaces/" + namespaceId + "/agents/" + agent.data.id + "/deploy",
+        { development: true },
+      );
+      assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
+    }
   }
   secretApi = { ...secretApi, configuration: configuration.data };
   const persistedAgent = await storedAgent(observerPool, namespaceId, agent.data.id);
@@ -2215,7 +2330,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     assert.equal(observation.status, 200);
     return observation.data.activeRevisionId === deployed.data.id ? observation.data : undefined;
   });
-  await waitFor(`production worker completion of ${deployed.data.id}`, () => {
+  const completion = await waitFor(`production worker completion of ${deployed.data.id}`, () => {
     inClusterWorker?.assertHealthy();
     return events.find(
       (event) =>
@@ -2224,6 +2339,18 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         event.outcome === "success",
     );
   });
+  if (options.restoreFixture) {
+    // The API queues the deployment, but only an audit-enabled worker records
+    // the claim. A successful deployment alone cannot prove the setting reached it.
+    assert.ok(completion.workId);
+    await waitFor("restore worker audit for guarded deployment", async () => {
+      const claim = await observerPool.query(
+        "SELECT 1 FROM occ.audit_events WHERE namespace_id = $1 AND action = 'openclaw.controller_work.claimed' AND details->>'workId' = $2 LIMIT 1",
+        [namespaceId, completion.workId],
+      );
+      return claim.rowCount === 1;
+    });
+  }
   // Guided provisioning deploys as the administrator through the worker, which writes its own
   // grants; only the caller's own deploy writes these.
   if (!options.provisionNativeAdmin) {

@@ -109,8 +109,20 @@ export async function submitChatTurnWithAssistantProof<Frame extends CapturedFra
   receivedFrames: readonly Frame[],
   waitFor: Poll,
   authenticate?: () => void | Promise<void>,
+  existing?: { key: string; message: string },
 ): Promise<Frame> {
-  await page.goto(new URL("/new", page.url()).href);
+  if (existing) {
+    const id = existing.key.match(/^agent:main:dashboard:([0-9a-f-]{36})$/u)?.[1];
+    assert.ok(id);
+    await page.goto(new URL("/chat/main/" + id.replaceAll("-", ""), page.url()).href);
+    await waitForStockUi(page);
+    await page
+      .getByRole("log")
+      .getByText(existing.message, { exact: true })
+      .waitFor({ timeout: 60000 });
+  } else {
+    await page.goto(new URL("/new", page.url()).href);
+  }
   // Password authentication is held by the native UI in memory. Authenticate
   // after navigation so a reload cannot discard the connection being tested.
   await authenticate?.();
@@ -120,12 +132,20 @@ export async function submitChatTurnWithAssistantProof<Frame extends CapturedFra
   const input = page.locator(".agent-chat__composer-combobox > textarea").first();
   await input.waitFor({ state: "visible", timeout: 60_000 });
   await input.fill(prompt);
-  await page.getByRole("button", { name: "Start session", exact: true }).click();
-  return waitFor("stock UI terminal assistant session.message containing the nonce", () =>
-    receivedFrames
-      .slice(firstFrame)
-      .find((frame) => terminalAssistantSessionMessage(textFromFrame(frame), marker, prompt)),
+  await page
+    .getByRole("button", { name: existing ? "Send message" : "Start session", exact: true })
+    .click();
+  const terminal = await waitFor(
+    "stock UI terminal assistant session.message containing the nonce",
+    () =>
+      receivedFrames
+        .slice(firstFrame)
+        .find((frame) => terminalAssistantSessionMessage(textFromFrame(frame), marker, prompt)),
   );
+  if (existing) {
+    assert.equal(record(frameRecord(parseFrame(terminal))?.payload)?.sessionKey, existing.key);
+  }
+  return terminal;
 }
 
 export async function waitForStockUi(page: Page) {

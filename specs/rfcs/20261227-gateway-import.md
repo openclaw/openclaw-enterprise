@@ -15,7 +15,7 @@ author: roboclaw-bot
 
 ## Summary
 
-This RFC is delivered in phases. Phase 1 is a proof with no product surface. One restore-proof PR adds an end-to-end test and its restore wiring to the existing k3d suite. Shipped Kubernetes Compute and ordinary Gateway startup do not change. The test makes a real backup of a throwaway test Gateway. It restores the history into a new Embedded Agent with upstream OpenClaw commands and continues an old conversation in browser chat. Saved credentials are not carried.
+This RFC is delivered in phases. Phase 1 is a proof with no product surface. One restore-proof PR adds an end-to-end test and its restore wiring to the existing k3d suite. Shipped Kubernetes Compute and ordinary Gateway startup do not change. The test makes a real backup of a throwaway test Gateway. It restores the history into a new Embedded Agent with upstream OpenClaw commands and continues an old conversation in browser chat. The matching client store is the only credential carried.
 
 Phase 1 adds no API, no CLI command, no Helm value, no upload and no import record. No Installation can ingest an archive. A product intake is Phase 2. It is future work and needs a maintainer decision first.
 
@@ -25,14 +25,14 @@ A new Agent starts without its predecessor's history. Copying a whole Gateway ho
 
 Two things are unproven.
 
-- **The restore.** Upstream says full archives have [no credential-redaction option](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md#secrets-in-full-archives) and advises a fresh start to avoid carrying sign-ins. Nobody has shown that documented commands on the pinned image can keep history and drop credentials.
+- **The restore.** Upstream says full archives have [no credential-redaction option](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md#secrets-in-full-archives) and advises a fresh start to avoid carrying sign-ins. The offline probe below did not test a live model reply.
 - **The intake boundary.** Earlier revisions proposed a pilot behind an install-time opt-in. Review found each time that any installer can opt in, so a production Installation could ingest a real backup. An Installation cannot prove that it is disposable.
 
 Phase 1 tests the first with a real run and removes the second.
 
 ## Goals
 
-- Show with a real run whether documented upstream commands on the pinned image can keep history, leave out saved credentials and give the Gateway a fresh client identity.
+- Show with a real run whether documented upstream commands on the pinned image can keep history, leave out saved sign-ins and retain only the matching client store.
 - Write nothing unverified to an Agent's claim. Never start a Gateway on a partial restore.
 - Ship nothing that lets an Installation ingest an archive.
 
@@ -83,8 +83,8 @@ No claim exists before the first deployment. The fixture therefore restores duri
 
 1. **Upstream commands only.** Every operation on an OpenClaw database or credential store uses a documented OpenClaw command from the pinned commit. OCE never opens or writes one. Workspace files are copied as plain files.
 2. **Scratch first.** The archive is verified and extracted in memory-backed, size-limited scratch that only the restore Pod mounts. The full extraction never touches the claim.
-3. **Verify before publishing.** In scratch, the stage builds the restore set and checks it with upstream output. A saved credential, a blocking class or an upstream refusal ends the stage. Nothing has been written to the claim at that point.
-4. **Fresh client identity.** The source's device identities and tokens are not carried. The Gateway's client store is created for the restored shared database at its final path by a supported upstream operation.
+3. **Verify before publishing.** In scratch, the stage builds the restore set and checks it with upstream output. A saved sign-in, a blocking class or an upstream refusal ends the stage. Nothing has been written to the claim at that point.
+4. **Client identity.** The restore carries only the disposable test source's matching client credential. A fresh client identity for a restored SQLite store needs upstream rebinding support, which is later work. The test source is stopped and deleted, so the identity is never live twice.
 5. **Evidence.** The stage writes a restore marker to the claim before its first state write. It writes completion evidence, naming the archive digest, after its last. Both sit outside every path that the Gateway mounts, so a running Gateway cannot change them.
 6. **Once.** One restore Pod runs per claim, with a time limit. Matching evidence skips the stage on a later deployment, like the [workspace setup marker](../../docs/flows/workspace-files.md). When the Pod has ended and the claim holds a marker without evidence, the stage fails for good. A claim that already holds OpenClaw state and no marker also fails the stage.
 7. **Isolation.** The restore Pod gets no model credential, no ServiceAccount token and no network access.
@@ -94,15 +94,15 @@ No claim exists before the first deployment. The fixture therefore restores duri
 
 ### What upstream documents today
 
-The restore PR starts from these documented operations. None has run in this flow.
+The restore test uses these documented operations.
 
 - [`backup restore`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md#restore-a-full-archive) verifies first and extracts into a fresh directory. The result still holds saved sign-ins in the shared and Agent databases, so it cannot be published as it is.
 - [`backup git create --exclude-secrets`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md#versioned-git-backups) leaves out named credential tables and keys from both databases and records what it left out. `backup git restore` builds a fresh verified database with history and referenced cold transcripts. Upstream says such a restore needs devices paired again and providers signed in again. The runtime image already ships `git`.
 - [`openclaw approvals get`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/approvals.md) reads stored approvals offline.
 
-A candidate sequence is: full restore in scratch, a secret-excluding Git backup of that staged state in scratch, then a Git restore into fresh databases.
+Restore the full archive in scratch, then use a secret-excluding Git backup and restore for both SQLite databases. Include only the matching `client` directory from the full extraction.
 
-One gap is known. At the pinned commit the client store records the shared database by path and inode. Ordinary startup does not rebind it. The documented Doctor repair for a missing client store covers PostgreSQL state only. So rule 4 may need an upstream change.
+**Offline probe, 2027-01-01.** On OpenClaw `8ed97a8d`, the control without the client store failed Doctor (exit 1) and startup (exit 78). For synthetic archive `a5a88e6cdc6b774c4f65ff4ae7adfeb832ac01282be63e686020ad8f8bab64fd`, the paired restore retained two sessions. After relocation, client Doctor passed and the CLI reported zero auth profiles, provider rows, OAuth profiles, configured channels and secrets-store entries. This is not a deployment or browser result.
 
 If documented commands cannot meet every rule, the restore PR does not merge. The author records the failing rule and command output locally and reports the gap upstream only after human approval. OCE does not work around it.
 
@@ -110,9 +110,9 @@ If documented commands cannot meet every rule, the restore PR does not merge. Th
 
 | Class | Content | Result |
 | --- | --- | --- |
-| Carried | Sessions and history. Test workspace files chosen by path and digest. | Restored unchanged. |
-| Not carried | Saved credentials: model provider keys and auth profiles, channel tokens, OAuth sign-ins, device identities and tokens, the secrets store. Archived configuration, including channel and plugin settings. Media files. Source grants. | Left out. Never blocks. |
-| Blocks restore | Stored execution approvals or allowlists. A plugin that is not bundled, because upstream does not scan custom plugin data for credentials. Unsafe paths. History that upstream cannot verify. Any saved credential still in the restore set. | Stage ends in scratch with the category. |
+| Carried | Matching test client store. Sessions and history. Test workspace files chosen by path and digest. | Restored unchanged. |
+| Not carried | Saved credentials: model provider keys and auth profiles, channel tokens, OAuth sign-ins, other device identities and tokens, the secrets store. Archived configuration, including channel and plugin settings. Media files. Source grants. | Left out. Never blocks. |
+| Blocks restore | Stored execution approvals or allowlists. A plugin that is not bundled, because upstream does not scan custom plugin data for credentials. Unsafe paths. History that upstream cannot verify. Any saved sign-in still in the restore set. | Stage ends in scratch with the category. |
 
 The model credential comes only from the new Credential Source.
 
@@ -169,7 +169,7 @@ The restore PR proves these on disposable k3d before it merges. The [plan](../pl
 
 - **AC-1:** Given a real `openclaw backup create --verify` archive made inside the test, the restore completes. In browser chat the administrator opens a known restored session, sees its old messages and gets a real model reply there. Session and reply are still there after Pod replacement.
 - **AC-2:** The run records the OpenClaw version of the archive and of the image. The archive digest is the same before and after.
-- **AC-3:** The credential check finds the synthetic sign-in in the full extraction and finds none in the restore set, before any write to the claim. After start, upstream commands find no saved credential in either database. The Gateway has a new client identity and uses only the new Credential Source.
+- **AC-3:** The credential check finds the synthetic sign-in in the full extraction and finds none in the restore set, before any write to the claim. After start, upstream commands find no saved credential in either database. Only the matching client credential is carried. The source Gateway is gone before target startup. Only the new Credential Source supplies the model key.
 - **AC-4 (future Attach):** Not part of this RFC's Phase 1. The ID stays reserved.
 - **AC-5:** Of two workspace files, the test selects one. Only that file is in the live workspace, and it matches its digest.
 - **AC-6:** Every row of [Outcomes](#outcomes) is shown, including an archive with a stored approval and a restore Pod killed after the marker. Kubernetes Compute refuses a redeploy with an enabled channel at admission. It creates no new revision and makes no change to the workload.
@@ -177,7 +177,7 @@ The restore PR proves these on disposable k3d before it merges. The [plan](../pl
 
 ## Delivery and verification
 
-[#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062), then one restore-proof PR. Nothing here has run as a restore. The only proof so far is the standalone capture in the PR description.
+[#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062), then one restore-proof PR. The offline probe above does not establish end-to-end success.
 
 [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102) holds the intake code. It is not part of this chain and must not land under Phase 1.
 
@@ -206,5 +206,3 @@ None blocks Phase 1.
 3. No intake. Keep the restore as a proven stage and document an operator procedure.
 
 Phase 2 needs an amendment to this RFC. #9102 waits for it.
-
-**For the restore PR:** whether rule 4 can be met at the pinned commit, or needs an upstream change first.

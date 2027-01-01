@@ -36,7 +36,7 @@ The restore case owns its fixture. It uses the suite's existing parts.
 
 - **Cluster.** Disposable k3d with enforcing NetworkPolicies, as for the existing [real-runtime cases](../../docs/testing/kubernetes.md#kubernetes-model-turns-and-secrets). The lane installs no OCE Helm release.
 - **Control plane.** The browser journey runs the API and the worker in the cluster from the controller image, with the production worker entry. The restore case replaces only the worker's entry with a test-owned file that the test mounts into the Pod, as the suite already delivers its probe file to the API Pod. The test entry builds the worker with the test-only restore source and completion gate. Neither is part of the controller image or production entry.
-- **Source Gateway.** A throwaway standalone Gateway from the pinned Gateway image with SQLite state. The test adds synthetic sessions, two workspace files, an inert saved sign-in and a harmless marker string in one message. It stops the Gateway and runs `openclaw backup create --verify`. A second archive adds a stored execution approval. A third enables a plugin that is not bundled.
+- **Source Gateway.** A throwaway standalone Gateway from the pinned Gateway image with SQLite state. The test adds synthetic sessions, two workspace files, an inert saved sign-in and a harmless marker string in one message. It stops the Gateway, runs `openclaw backup create --verify` and deletes the source Pod before the target starts. A second archive adds a stored execution approval. A third enables a plugin that is not bundled.
 - **Target.** A Configuration with no channels and a stopped Embedded Agent with browser chat enabled. A static Credential Source holds the suite's model key.
 - **Storage.** The Gateway claim uses the suite's StorageClass. Restore scratch is a size-limited `emptyDir` with `medium: Memory`. The test checks the mount and the limit.
 - **Browser.** Chromium through the suite's existing [browser chat journey](../../docs/testing/native-agent-browser.md). The hosted job keeps its recording and screenshot of the real model exchange.
@@ -50,7 +50,7 @@ Each check names its [RFC criterion](../rfcs/20261227-gateway-import.md#acceptan
 - **AC-3.**
   - In scratch, the credential check reports the synthetic sign-in in the full extraction. The same check reports none in the restore set. Only then does the stage write the marker.
   - After start, upstream commands report no auth profiles, provider keys, channel tokens, OAuth sign-ins or secrets store entries in the shared or the Agent database.
-  - The Gateway's device identity differs from the source's. The model reply in AC-1 used the new Credential Source.
+  - Only the disposable source’s matching client directory accompanies the two secret-excluding Git restores. Verify the source Pod is gone before the target starts. The model reply in AC-1 used the new Credential Source.
   - The marker string survives unchanged in its message.
   - The restore Pod had no model credential, no ServiceAccount token and no allowed egress.
 - **AC-5.** Select one of the two workspace files. Only that file is in the live workspace. Its digest matches.
@@ -77,6 +77,8 @@ Repeat the proof on main after the PR lands.
 ## Changelog
 
 - 2027-01-01: Name Kubernetes Compute admission as the channel refusal boundary (review on #9114).
+
+- 2027-01-01: Retain the matching test client only. The [offline probe](../rfcs/20261227-gateway-import.md#what-upstream-documents-today) separated that client from the saved sign-in. Fresh SQLite rebinding remains later work. Revises `43498b92393e`.
 
 - 2027-01-01: Phase the work. Phase 1 proves the restore in the k3d suite with no import API, Helm value, upload or import record. Move the intake and #9102 to Phase 2. Revises `da89534e2aca`.
 
