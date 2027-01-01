@@ -10,49 +10,58 @@ rfc: ../rfcs/20261227-gateway-import.md
 - **Authority:** [Proposed Gateway import](../rfcs/20261227-gateway-import.md), [PR #9062](https://github.com/openclaw/openclaw-enterprise/pull/9062)
 - **Source baseline:** `07802cb5848936e59f9f8fae0d38c2a42daadbcc`
 
+The RFC owns the design, the [outcomes](../rfcs/20261227-gateway-import.md#outcomes) and the [open maintainer decision](../rfcs/20261227-gateway-import.md#unresolved-questions). This plan owns order, fixture and checks. Mechanism belongs to the two code PRs.
+
 ## Landing order
 
-1. [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062): [pilot decisions](../rfcs/20261227-gateway-import.md#decisions).
-2. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102): deliver the Console import page and preview-bound Embedded handoff with the API, PostgreSQL, preview, Apply and admission changes. Revise #9102 to match the two-request Console upload and carry report in this RFC before marking it ready. The service-key CLI preview from #9099 is not part of this chain. #9102 supersedes #9063, #9064, #9065, #9085, #9087, #9096, #9098, #9099 and #9110 for this chain. No separate landings.
-3. One bundled Kubernetes restore PR owns implementation details and installed proof. No image has qualified. Keep Apply disabled until the pinned image proves the [required capabilities](../rfcs/20261227-gateway-import.md#decisions).
+1. [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062): RFC and plan. Documentation only.
+2. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102): the `occ` import command, the import API, PostgreSQL and admission. Revise it as listed below before marking it ready. For this chain it supersedes #9063, #9064, #9065, #9085, #9087, #9096, #9098, #9099 and #9110. No separate landings.
+3. One Kubernetes restore PR: the Compute capability, the restore step and the installed proof. No image has qualified. Kubernetes Compute declares import support only after the pinned image passes the [restore requirements](../rfcs/20261227-gateway-import.md#restore). Until then every import is refused before upload.
 
-## Pilot boundary
+## Changes #9102 needs
 
-The administrator sets `gatewayImport.pilot: true` only at installation. The setting is fixed until the administrator deletes the disposable Installation and its k3d cluster.
+The author checks this list against the #9102 diff before marking it ready.
 
-Only the enabled pilot shows **Import Gateway**. Require Embedded consent and Namespace authority before upload. The same signed-in human requests a slot, uploads, previews and confirms Apply in one Console session. OCC verifies pilot eligibility and authority and reserves memory staging before returning a short-lived, single-use upload ID. The browser then sends the file in a second ordinary request with that ID, without `Expect` or HTTP 103. Only that Principal can replay the request. No service-key handoff. The page submits Embedded guided provisioning with the selected static Credential Source and a qualified image. OCC verifies the pilot is on and the named Console preview is unused, unexpired and owned by that human Principal, then atomically consumes it and queues provisioning with the verified import context that Kubernetes Compute requires on initial dispatch and retry. Embedded is not a general provisioning mode; ordinary **Create Agent** saves an Embedded draft without provisioning.
+- Attach the import to an existing stopped Embedded Agent and to `deploy-first`. Remove the guided provisioning handoff. Guided provisioning and the Console stay as on main.
+- Before reading the body, check the pilot value, native IAM, Installation `administer`, the Agent's state, the Compute capability and the declared size. Keep the existing zero-byte refusal proof.
+- Return the report, the Readers and Content notices and the review digest. Bind the digest into the `deploy-first` receipt.
+- Give each import one deadline. Delete the staged archive at every final state.
+- Refuse any deployment of an Agent whose admitted import has no matching completion evidence.
+- Drop work that this design does not need: a Console page, audience checks, automatic Agent deletion and retry states.
 
-Preview reports saved credential stores as omitted. Before Apply require acknowledgement that unscanned, unchanged conversations and approved files may contain pasted secrets and expose them to the model provider.
+## Fixture
 
-Require native IAM (omit `drivers.iam.package`). Refuse preview and Apply with an installed IAM Driver. OCC lists all effective readers from native policy at confirmation: human Principals, Groups and their members, and ServicePrincipals with `agent:read`, `agent:interact` or `agent:administer` from the creator binding, Agent, Namespace or Installation bootstrap policy. Keep bootstrap policy unchanged. The human confirms each identity’s access to conversations and workspace files separately, including the Installation ServicePrincipal. OCC saves that confirmation with the import. An audience check refuses Apply only if OCC cannot compute the list. Immediately before first activation the worker recomputes access by identity and data class. Any new reader, expanded access for an existing reader or unknown result blocks startup and triggers terminal cleanup.
+The restore PR's disposable k3d test owns the fixture.
 
-Before admission, delete the staged archive on refusal, preview expiry or abandonment. Apply transfers the archive to the admitted work in the same step that consumes the preview. The work deadline starts at admission and covers queue time and restore. Keep the archive through HTTP 202 and preview expiry. Delete it when the work activates the Agent, fails terminally or reaches its deadline.
-
-The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, OCE deletes the owned Job with foreground propagation and confirms its Pods are gone before declaring memory-backed `emptyDir` scratch disposed.
-
-## Operator outcomes
-
-1. **Refused:** Explain the reason. No provisioning work, Agent, Configuration or claim.
-2. **Interrupted:** Show retry status. Only incomplete work with live staging can restart cleanly. Queue delay is not staging loss. Loss of the staging Pod and its archive is a terminal failure.
-3. **Terminal failure:** Report `failed-cleaning` and release the worker for authorized deletion. Remain pending on denial or uncertainty. Report `failed-clean` only after verified per-import disposal and confirmed absence of the Agent and original PVC.
-4. **Incompatible:** Reject newer archives before Apply. Report later schema refusal and clean incomplete state.
-5. **Doctor failed:** No startup. Show retry or terminal cleanup.
-6. **First start failed:** Retain verified state. Recover startup without restoring again.
-7. **Success:** Show the running Agent, old sessions, approved files, real reply and carry report.
+- Install with `gatewayImport.pilot: true`, native IAM, in-cluster PostgreSQL, browser chat enabled, one API replica and one ordinary worker.
+- API staging and restore scratch are separate size-limited `emptyDir` volumes with `medium: Memory`. Verify mounts, limits, swap off and no disk fallback.
+- The Gateway claim uses stock `local-path` storage with Delete reclamation.
+- A dedicated static Credential Source holds a real model key. Revoke the key at the provider after the run.
+- The source archive comes from a real `openclaw backup create --verify` of a stopped standalone SQLite Gateway. It holds a saved sign-in, old sessions, approved files and a harmless pasted marker in one message. A second archive holds a stored execution approval. A third is newer than the image.
 
 ## Acceptance checks
 
-The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import archive disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
+Each check names its [RFC criterion](../rfcs/20261227-gateway-import.md#acceptance-criteria). All run before the restore PR merges, with a qualified image.
 
-Verify the page is absent outside the pilot and ordinary creation is unchanged. Confirm no file is sent before reservation and no bytes are accepted for missing, expired, reused or wrong-Principal IDs. Prove that another Principal cannot use the preview or replay Apply. Confirm that the list includes the bootstrap ServicePrincipal, Group members and Namespace readers with only `agent:read`.
+- **AC-1.** Import the source archive. The bootstrap human administrator opens a known restored session in browser chat, reads its old messages and gets a real reply in that session. Replace the Gateway Pod. The session and the reply are still there.
+- **AC-2.** The report shows the archive and image versions. The older archive either starts after startup maintenance or fails with a named reason. The newer archive is refused at review. The source archive digest is the same before and after.
+- **AC-3.**
+  - With the pilot value off, with a caller that lacks Installation `administer`, and with a Dedicated or already deployed Agent, OCC accepts zero body bytes.
+  - The claim holds none of the saved credential stores. The pasted marker survives unchanged. The Gateway's fresh identity works with the new Source.
+  - The approvals archive is refused at review and its staged copy is deleted.
+  - `deploy-first` without the review digest, or with a wrong one, is refused. Another caller cannot read or admit the import.
+  - Drop the `deploy-first` reply and recover the receipt. There is one revision and one restore.
+  - No archived channel sends traffic.
+- **AC-5.** Approved files match their digests. An unapproved file from the archive is absent from the live workspace.
+- **AC-6.** Show every outcome row:
+  - Kill the restore Pod mid-restore. The import fails, the Agent cannot be deployed, and the restore Pod and the staged archive are gone.
+  - Restart the API Pod before admission, then after admission and before restore. Both report lost staging.
+  - Stop the worker until the deadline passes. The import fails with the deadline reason.
+  - Make the first start fail after a complete restore. Redeploy succeeds without a second restore.
+  - Delete a failed Agent. Its claim is gone. The fixture administrator, not the worker, verifies that the volume is gone.
+- **Unchanged behavior.** Ordinary **Create Agent** and guided provisioning behave as on main.
 
-- **A.** Give another human only `agent:administer` across the Namespace. Verify that the confirmation page lists that human before Apply.
-- **B.** After Agent creation but before first activation, grant `agent:administer` on that Agent to a new human. Verify that startup is blocked and terminal cleanup runs.
-- **C.** Confirm a human with only Namespace-wide `agent:read` as a workspace reader without conversation access. After Agent creation but before first activation, grant that same human `agent:interact` on the Agent. Verify that the worker blocks startup and runs terminal cleanup even though the list of identities has not changed.
-
-Guided provisioning must bind the configured Owner role to the confirming human and copy no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
-
-Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Verify zero bytes accepted outside the pilot, no duplicate work after reply loss and no surviving restore Pods after a crash. Process exit alone is not disposal. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove saved sign-ins are omitted, a harmless pasted marker survives unchanged, the warning requires confirmation and the fresh identity works with the new Source. Repeat on main.
+Repeat the proof on main after the chain lands.
 
 ## Manual Notes
 
@@ -60,7 +69,7 @@ Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance
 
 ## Changelog
 
-- 2027-01-01: Confirm and recheck each reader’s access to conversations and workspace files separately. Revises `e1a3ae38d917`.
+- 2027-01-01: Step back to one coherent design. Attach the import to the guarded first deployment of an existing Embedded Agent. Replace audience enforcement with disclosure, automatic teardown with Agent deletion, and the Console page with the `occ` path. Revises `e1a3ae38d917`.
 
 - 2027-01-01: Confirm the native audience without narrowing bootstrap access. Transfer the archive to admitted work and check grants at the applicable lifecycle stage. Revises `0e1a03183823`.
 
