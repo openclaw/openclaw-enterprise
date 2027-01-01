@@ -5,7 +5,7 @@ rfc: ../../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–21 and three follow-ups merged. [PR 22](#7-remove-duplicate-automatic-runs) is in progress. [Rollout checks](#remaining-work) remain open.
+- **Delivery status** PRs 1–22 and three follow-ups merged. [Rollout checks](#remaining-work) remain open.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -26,8 +26,10 @@ with the reason and required approval.
 | Full Integration | `full-integ`             | Heavy integration tests and journeys on `main` every 12 hours.                                                            |
 
 [Tags](../../../docs/testing/scenario-taxonomy.md#read-the-selection-tags) determine which requests can select a lane.
-[PR 21](#7-remove-duplicate-automatic-runs) keeps the complete `checks-baseline-2`
-job in Mandatory and explicit Full. Scheduled Full runs only its first-parent upgrade.
+When CI Impact selects `checks-baseline-2`, Mandatory runs all 173 files and
+the [13 First Agent support checks](../../../docs/testing/ci.md#first-agent-support-checks).
+Scheduled Full runs only the first-parent upgrade from that job.
+Explicit Full keeps the complete baseline and the original First Agent checks.
 
 ## Scope
 
@@ -125,10 +127,11 @@ scenarios. [Advisory](../../../scripts/ci/qa-advisory.mjs) selects 30 scenarios 
 
 ### 7. Remove duplicate automatic runs
 
-Run these PRs in order. At [`7e0b420de`](https://github.com/openclaw/openclaw-enterprise/commit/7e0b420decbade410c0f7f178be000ac0e2fbfa2),
+At [`7e0b420de`](https://github.com/openclaw/openclaw-enterprise/commit/7e0b420decbade410c0f7f178be000ac0e2fbfa2),
 [Mandatory](https://github.com/openclaw/openclaw-enterprise/actions/runs/51152815418/job/157977968704)
 reported 3,678 passing checks in 173 baseline files. The [scheduled Full run](https://github.com/openclaw/openclaw-enterprise/actions/runs/51092365261)
-used an older commit. Check the same commit before and after each change.
+used an older commit. The [delivery record](delivery.md#prs-21-and-22) compares
+the three tiers on two commits after both PRs merged.
 
 **Decision accepted on 2026-12-22.** Stop periodic reruns of the 172 files,
 including on unchanged `main`. CI Impact can skip the baseline on docs-only
@@ -158,11 +161,15 @@ Explicit Full still runs the entire baseline.
   - [x] The preview dropped from 205 to 33 scheduled file runs in 17 jobs.
         It kept 621 Mandatory runs before CI Impact, 25 Quality runs and 656
         explicit Full runs in 37 jobs. Checked older releases with their own manifests.
-  - [ ] Compare hosted results on the same commit. Check inherited event inputs,
-        setup, cleanup and elapsed time. Restore the previous selection if any
-        omitted test needs the scheduled environment.
+  - [x] On `dd119d393`, the [Mandatory baseline job](https://github.com/openclaw/openclaw-enterprise/actions/runs/51929155976/job/160554136056)
+        ran all 173 files in 3m 07s. The [scheduled Full baseline job](https://github.com/openclaw/openclaw-enterprise/actions/runs/52127981887/job/161188209258)
+        ran the predecessor upgrade in 49s. Both jobs kept full history, setup
+        and cleanup. The push selected `push.before`. Full used `HEAD^1`.
 
-- [ ] **PR 22. Give 13 First Agent support checks one automatic owner.**
+- [x] **[PR 22](https://github.com/openclaw/openclaw-enterprise/pull/9043) — Give 13 First Agent support checks one automatic owner.**
+  - [x] Merged at [`e024d0f23`](https://github.com/openclaw/openclaw-enterprise/commit/e024d0f233f0334664860bbd8e6257c8a87371d3).
+        [Mandatory](https://github.com/openclaw/openclaw-enterprise/actions/runs/51194877890/job/158123298581)
+        retained all 3,678 baseline results and added the 13 checks once each.
   - [x] Shared [four parents and nine children](../../../tests/integration/local-first-agent-support-cases.mjs)
         between [First Agent startup](../../../tests/integration/first-agent-startup.test.ts)
         and the [live callers](../../../tests/integration/local-first-agent-real.test.mjs).
@@ -176,12 +183,13 @@ Explicit Full still runs the entire baseline.
   - [x] Updated ownership, [Advisory selection](../../../scripts/ci/qa-advisory.mjs)
         and [result checks](../../../scripts/ci/qa-advisory-results.ts).
         Verified rejection of missing, repeated, failed and skipped results.
-  - [ ] Compare one unfiltered hosted run of each tier. Require 13 named support
-        results in Mandatory, zero in Quality and zero in scheduled Full (65 to 13).
-        Check both [OpenShell](../../../scripts/ci/test-suites/openshell.json)
-        installations and [k3d Model Runtime](../../../scripts/ci/test-suites/k3d-model.json).
-        Verify Agent reuse, key replacement refusal, native redeployment, Compose UI,
-        six conditional Kubernetes audit checks and cleanup.
+  - [x] [Unfiltered runs on two commits](delivery.md#prs-21-and-22) confirmed
+        13 support results in Mandatory and zero in each schedule. A complete
+        pass across all three tiers now reports 13 support results instead of 65.
+        Both OpenShell installations and k3d Model Runtime kept their live checks,
+        shared setup and teardown.
+- [x] **Repeat schedules.** [Two scheduled Full runs](delivery.md#prs-21-and-22)
+      passed on unchanged `main` at `eef0ea300`, including the separate populated upgrade.
 
 **Exit criteria for both PRs.** Apply the [four comparisons](../../rfcs/20261130-integration-test-strategy/merge.md#stage-2-exit-criteria).
 Match results by case, occurrence, scenario and configuration. Allow only
@@ -200,13 +208,17 @@ and [related docs](#contract) with implementation.
 
 Rollout waivers covered only PRs 10, 18, 19 and 20.
 
+- [ ] **Performance.** Compare elapsed time and runner-minutes before and after
+      the changes with the same source, runner pool and cache state.
+      Include queue time, setup and teardown. Use actual trigger frequencies.
 - [ ] **Capacity.** Verify runner capacity and account isolation. [Measure](../../rfcs/20261130-integration-test-strategy/merge.md#a-proposed-19-minute-budget)
       a cold start and seven overlapping pushes within 20 minutes.
       Require under 20 minutes per push including queues and cleanup.
 - [ ] **Cleanup.** Verify cleanup after mandatory lane failures and cancellations,
       and after partial installation on both bootstrap paths.
-- [ ] **Full Integration.** Verify two eligible scheduled runs on unchanged `main`.
-      [Failure](https://github.com/openclaw/openclaw-enterprise/actions/runs/50961361670) and [success](https://github.com/openclaw/openclaw-enterprise/actions/runs/51092365261) used different commits.
+- [ ] **Scheduled failures.** Investigate the [seven failed runs](delivery.md#seven-failed-schedules).
+      Check why Full could not verify past runs and why Gateway reads returned
+      HTTP 503. Identify where the populated upgrade and credential delivery failed.
 - [ ] **First Agent.** Confirm the [read-only App and accounts](../../../docs/testing/ci.md#run-first-agent)
       on protected `main`. Verify [Slack, GitHub and Linear](../../rfcs/20261130-integration-test-strategy/end2end.md#first-agent)
       on one Agent, including denial, combined reply, recall and cleanup after success
@@ -240,13 +252,15 @@ previous caller and aggregate, then rerun affected checks. Failed qualification 
 
 ## Delivery record
 
-See [PRs 1–20, run comparisons and image digests](delivery.md).
+See [PRs 1–22, run comparisons and image digests](delivery.md).
 
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 10:33 PST — Record the PR 22 merge, compare all three tiers and identify the remaining rollout checks. (authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc - 826c58775ee6ce27229cd377b94cef0a8155577f)
 
 - 2026-12-22 22:40 UTC — Record the PR 21 merge and PR 22 selection checks. (authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc - d1f2ed39acde1db786af8e13a209141e76730089)
 
