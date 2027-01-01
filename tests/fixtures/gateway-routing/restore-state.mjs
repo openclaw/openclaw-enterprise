@@ -11,6 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -261,7 +262,8 @@ function buildCandidate(asset, expected) {
 async function restore() {
   const expected = JSON.parse(readFileSync("/archive/expected.json", "utf8"));
   assert.equal(digest(archive), expected.archive);
-  assert.ok(!existsSync(marker) && !existsSync(join(claim, "state")), "claim must be fresh");
+  // The exclusive marker write below is the only test of whether this claim was started.
+  assert.ok(!existsSync(join(claim, "state")), "claim must be fresh");
   const { state, manifest } = extract(archive, "/scratch/full");
   const version = command(["--version"]).trim();
   assert.ok(version.includes(manifest.runtimeVersion));
@@ -271,7 +273,13 @@ async function restore() {
   // second archive contains only the candidate, never the source configuration or sign-in.
   const clean = "/scratch/clean.tar.gz";
   json("backup", "create", "--verify", "--output", clean);
-  writeFileSync(marker, expected.archive, { flag: "wx" });
+  const started = await open(marker, "wx", 0o600);
+  try {
+    assert.ok((await started.stat()).isFile());
+    await started.writeFile(expected.archive);
+  } finally {
+    await started.close();
+  }
   if (variant === "interrupt") {
     console.log("restore-marker-written");
     await delay(300000);

@@ -1804,10 +1804,18 @@ jobs:
               exit 1
               ;;
           esac
+      # Release qualification can run an approved source older than this workflow.
+      - name: Select restore media from the tested checkout
+        id: restore-media
+        run: |
+          required=$(jq -r 'any(.files[]; .path == "tests/integration/native-admin-k3d-real.test.ts" and
+            any(.expectedTests[]; . == "an embedded Agent continues a restored standalone session after Gateway replacement"))' scripts/ci/test-suites/gateway-routing.json)
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+          if [[ "$required" == true ]]; then
+            echo "OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR=$RUNNER_TEMP/native-browser-evidence" >> "$GITHUB_ENV"
+          fi
       - uses: ./.github/actions/run-ci-lane
         id: restore-browser-lane
-        env:
-          OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR: ${{ runner.temp }}/native-browser-evidence
         with:
           lane: gateway-routing
           profile: full
@@ -1821,14 +1829,14 @@ jobs:
           runtime-artifact-run-id: ${{ needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' && needs.full-runtime-artifact.outputs.run-id || '' }}
           runtime-artifact-attempt: ${{ needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' && needs.full-runtime-artifact.outputs.producer-attempt || '' }}
       - name: Retain Gateway Routing browser evidence
-        if: always()
+        if: success() && steps.restore-media.outputs.required == 'true' && steps.restore-browser-lane.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gateway-routing-browser-media-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/native-browser-evidence/native-restore-*/*.png
             ${{ runner.temp }}/native-browser-evidence/native-restore-*/*.webm
-          if-no-files-found: ${{ steps.restore-browser-lane.outcome == 'success' && 'error' || 'warn' }}
+          if-no-files-found: error
           retention-days: 7
 
   production-tui:

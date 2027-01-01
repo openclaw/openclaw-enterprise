@@ -2231,7 +2231,9 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         return receipt.data.revisionId;
       };
       const revisionId = await admit(agent.data.id, configuration.data);
-      deployed = await options.restoreFixture({
+      await options.restoreFixture({
+        revisionId,
+        gatewayConsumesRevision,
         kubectl,
         applyManifest,
         resource,
@@ -2254,55 +2256,18 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
           assert.equal(draft.status, 201, JSON.stringify(draft.error));
           const agentId = draft.data.id;
           await provisionAgentTransportSecret(directory, placement, agentId);
-          return { agentId, revisionId: await admit(agentId, config.data) };
-        },
-        async recoverStart(repair) {
-          const selector = "openclaw.dev/agent=" + agent.data.id;
-          // A file occupies the empty media directory. Require the actual init
-          // failure, not an API refusal, an image pull error or a timer expiring.
-          const failed = await waitFor("first Gateway init failure after restore", async () => {
-            const pods = await resources("pods", gatewayPlacement, "-l", selector);
-            return pods.find(
-              (pod) =>
-                gatewayConsumesRevision(pod, agent.data.id, revisionId) &&
-                pod.status.initContainerStatuses?.some(
-                  (c) =>
-                    c.name === "prepare-private-state" &&
-                    (c.state.terminated?.exitCode || c.lastState?.terminated?.exitCode),
-                ),
-            );
-          });
-          const logs = await kubectl(
-            "logs",
-            failed.metadata.name,
-            "-n",
-            gatewayPlacement,
-            "-c",
-            "prepare-private-state",
-          );
-          assert.match(logs, /EEXIST.*gateway-state\/media/u);
-          const current = await request("GET", path);
-          assert.equal(current.status, 200);
-          assert.ok(!current.data.activeRevisionId);
-          const stopped = await request("POST", path + "/stop");
-          assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
-          await waitFor("failed Gateway workload removed before repair", async () => {
-            for (const kind of ["deployments", "pods"]) {
-              if ((await resources(kind, gatewayPlacement, "-l", selector)).length) {
-                return false;
-              }
-            }
-            return true;
-          });
-          await repair();
-          const retry = await request("POST", path + "/deploy", { development: true });
-          assert.equal(retry.status, 202, JSON.stringify(retry.error));
-          assert.notEqual(retry.data.id, revisionId);
-          assert.equal(retry.data.configurationId, configuration.data.id);
-          assert.equal(retry.data.configurationGeneration, configuration.data.generation);
-          return retry;
+          return {
+            agentId,
+            configuration: config.data,
+            revisionId: await admit(agentId, config.data),
+          };
         },
       });
+      // The regular activation and worker checks below must observe the exact
+      // guarded revision, not a replacement from the recovery exercise.
+      deployed = await request("GET", path + "/revisions/" + revisionId);
+      assert.equal(deployed.status, 200);
+      assert.equal(deployed.data.id, revisionId);
     } else {
       deployed = await request(
         "POST",

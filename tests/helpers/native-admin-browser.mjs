@@ -14,9 +14,9 @@ import {
 } from "./ci-keycloak-realm.ts";
 import { tlsPeerCertificate } from "./tls-peer-certificate.ts";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
-import { mkdir, mkdtemp, readFile, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { chromium } from "playwright";
 
@@ -36,7 +36,12 @@ import {
 } from "../helpers/harness-topology-k3d-real.mjs";
 
 import { createNativeIngressTransport } from "./native-admin-ingress-transport.ts";
-import { checkRefusedRestores, restoreBeforeGateway } from "./gateway-restore.mjs";
+import {
+  checkRefusedRestores,
+  checkRestoreRecovery,
+  deleteRestoredAgent,
+  restoreBeforeGateway,
+} from "./gateway-restore.mjs";
 
 // Keep review media separate from the private ingress key and certificate.
 async function nativeMediaDirectory(scenario) {
@@ -1941,7 +1946,22 @@ async function checkRestoredGateway(topology, pod, selected) {
 
 export async function runRestoreScenario(context) {
   const artifacts = await mkdtemp(join(tmpdir(), "openclaw-restore-"));
-  const media = await nativeMediaDirectory("native-restore");
+  // Both Advisory and Full Integration glob the evidence tree. Keep even a
+  // failed screencast outside it. A sibling allows one atomic directory rename.
+  const root = process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR;
+  const media = await mkdtemp(join(root ? dirname(resolve(root)) : tmpdir(), "native-restore-"));
+  try {
+    await runPrivateRestoreScenario(context, artifacts, media);
+    if (root) {
+      await mkdir(root, { recursive: true });
+      await rename(media, join(root, basename(media)));
+    }
+  } finally {
+    await rm(media, { recursive: true, force: true });
+  }
+}
+
+async function runPrivateRestoreScenario(context, artifacts, media) {
   const nativeDomain = process.env.OCC_TEST_NATIVE_ADMIN_DOMAIN ?? "native.example.test";
   const ingress = await createNativeIngress(context, { artifacts, nativeDomain });
   let restored;
@@ -1953,14 +1973,26 @@ export async function runRestoreScenario(context) {
     nativeOptions: { controlUi: { enabled: true } },
     workspaceGateway: true,
     includeApprovedClient: false,
-    worker: { maxAttempts: 4 },
+    worker: { maxAttempts: 4, convergenceTimeoutMs: 300_000 },
     restoreFixture: async (options) => {
       fixture = options;
       restored = await restoreBeforeGateway(options);
-      return restored.revision;
     },
   });
   assert.ok(restored);
+  assert.equal(topology.revision.id, fixture.revisionId);
+  const first = await topology.request(
+    "GET",
+    "/namespaces/" +
+      topology.namespaceId +
+      "/agents/" +
+      topology.agent.id +
+      "/deployments/" +
+      fixture.revisionId,
+  );
+  assert.equal(first.status, 200);
+  assert.equal(first.data.deploymentId, fixture.revisionId);
+  assert.equal(first.data.status, "succeeded");
   await checkRestoredGateway(topology, topology.gatewayPod, restored.selected);
   context.diagnostic(
     "Restored synthetic archive " + restored.archive + " with " + restored.version,
@@ -1980,15 +2012,19 @@ export async function runRestoreScenario(context) {
   );
   const previous = restored.sessions[0];
   const marker = "restore-reply-" + randomUUID();
+  const protectedValues = [
+    topology.gatewayPassword,
+    topology.workspaceGateway.apiKey,
+    topology.protectedModelCredential(),
+    process.env.OPENAI_API_KEY,
+  ];
+  await assertNoNativeCredentialLeak(chat, protectedValues);
   await recordNativeChatTurn(chat, marker, frames, media, "restored-session", previous);
   const transcript = chat.getByRole("log");
   await transcript.getByText(marker, { exact: true }).waitFor({ timeout: 60000 });
-  await assertNoNativeCredentialLeak(chat, [
-    topology.gatewayPassword,
-    topology.workspaceGateway.apiKey,
-    process.env.OPENAI_API_KEY,
-  ]);
+  await assertNoNativeCredentialLeak(chat, protectedValues);
   await chat.screenshot({ path: join(media, "restored-session.png"), fullPage: true });
+  await assertNoNativeCredentialLeak(chat, protectedValues);
   if (process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR) {
     for (const extension of ["webm", "png"]) {
       const artifact = await stat(join(media, "restored-session." + extension));
@@ -2027,26 +2063,20 @@ export async function runRestoreScenario(context) {
       );
     }
   }
+  await assertNoNativeCredentialLeak(chat, protectedValues);
+  await chat.close();
+  const options = {
+    ...fixture,
+    adminRequest: topology.adminRequest,
+    request: topology.request,
+    namespaceId: topology.namespaceId,
+  };
+  await deleteRestoredAgent(options);
+  await checkRestoreRecovery(options);
+  await checkRefusedRestores(options, topology);
   context.diagnostic(
-    "Restored sessions and model reply retained after Gateway replacement. Browser proof: " + media,
+    "The guarded revision retained the restored chat and real reply across Pod replacement. Separate startup recovery and refusal cases passed.",
   );
-  // A new revision must use the completed claim, not ask the (now deleted)
-  // backup fixture to run again. The earlier model reply is not in the archive.
-  const agentPath = "/namespaces/" + topology.namespaceId + "/agents/" + topology.agent.id;
-  const recovery = await topology.adminRequest("POST", agentPath + "/deploy", {
-    development: true,
-  });
-  assert.equal(recovery.status, 202);
-  assert.notEqual(recovery.data.id, topology.revision.id);
-  await waitFor("same-Configuration Gateway recovery", async () => {
-    const current = await topology.adminRequest("GET", agentPath);
-    return current.data?.activeRevisionId === recovery.data.id;
-  });
-  await waitForReadyGatewayPod(topology, recovery.data.id, replacement.metadata.uid);
-  await chat.reload({ waitUntil: "domcontentloaded" });
-  await waitForStockUi(chat);
-  await transcript.getByText(marker, { exact: true }).waitFor({ timeout: 60000 });
-  await checkRefusedRestores(fixture, topology);
 }
 
 // Sharing is independently useful on the supported embedded topology. Keep the

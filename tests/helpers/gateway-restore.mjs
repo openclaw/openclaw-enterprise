@@ -319,7 +319,6 @@ async function restartWorker({ resources, platformNamespace, kubectl, waitFor })
 }
 
 export async function checkRefusedRestores(options, topology) {
-  const { namespace, waitFor, resources } = options;
   const { request, platformNamespace, namespaceId } = topology;
   // The stream follows one Pod. After an intentional restart use deployment
   // status and the replacement worker's own events, not the old stream.
@@ -365,18 +364,32 @@ export async function checkRefusedRestores(options, topology) {
     assert.equal(retry.status, 202);
     assert.notEqual(retry.data.id, revisionId);
     await observeFailure(target, agentId, retry.data.id, reason);
-    assert.equal((await request("DELETE", path)).status, 202);
-    await waitFor("Agent deletion removes the failed restore claim", async () => {
-      const agent = await request("GET", path);
-      return (
-        agent.status === 404 &&
-        !(await resources("pvc", namespace, "--field-selector", "metadata.name=" + name)).length
-      );
-    });
+    await deleteRestoredAgent(target);
   }
 }
 
-export async function restoreBeforeGateway(options) {
+export async function deleteRestoredAgent({
+  agentId,
+  namespaceId,
+  adminRequest,
+  namespace,
+  resources,
+  waitFor,
+}) {
+  const path = "/namespaces/" + namespaceId + "/agents/" + agentId;
+  assert.equal((await adminRequest("DELETE", path)).status, 202);
+  await waitFor("Agent deletion removes its restored claim", async () => {
+    const agent = await adminRequest("GET", path);
+    return (
+      agent.status === 404 &&
+      !(
+        await resources("pvc", namespace, "--field-selector", "metadata.name=" + claimName(agentId))
+      ).length
+    );
+  });
+}
+
+export async function restoreBeforeGateway(options, { failStart = false } = {}) {
   const claim = await agentClaim(options);
   const name = claim.metadata.name;
   return withRestoreFixture(options, async ({ pod }) => {
@@ -386,14 +399,145 @@ export async function restoreBeforeGateway(options) {
     assert.equal(published.credentialCheck, "clean");
     assert.deepEqual(await pod("mounted", name), { count: 2, clean: true });
     assert.equal((await pod("inspect", name)).archive, capture.archive);
-    // Failure occurs in the real prepare-private-state init container, after
-    // completion. Do not change the Configuration or either SQLite database.
-    await pod("block-start", name);
+    if (failStart) {
+      await pod("block-start", name);
+    }
     await publishResult(options, claim, capture.archive);
-    const revision = await options.recoverStart(async () => {
-      await pod("unblock-start", name);
-      assert.equal((await pod("inspect", name)).archive, capture.archive);
-    });
-    return { ...capture, version: published.version, revision };
+    return { ...capture, version: published.version, claimUid: claim.metadata.uid };
   });
+}
+
+async function deploymentResult(target, revisionId, expected) {
+  const { agentId, namespaceId, request, waitFor } = target;
+  const path = "/namespaces/" + namespaceId + "/agents/" + agentId + "/deployments/" + revisionId;
+  return waitFor(
+    "terminal " + expected + " deployment " + revisionId,
+    async () => {
+      const result = await request("GET", path);
+      assert.equal(result.status, 200);
+      assert.equal(result.data.deploymentId, revisionId);
+      if (!["succeeded", "failed"].includes(result.data.status)) {
+        return false;
+      }
+      assert.equal(result.data.status, expected, result.data.error?.code);
+      return result.data;
+    },
+    360000,
+  );
+}
+
+async function rejectChannelRedeployment(target, activeId) {
+  const { agentId, namespaceId, configuration, request, resources, namespace } = target;
+  const path = "/namespaces/" + namespaceId + "/agents/" + agentId;
+  const revisions = async () => {
+    const list = await request("GET", path + "/revisions");
+    assert.equal(list.status, 200);
+    return list.data.map(({ id }) => id).sort();
+  };
+  const workloads = async () => {
+    const deployments = await resources(
+      "deployments",
+      namespace,
+      "-l",
+      "openclaw.dev/agent=" + agentId,
+    );
+    return deployments.map(({ metadata }) => [metadata.uid, metadata.generation]);
+  };
+  const before = await revisions();
+  const running = await workloads();
+  assert.equal(running.length, 1);
+  const saved = await request(
+    "PATCH",
+    "/namespaces/" + namespaceId + "/configurations/" + configuration.id,
+    {
+      values: { ...configuration.values, channels: { slack: { enabled: true } } },
+      expectedGeneration: configuration.generation,
+    },
+  );
+  assert.equal(saved.status, 200, JSON.stringify(saved.error));
+  assert.equal(saved.data.values.channels.slack.enabled, true);
+  // Kubernetes Compute rejects enabled channels at Embedded admission. No
+  // candidate revision can reach the worker, even with a completed restore.
+  const refused = await request("POST", path + "/deploy", { development: true });
+  assert.equal(refused.status, 400);
+  assert.equal(
+    refused.error.message,
+    "Configuration setting channels.slack is enabled, but channels require a dedicated Agent workload.",
+  );
+  assert.deepEqual(await revisions(), before);
+  assert.deepEqual(await workloads(), running);
+  const current = await request("GET", path);
+  assert.equal(current.status, 200);
+  assert.equal(current.data.activeRevisionId, activeId);
+}
+
+export async function checkRestoreRecovery(options) {
+  // Use a separate Agent: an ordinary deploy must never supply AC-1's first success.
+  const target = { ...options, ...(await options.admitAnother("startup")) };
+  const {
+    agentId,
+    revisionId,
+    configuration,
+    namespace,
+    namespaceId,
+    request,
+    resources,
+    waitFor,
+    kubectl,
+    gatewayConsumesRevision,
+  } = target;
+  const path = "/namespaces/" + namespaceId + "/agents/" + agentId;
+  const selector = "openclaw.dev/agent=" + agentId;
+  const restored = await restoreBeforeGateway(target, { failStart: true });
+  const failed = await waitFor("restored Gateway init failure", async () => {
+    const pods = await resources("pods", namespace, "-l", selector);
+    return pods.find(
+      (pod) =>
+        gatewayConsumesRevision(pod, agentId, revisionId) &&
+        pod.status.initContainerStatuses?.some(
+          (c) => c.name === "prepare-private-state" && c.lastState?.terminated?.exitCode,
+        ),
+    );
+  });
+  const logs = await kubectl(
+    "logs",
+    failed.metadata.name,
+    "-n",
+    namespace,
+    "-c",
+    "prepare-private-state",
+    "--previous",
+  );
+  assert.ok(/EEXIST.*gateway-state\/media/u.test(logs), "expected the fixture media obstruction");
+  // Init exits are not Gateway crash loops. Wait for OCC to persist the failed
+  // convergence result before Stop can replace a pending result with cancellation.
+  const failure = await deploymentResult(target, revisionId, "failed");
+  assert.equal(failure.error.code, "CONVERGENCE_DEADLINE_EXCEEDED");
+  const stopped = await request("POST", path + "/stop");
+  assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
+  await waitFor("failed Gateway workload removed before repair", async () => {
+    for (const kind of ["deployments", "pods"]) {
+      if ((await resources(kind, namespace, "-l", selector)).length) {
+        return false;
+      }
+    }
+    return true;
+  });
+  const claim = await agentClaim(target);
+  assert.equal(claim.metadata.uid, restored.claimUid);
+  // The archive and source are gone. Remove only the obstruction and re-read
+  // the original completion evidence, without another restore or receipt.
+  await withRestoreFixture(target, async ({ pod }) => {
+    await pod("unblock-start", claim.metadata.name);
+    assert.equal((await pod("inspect", claim.metadata.name)).archive, restored.archive);
+  });
+  const retry = await request("POST", path + "/deploy", { development: true });
+  assert.equal(retry.status, 202, JSON.stringify(retry.error));
+  assert.notEqual(retry.data.id, revisionId);
+  assert.equal(retry.data.configurationId, configuration.id);
+  assert.equal(retry.data.configurationGeneration, configuration.generation);
+  await deploymentResult(target, retry.data.id, "succeeded");
+  assert.equal((await agentClaim(target)).metadata.uid, restored.claimUid);
+  await rejectChannelRedeployment(target, retry.data.id);
+  await deleteRestoredAgent(target);
 }
