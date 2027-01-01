@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-04
-last_updated_session: authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d
+updated: 2026-12-31
+last_updated_session: authoring-run/3caf41a9-f1d6-47f4-9955-b789161d0fc3
 ---
 
 # Installation Driver Package Loading Flow
@@ -158,10 +158,18 @@ OCC TokenService, it can also return one registration for `sandbox` and
 `credential_proxy`. The Sandbox selection configures the package. TokenService
 selects credential delivery through that registration.
 
-`packages/occ/src/installed-driver.ts:InstalledDriver` checks capability
-contracts and identity. If validation fails, the loader calls the package's
-close hook when present and preserves the startup error. The Worker uses the
-registration's lifecycle hooks and closes the registration on shutdown.
+If a standalone Sandbox factory result declares `workspaceRestore`, the loader
+applies the same [OCC declaration check](../../packages/occ/src/driver-contract.ts)
+as installed capability registrations and the registry. The startup error names
+the first missing or non-callable method from [RFC #9062](https://github.com/openclaw/openclaw-enterprise/pull/9062).
+The loader awaits the returned object's close hook if present and preserves the
+refusal even if close fails. An ordinary Sandbox can omit the declaration.
+
+Registration checks the declaration before retaining the ID. A corrected Driver
+can register under the same ID and be selected. Selection rechecks the methods
+without invoking them. These checks do not enable import or expose a restore SDK.
+The worker uses an installed registration's lifecycle hooks and closes the
+registration on shutdown.
 Deployment also requires an admitted Sandbox and Credential Proxy pair. The pair
 validates the staged policy before Compute starts the Harness.
 
@@ -241,6 +249,10 @@ their existing Harness-owned runtime topology.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-31 14:57: Validate standalone Sandbox declarations during Installation loading and close refused factory results. (authoring-run/3caf41a9-f1d6-47f4-9955-b789161d0fc3 - 3041b9f10689d3cc69a5464476f3ebe01b202d37)
+
+- 2026-12-31 06:44: Require complete private workspace restore operations at Sandbox registration. (authoring-run/89c54496-1252-448a-98e1-86bcd5c30236 - 923a0073ce3e3acf5c13133f533cf7a4fdc9963f)
 
 - 2026-12-04 07:05: Trace Gateway transport after removal of the last supervisor middleware listener. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 9de069f3b056c723fe844cac53c7918e86d37cd9)
 - 2026-11-24 02:40: Trace external Sandbox and credential-delivery package admission in the accompanying implementation. (authoring-run/b90389a6-2971-47ba-96d9-576c6f384595 - 09e5b0f9886e8aa07e8c8d573414638ac3b5cdf8)

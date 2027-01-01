@@ -13,7 +13,7 @@ import { canonicalProvisioningJson } from "./agent-provisioning.ts";
 import {
   capability,
   validNamespaceLifecycleHooks,
-  driverHasCapabilityContract,
+  driverCapabilityContractError,
   driverHasValidLifecycleHooks,
 } from "./driver-contract.ts";
 import { DriverSelectionError } from "./errors.ts";
@@ -48,6 +48,8 @@ export class InstalledDriver {
       .update(canonicalProvisioningJson({ configuration, capabilityIds }))
       .digest("hex");
     this.ref = Object.freeze({ id, implementation, configurationId });
+    const invalidView =
+      "A Driver registration must provide the exact selected capability contracts and own their lifecycle.";
     for (const [key, driver] of Object.entries(registration.capabilities)) {
       if (
         !capability(key) ||
@@ -56,12 +58,13 @@ export class InstalledDriver {
         driver.id !== (capabilityIds[key] ?? id) ||
         driver.implementation !== implementation ||
         driver.computeLifecycleHooks !== undefined ||
-        driver.namespaceLifecycleHooks !== undefined ||
-        !driverHasCapabilityContract(driver)
+        driver.namespaceLifecycleHooks !== undefined
       ) {
-        throw new DriverSelectionError(
-          "A Driver registration must provide the exact selected capability contracts and own their lifecycle.",
-        );
+        throw new DriverSelectionError(invalidView);
+      }
+      const error = driverCapabilityContractError(driver, invalidView);
+      if (error !== undefined) {
+        throw new DriverSelectionError(error);
       }
       this.#views.set(key, { id: driver.id, driver });
     }
@@ -94,16 +97,18 @@ export class InstalledDriver {
   /** Recheck the exact view and its identity, including after a package has returned it. */
   require<K extends DriverCapability>(key: K): DriverByCapability[K] {
     const view = this.#views.get(key);
+    const unavailable = "The installed Driver no longer supplies the selected capability.";
     if (
       !view ||
       view.driver.capability !== key ||
       view.driver.id !== view.id ||
-      view.driver.implementation !== this.ref.implementation ||
-      !driverHasCapabilityContract(view.driver)
+      view.driver.implementation !== this.ref.implementation
     ) {
-      throw new DriverSelectionError(
-        "The installed Driver no longer supplies the selected capability.",
-      );
+      throw new DriverSelectionError(unavailable);
+    }
+    const error = driverCapabilityContractError(view.driver, unavailable);
+    if (error !== undefined) {
+      throw new DriverSelectionError(error);
     }
     return view.driver as DriverByCapability[K];
   }

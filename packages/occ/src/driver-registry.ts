@@ -17,7 +17,7 @@ import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { DriverConfigurationRegistry } from "./configuration-registry.ts";
 import {
   capability,
-  driverHasCapabilityContract,
+  driverCapabilityContractError,
   driverHasValidLifecycleHooks,
 } from "./driver-contract.ts";
 import {
@@ -31,6 +31,8 @@ import {
   selectedNamespaceLifecycle,
   type NamespaceLifecycleBinding,
 } from "./namespace-lifecycle.ts";
+
+const invalidCapability = "The Driver does not satisfy its exact capability contract.";
 
 export type CatalogOperation = "discoverCatalog" | "getCatalogPlugin";
 
@@ -105,16 +107,33 @@ function driverKey(capability: DriverCapability, id: string): string {
   return `${capability}\u0000${id}`;
 }
 
-export function unchangedDriver(selected: RegisteredDriver): boolean {
-  return (
+function registeredDriverError(selected: RegisteredDriver, fallback: string): string | undefined {
+  const sameIdentity =
     (!selected.owner || selected.owner.require(selected.capability) === selected.driver) &&
     selected.driver.id === selected.id &&
     selected.driver.capability === selected.capability &&
     selected.driver.implementation === selected.implementation &&
     (selected.capability !== "plugin" ||
-      (selected.driver as PluginDriver).harnessId === selected.harnessId) &&
-    driverHasCapabilityContract(selected.driver)
-  );
+      (selected.driver as PluginDriver).harnessId === selected.harnessId);
+  return sameIdentity ? driverCapabilityContractError(selected.driver, fallback) : fallback;
+}
+
+export function unchangedDriver(selected: RegisteredDriver): boolean {
+  return registeredDriverError(selected, invalidCapability) === undefined;
+}
+
+function requireRegisteredDriver(
+  selected: RegisteredDriver | undefined,
+  fallback: string,
+): RegisteredDriver {
+  if (!selected) {
+    throw new DriverSelectionError(fallback);
+  }
+  const error = registeredDriverError(selected, fallback);
+  if (error !== undefined) {
+    throw new DriverSelectionError(error);
+  }
+  return selected;
 }
 
 /** Owns the live registrations and publishes selections after lifecycle validation. */
@@ -319,10 +338,13 @@ export class DriverRegistry {
       !isNonEmptyString(driver.id) ||
       !isNonEmptyString(driver.implementation) ||
       !capability(driver.capability) ||
-      !driverHasCapabilityContract(driver) ||
       !driverHasValidLifecycleHooks(driver)
     ) {
-      throw new DriverSelectionError("The Driver does not satisfy its exact capability contract.");
+      throw new DriverSelectionError(invalidCapability);
+    }
+    const error = driverCapabilityContractError(driver, invalidCapability);
+    if (error !== undefined) {
+      throw new DriverSelectionError(error);
     }
     if (driver.capability === "repo" && this.dependencies.hasBuiltInRepositoryPolicy()) {
       throw new DriverSelectionError(
@@ -370,12 +392,10 @@ export class DriverRegistry {
     if (selectedCapability === "channel") {
       throw new DriverSelectionError("Install Channel Drivers per provider.");
     }
-    const selected = this.registrations.get(driverKey(selectedCapability, driverId));
-    if (!selected || !unchangedDriver(selected)) {
-      throw new DriverSelectionError(
-        "No registered Driver matches the exact selected capability and identity.",
-      );
-    }
+    const selected = requireRegisteredDriver(
+      this.registrations.get(driverKey(selectedCapability, driverId)),
+      "No registered Driver matches the exact selected capability and identity.",
+    );
     if (selectedCapability === "plugin") {
       this.selectPluginRegistrations([selected]);
       return selected.driver as DriverFor<Capability>;
@@ -393,12 +413,10 @@ export class DriverRegistry {
       selectedCapability === "plugin" && this.pluginRegistrations.length === 1
         ? this.pluginRegistrations[0]
         : this.selections.get(selectedCapability);
-    if (!selected || !unchangedDriver(selected)) {
-      throw new DriverSelectionError(
-        "The selected Driver is unavailable or no longer matches its capability.",
-      );
-    }
-    return selected.driver as DriverFor<Capability>;
+    return requireRegisteredDriver(
+      selected,
+      "The selected Driver is unavailable or no longer matches its capability.",
+    ).driver as DriverFor<Capability>;
   }
 
   selectedCredentialDeliveryOwner(): InstalledDriver {

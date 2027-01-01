@@ -20,6 +20,30 @@ const SOURCE_REGISTRATION_TYPES = {
   "gcp-workload-identity": true,
 } satisfies Record<SourceRegistrationInput["type"], true>;
 
+const WORKSPACE_RESTORE_OPERATIONS = [
+  "validate",
+  "reserve",
+  "stage",
+  "recover",
+  "enroll",
+  "activate",
+  "release",
+] as const;
+
+export function sandboxWorkspaceRestoreError(driver: Driver): string | undefined {
+  const declaration = "workspaceRestore" in driver ? driver.workspaceRestore : undefined;
+  if (declaration === undefined) {
+    return undefined;
+  }
+  const methods = asRecord(declaration);
+  const missing = WORKSPACE_RESTORE_OPERATIONS.find(
+    (name) => typeof methods?.[name] !== "function",
+  );
+  return missing === undefined
+    ? undefined
+    : `Sandbox workspaceRestore.${missing} must be a function.`;
+}
+
 const COMPUTE_LIFECYCLE_PHASES = [
   "beforeWorkloadStart",
   "beforeWorkloadStop",
@@ -48,7 +72,20 @@ function validClientScopes(value: unknown): boolean {
   );
 }
 
-export function driverHasCapabilityContract(driver: Driver): boolean {
+export function driverCapabilityContractError(
+  driver: Driver,
+  fallback: string,
+): string | undefined {
+  if (driver.capability === "sandbox") {
+    const error = sandboxWorkspaceRestoreError(driver);
+    if (error !== undefined) {
+      return error;
+    }
+  }
+  return driverHasCapabilityContract(driver) ? undefined : fallback;
+}
+
+function driverHasCapabilityContract(driver: Driver): boolean {
   const candidate = driver as unknown as Record<string, unknown>;
   if (driver.capability === "iam") {
     return (

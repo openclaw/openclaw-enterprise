@@ -85,6 +85,7 @@ import type {
 import { NativeIAMDriver, type NativeIAMStateStore } from "@openclaw-enterprise/iam";
 import {
   InstalledDriver,
+  sandboxWorkspaceRestoreError,
   SandboxRepositoryRecipientUnverifiedError,
   AuthorizationDeniedError,
   DependencyUnavailableError,
@@ -1038,11 +1039,18 @@ export async function loadInstallationConfiguration(options: {
     backend: Backend<OpenShellGateway> | undefined,
   ) => SandboxDriver;
 }): Promise<InstallationRuntimeDrivers | undefined> {
-  const loaded: { externalOwner?: InstalledDriver } = {};
+  const loaded: { externalOwner?: InstalledDriver | SandboxDriver } = {};
   try {
     return await composeInstallationConfiguration(options, loaded);
   } catch (error) {
-    await loaded.externalOwner?.close().catch(() => {});
+    try {
+      const owner = loaded.externalOwner;
+      if (owner && "close" in owner && typeof owner.close === "function") {
+        await owner.close();
+      }
+    } catch {
+      // Preserve the startup refusal if the package also fails to close.
+    }
     throw error;
   }
 }
@@ -1113,7 +1121,7 @@ function resolveStockKubernetesNamespace(input: {
 
 async function composeInstallationConfiguration(
   options: Parameters<typeof loadInstallationConfiguration>[0],
-  loaded: { externalOwner?: InstalledDriver },
+  loaded: { externalOwner?: InstalledDriver | SandboxDriver },
 ): Promise<InstallationRuntimeDrivers | undefined> {
   const environment = options.environment ?? process.env;
   if (environment.OCC_INSTALLATION_ID !== undefined) {
@@ -1802,13 +1810,17 @@ async function composeInstallationConfiguration(
     if (sandboxPackage !== undefined) {
       requireCompatibleProxy(sandbox.implementation, sandbox.id);
       const external = await createExternalSandboxDriver(sandboxPackage.module, sandbox);
+      loaded.externalOwner = external;
       if (!(external instanceof InstalledDriver)) {
+        const error = sandboxWorkspaceRestoreError(external);
+        if (error !== undefined) {
+          throw new Error(error);
+        }
         if (credentialProxy) {
           throw new Error("The selected Sandbox package does not provide Credential Proxy.");
         }
         return external;
       }
-      loaded.externalOwner = external;
       sandboxRegistration = external;
       if (credentialProxy) {
         external.require("credential_proxy");

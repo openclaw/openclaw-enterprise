@@ -806,6 +806,7 @@
       "path": "tests/conformance/external-sandbox-registration.test.ts",
       "expectedTests": [
         "production startup selects an installed external Sandbox package",
+        "production startup closes a standalone Sandbox before refusing missing workspace restore recovery",
         "production startup refuses malformed installed Sandbox declarations"
       ],
       "ownership": {
@@ -2086,6 +2087,9 @@
           "Agent stop records an authorized Agent-scoped target without deleting its revision": "agent/deploy",
           "only the controller selects explicitly registered Drivers for each capability": "installation/initialize",
           "the controller selects explicitly registered Sandbox Drivers with closed facet declarations": "installation/initialize",
+          "Sandbox workspace restore registration accepts a complete Driver for selection": "installation/initialize",
+          "Sandbox workspace restore registration rechecks a Driver before replacing the selection": "installation/initialize",
+          "generated: tests/integration/controller-lifecycle.test.ts :: `Sandbox workspace restore registration rejects ${defect} ${method}`": "installation/initialize",
           "controller validates selected lifecycle hooks and registered Driver ownership": "installation/initialize",
           "selecting one plugin catalog replaces the mixed catalog's Compute lifecycle hooks": "installation/initialize",
           "lifecycle-owner selection fails atomically when compute cannot accept hooks": "installation/initialize",
