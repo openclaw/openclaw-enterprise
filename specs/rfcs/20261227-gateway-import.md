@@ -40,7 +40,9 @@ The Console uses two ordinary HTTP requests, not `Expect` or HTTP 103:
 
 Bind preview, Apply and replay to that human, never a ServicePrincipal. Bind the preview to the Installation, policy, archive, image and reviewed inventory.
 
-Before confirmation, OCC uses the selected IAM Driver to list every human and service identity that can read the new Agent’s conversations or workspace files under current Installation policy. Include Groups and their members, the creator binding, and effective `agent:interact` and `agent:read` permissions from Namespace-wide and Agent-scoped grants. Refuse Apply before consuming the preview unless the importing human is the sole reader across both surfaces. An unknown or changed audience cannot pass.
+The pilot requires [native IAM](../../docs/reference/drivers/iam.md). OCC refuses preview and Apply when `drivers.iam.package` selects an installed Driver. OCC computes the audience from its own native policy state without changing the IAM Driver contract.
+
+Confirmation lists every human Principal, Group and member, and ServicePrincipal with effective `agent:read`, `agent:interact` or `agent:administer` on the destination Agent. Include the prospective Owner binding, Agent-scoped, Namespace-wide and [Installation bootstrap grants](../../docs/reference/authorization.md#supported-policy-surface), subject to Restrictions. OCC rechecks at Apply and refuses before consuming the preview unless the importing human is the sole reader. An unknown or changed audience cannot pass.
 
 Reauthorize the original actor for the same Installation, Namespace and request. A matching committed Apply returns its recorded result without creating work. Cleanup and authorized status remain available.
 
@@ -62,7 +64,7 @@ PostgreSQL retains preview ownership, expiry, digests, opaque references and the
 
 ### Driver contracts
 
-Configuration recovery distinguishes owned writes from replacements. Kubernetes Compute does not advertise general Embedded provisioning: it requires the server-verified import context on first dispatch and retry, recorded when OCC guided provisioning verifies the enabled pilot and the same human Principal’s named, unused, unexpired Console preview and atomically consumes it with the provisioning request. Recheck the qualified image, exclusion of saved credential stores, approvals and destination identity before restoring. Immediately before first activation, the worker rechecks both audiences with the selected IAM Driver. A change or unverifiable result prevents activation and triggers terminal cleanup. Confirm cleanup of temporary copies on both database paths even without retry. Require matching durable and on-volume completion evidence before first start. Missing or uncertain evidence prevents startup. Reuse the original claim on redeploy.
+Configuration recovery distinguishes owned writes from replacements. Kubernetes Compute does not advertise general Embedded provisioning: it requires the server-verified import context on first dispatch and retry, recorded when OCC guided provisioning verifies the enabled pilot and the same human Principal’s named, unused, unexpired Console preview and atomically consumes it with the provisioning request. Recheck the qualified image, exclusion of saved credential stores, approvals and destination identity before restoring. Immediately before first activation, the worker rechecks the full conversation and workspace audience against current native IAM policy. A change or unverifiable result prevents activation and triggers terminal cleanup. Confirm cleanup of temporary copies on both database paths even without retry. Require matching durable and on-volume completion evidence before first start. Missing or uncertain evidence prevents startup. Reuse the original claim on redeploy.
 
 ## Simplifications
 
@@ -70,7 +72,7 @@ Reuse provisioning and the [Embedded volume](../../docs/reference/drivers/kubern
 
 ## Non-goals
 
-No adoption, history conversion, production import or isolated execution. Content scanning, production encryption at rest and Attach through an enrolled-host Compute Driver are later work.
+No adoption, history conversion, production import or isolated execution. Installed IAM Drivers, content scanning, production encryption at rest and Attach through an enrolled-host Compute Driver are later work.
 
 ## Acceptance Criteria
 
