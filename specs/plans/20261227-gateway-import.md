@@ -13,14 +13,16 @@ rfc: ../rfcs/20261227-gateway-import.md
 ## Landing order
 
 1. [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062): [pilot decisions](../rfcs/20261227-gateway-import.md#decisions).
-2. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102): deliver the Console import page and preview-bound Embedded handoff with the API, PostgreSQL, preview, Apply and admission changes. Revise #9102 to match this RFC before marking it ready. The service-key CLI preview from #9099 is not part of this chain. #9102 supersedes #9063, #9064, #9065, #9085, #9087, #9096, #9098, #9099 and #9110 for this chain. No separate landings.
+2. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102): deliver the Console import page and preview-bound Embedded handoff with the API, PostgreSQL, preview, Apply and admission changes. Revise #9102 to match the two-request Console upload and carry report in this RFC before marking it ready. The service-key CLI preview from #9099 is not part of this chain. #9102 supersedes #9063, #9064, #9065, #9085, #9087, #9096, #9098, #9099 and #9110 for this chain. No separate landings.
 3. One bundled Kubernetes restore PR owns implementation details and installed proof. No image has qualified. Keep Apply disabled until the pinned image proves the [required capabilities](../rfcs/20261227-gateway-import.md#decisions).
 
 ## Pilot boundary
 
 The administrator sets `gatewayImport.pilot: true` only at installation. The setting is fixed until the administrator deletes the disposable Installation and its k3d cluster.
 
-Only the enabled pilot shows **Import Gateway**. Require Embedded consent and Namespace authority before upload. The human uploads, previews and confirms Apply in one Console session. Only that Principal can replay the request. No service-key handoff. The page submits Embedded guided provisioning with the selected static Credential Source and a qualified image. OCC verifies the pilot is on and the named Console preview is unused, unexpired and owned by that human Principal, then atomically consumes it and queues provisioning with the verified import context that Kubernetes Compute requires on initial dispatch and retry. Embedded is not a general provisioning mode; ordinary **Create Agent** saves an Embedded draft without provisioning.
+Only the enabled pilot shows **Import Gateway**. Require Embedded consent and Namespace authority before upload. The same signed-in human requests a slot, uploads, previews and confirms Apply in one Console session. OCC verifies pilot eligibility and authority and reserves memory staging before returning a short-lived, single-use upload ID. The browser then sends the file in a second ordinary request with that ID, without `Expect` or HTTP 103. Only that Principal can replay the request. No service-key handoff. The page submits Embedded guided provisioning with the selected static Credential Source and a qualified image. OCC verifies the pilot is on and the named Console preview is unused, unexpired and owned by that human Principal, then atomically consumes it and queues provisioning with the verified import context that Kubernetes Compute requires on initial dispatch and retry. Embedded is not a general provisioning mode; ordinary **Create Agent** saves an Embedded draft without provisioning.
+
+Preview reports saved credential stores as omitted. Before Apply require acknowledgement that unscanned, unchanged conversations and approved files may contain pasted secrets and expose them to the model provider.
 
 Confirmation lists all effective chat readers, including Principals, Groups and Namespace-wide grants. Refuse Apply unless the current audience is known, unchanged and limited to the importing human. Check Group members and the configured creator binding without changing Installation policy.
 
@@ -42,15 +44,17 @@ The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, 
 
 The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import archive disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
 
-Verify the page is absent outside the pilot and ordinary creation is unchanged. Prove that another Principal cannot use the preview or replay Apply, and that a Namespace-wide Group grant adding a reader prevents Apply. Guided provisioning must bind the configured Owner role to the confirming human and copy no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
+Verify the page is absent outside the pilot and ordinary creation is unchanged. Confirm no file is sent before reservation and no bytes are accepted for missing, expired, reused or wrong-Principal IDs. Prove that another Principal cannot use the preview or replay Apply, and that a Namespace-wide Group grant adding a reader prevents Apply. Guided provisioning must bind the configured Owner role to the confirming human and copy no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
 
-Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Verify zero bytes accepted outside the pilot, no duplicate work after reply loss and no surviving restore Pods after a crash. Process exit alone is not disposal. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove a saved sign-in is omitted and the fresh client identity works with the new Source. Repeat on main.
+Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Verify zero bytes accepted outside the pilot, no duplicate work after reply loss and no surviving restore Pods after a crash. Process exit alone is not disposal. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove saved sign-ins are omitted, a harmless pasted marker survives unchanged, the warning requires confirmation and the fresh identity works with the new Source. Repeat on main.
 
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Separate upload authorization from file transfer and clarify the limits of credential omission. Revises `8de6788c0466`.
 
 - 2027-01-01: Bind Embedded provisioning to the verified pilot preview and assign the handoff to #9102. Revises `73fc4165605b`.
 
