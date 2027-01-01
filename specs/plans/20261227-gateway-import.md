@@ -23,10 +23,12 @@ The RFC owns the design, the [outcomes](../rfcs/20261227-gateway-import.md#outco
 The author checks this list against the #9102 diff before marking it ready.
 
 - Attach the import to an existing stopped Embedded Agent and to `deploy-first`. Remove the guided provisioning handoff. Guided provisioning and the Console stay as on main.
-- Record the pilot value once at first bootstrap. Upgrades cannot enable it. The chart fixes one API replica and size-limited memory staging for the pilot. Installation instructions must tell production operators never to set the value. Before reading the body, check the bootstrap record, the running API profile, native IAM, Installation `administer`, the Agent's state, the Compute capability and the declared size. Keep the existing zero-byte refusal proof.
-- Return the report, the Readers and Content notices and the review digest. After review, accept the operator’s subset of eligible file paths (default none). Issue a new digest for the report and exact selection by path and file digest. Invalidate the old digest. Bind the import ID and latest digest into the `deploy-first` receipt.
+- Record the pilot value and `gatewayImport.pilotArchiveDigests` once at first bootstrap. Upgrades cannot change either. The chart fixes one API replica and size-limited memory staging for the pilot. Installation instructions must tell production operators never to set the value. Before reading the body, check the bootstrap record, the running API profile, native IAM, Installation `administer`, the Agent's state, the Compute capability, declared size and membership of the declared digest in the install-time list. Reject mismatched staged bytes.
+- Return the report, the Readers and Content notices and the review digest. After review, accept the operator’s subset of eligible file paths (default none). Bind the Configuration ID and generation into the import record and each review digest alongside the report and exact selection by path and file digest. Invalidate the old digest. Bind the import ID and latest digest into the `deploy-first` receipt.
 - Retain both values in `gateway_import` after archive deletion. The recovery GET repeats them as `importId` and `reviewDigest` alongside the original inputs. Require current Installation `administer` in addition to the existing recovery permissions.
 - Before any restore effect, including recovered dispatch, recheck the admitting actor’s Installation `administer` and exact Agent `deploy`. On denial, fail the import with the reason and leave the Agent stopped. Cleanup remains available without those grants.
+- Under the `deploy-first` admission lock, match `expectedConfigurationId` and `expectedGeneration` against the reviewed pair. Refuse any enabled destination channel. Normal configuration may add channels after first activation.
+- Permit one active import per Agent. After pre-admission refusal, expiry or staging loss and cleanup, allow a fresh import on the same stopped draft. Never replace an admitted import.
 - Give each import one deadline. Delete the staged archive at every final state.
 - Refuse any deployment of an Agent whose admitted import has no matching completion evidence.
 - Drop work that this design does not need: a Console page, audience checks, automatic Agent deletion and retry states.
@@ -35,7 +37,7 @@ The author checks this list against the #9102 diff before marking it ready.
 
 The restore PR's disposable k3d test owns the fixture.
 
-- Install with `gatewayImport.pilot: true`, native IAM, in-cluster PostgreSQL, browser chat enabled, one API replica and one ordinary worker.
+- Before installation, the cluster administrator generates the synthetic archives below and lists their digests in `gatewayImport.pilotArchiveDigests`. Install with `gatewayImport.pilot: true`, native IAM, in-cluster PostgreSQL, browser chat enabled, one API replica and one ordinary worker.
 - API staging and restore scratch are separate size-limited `emptyDir` volumes with `medium: Memory`. Verify mounts, limits, swap off and no disk fallback.
 - The Gateway claim uses stock `local-path` storage with Delete reclamation.
 - A dedicated static Credential Source holds a real model key. Revoke the key at the provider after the run.
@@ -49,8 +51,10 @@ Each check names its [RFC criterion](../rfcs/20261227-gateway-import.md#acceptan
 - **AC-2.** The report shows the archive and image versions. The older archive either starts after startup maintenance or fails with a named reason. The newer archive is refused at review. The source archive digest is the same before and after.
 - **AC-3.**
   - With the pilot value off at bootstrap, with an upgrade attempting to enable it, with the pilot flag on but the running API outside the required profile, with a caller that lacks Installation `administer`, and with a Dedicated or already deployed Agent, OCC accepts zero body bytes.
-  - The claim holds none of the saved credential stores. The pasted marker survives unchanged. The Gateway's fresh identity works with the new Source.
-  - The approvals archive is refused at review and its staged copy is deleted.
+  - OCC reads zero body bytes for a missing or unlisted digest. Declaring a listed digest for different bytes fails after upload.
+  - Before completion evidence, use a documented upstream command to verify the claim, including shared and Agent SQLite databases, holds no auth profiles, provider keys, channel tokens, OAuth sign-ins, device keys or secrets store. Any saved credential fails restore and keeps the Agent stopped. Without upstream support for omission and verification alongside preserved history and fresh client binding, Compute declares no import support. The pasted marker survives unchanged. The Gateway's fresh identity works with the new Source.
+  - The approvals archive is refused at review and its staged copy is deleted. Verify a replacement succeeds on the same stopped draft after cleanup. Repeat for pre-admission expiry and lost staging. Reject replacement after admission.
+  - Switch the draft to a different Configuration at the same generation. Refuse admission with the original review. Separately refuse a destination with an enabled channel even when the archive has none.
   - `deploy-first` without the review digest, or with a wrong one, is refused. Another caller cannot read or admit the import.
   - Drop the `deploy-first` reply. After archive deletion, recover the same receipt with the import ID and review digest. A mismatch or loss of Installation `administer` prevents recovery. There is one revision and one restore.
   - Revoke Installation `administer` while keeping Agent `deploy` before worker dispatch. Repeat for recovered dispatch. Verify no restore, a stopped Agent, the recorded denial and successful cleanup.
