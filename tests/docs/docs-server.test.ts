@@ -15,6 +15,7 @@ import {
 } from "../helpers/docs-site.ts";
 import { stopProcess } from "../helpers/stop-process.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 test("preview serves static docs on loopback and confines reads to site output", async (t) => {
   const fixture = await temporaryDirectory(t, "enterprise-docs-server-");
@@ -53,6 +54,7 @@ test("preview serves static docs on loopback and confines reads to site output",
   assert.equal((await fetch(`${origin}/guide/`, { method: "HEAD" })).status, 200);
   assert.equal((await fetch(`${origin}/guide/`, { method: "POST" })).status, 405);
   assert.equal((await fetch(`${origin}/__docs_preview/client.mjs`)).status, 404);
+  assert.equal((await fetch(`${origin}/__docs_preview/state`)).status, 404);
   for (const path of ["/missing", "/outside.txt", "/%2e%2e%2f%2e%2e%2fprivate.txt"]) {
     assert.equal((await fetch(`${origin}${path}`)).status, 404, path);
   }
@@ -75,11 +77,9 @@ test(
   { timeout: 120_000 },
   async (t) => {
     const preview: { child?: ReturnType<typeof spawnDocsPreview> } = {};
-    const controller = new AbortController();
     const { directory } = await createDocsFixture(t, "enterprise-docs-watch-", {
       logo: true,
       async beforeRemove() {
-        controller.abort();
         if (preview.child?.pid !== undefined) {
           await stopProcess(preview.child);
         }
@@ -89,54 +89,52 @@ test(
     // The fixture owns its sources and output, but invokes the actual renderer and Pagefind.
     await symlink(join(repositoryRoot, "scripts/docs-site"), join(directory, "scripts/docs-site"));
     const page = join(directory, "docs/README.md");
-    await writeFile(page, "# First preview\n");
+    const broken = "---\npublished: invalid\n---\n# Broken preview\n";
+    await writeFile(page, broken);
     const child = spawnDocsPreview(directory, "--watch");
     preview.child = child;
     const origin = await waitForDocsPreview(child);
-    const events = await fetch(`${origin}/__docs_preview/events`, { signal: controller.signal });
-    assert.equal(events.status, 200);
-    assert.match(events.headers.get("content-type") ?? "", /text\/event-stream/);
-    assert.ok(events.body);
-    const reader = events.body.getReader();
-    const decoder = new TextDecoder();
-    let buffered = "";
-    async function nextState(predicate: (state: PreviewState) => boolean): Promise<PreviewState> {
-      const deadline = Date.now() + 30_000;
-      while (Date.now() < deadline) {
-        const end = buffered.indexOf("\n\n");
-        if (end !== -1) {
-          const frame = buffered.slice(0, end);
-          buffered = buffered.slice(end + 2);
-          const data = frame.split("\n").find((line) => line.startsWith("data: "));
-          if (data) {
-            const state: unknown = JSON.parse(data.slice(6));
-            assert.ok(state !== null && typeof state === "object", "Expected a preview state");
-            assert.ok("revision" in state && typeof state.revision === "string");
-            assert.ok("error" in state && typeof state.error === "string");
-            const { revision, error } = state;
-            const previewState = { revision, error };
-            if (predicate(previewState)) {
-              return previewState;
-            }
-          }
-          continue;
-        }
-        let timer: NodeJS.Timeout | undefined;
-        const result = await Promise.race([
-          reader.read(),
-          new Promise<never>((_, reject: (reason: unknown) => void) => {
-            timer = setTimeout(
-              () => reject(new Error("Timed out waiting for preview event")),
-              Math.max(1, deadline - Date.now()),
-            );
-          }),
-        ]).finally(() => clearTimeout(timer));
-        assert.equal(result.done, false, "Preview event stream closed unexpectedly");
-        buffered += decoder.decode(result.value, { stream: true });
-      }
-      throw new Error("Timed out waiting for preview state");
+
+    async function readState(): Promise<PreviewState> {
+      const response = await fetch(`${origin}/__docs_preview/state`, {
+        signal: AbortSignal.timeout(5_000),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      const state: unknown = await response.json();
+      assert.ok(state !== null && typeof state === "object", "Expected a preview state");
+      assert.ok("revision" in state && typeof state.revision === "string");
+      assert.ok("error" in state && typeof state.error === "string");
+      return { revision: state.revision, error: state.error };
     }
+    function nextState(predicate: (state: PreviewState) => boolean) {
+      return waitFor<PreviewState>(
+        "docs preview state",
+        async () => {
+          const state = await readState();
+          return predicate(state) ? state : undefined;
+        },
+        { timeoutMs: 30_000, intervalMs: 100 },
+      );
+    }
+    async function checkLegacyRequest(expectedStatus: number) {
+      const response = await fetch(`${origin}/__docs_preview/events`, {
+        headers: { Accept: "text/event-stream" },
+        signal: AbortSignal.timeout(5_000),
+      });
+      // Headers alone do not prove that the connection is available for reuse.
+      await response.text();
+      assert.equal(response.status, expectedStatus);
+    }
+
+    // An old tab can reconnect before the restarted watcher publishes any pages.
+    const startup = await nextState((state) => Boolean(state.error));
+    assert.equal(startup.revision, "");
+    await checkLegacyRequest(503);
+
+    await writeFile(page, "# First preview\n");
     const first = await nextState((state) => state.revision !== "" && state.error === "");
+    await checkLegacyRequest(404);
     const initial = await (await fetch(origin)).text();
     assert.match(initial, /First preview/);
     assert.match(initial, /__docs_preview\/client\.mjs/);
@@ -170,16 +168,19 @@ test(
     assert.equal((await fetch(`${origin}/pagefind/pagefind.js`)).status, 200);
 
     // A failed build must not publish partial output or discard the last good generation.
-    await writeFile(page, "---\npublished: invalid\n---\n# Broken preview\n");
+    await writeFile(page, broken);
     const failed = await nextState((state) => Boolean(state.error));
     assert.equal(failed.revision, second.revision);
     assert.match(await (await fetch(origin)).text(), /Second preview/);
     assert.equal((await fetch(`${origin}/pagefind/pagefind.js`)).status, 200);
 
+    // A tab that opens now must learn about the failure without waiting for another edit.
+    assert.deepEqual(await readState(), failed);
+
     await writeFile(page, "# Recovered preview\n");
     await nextState((state) => state.revision !== second.revision && !state.error);
     assert.match(await (await fetch(origin)).text(), /Recovered preview/);
-    // The live event connection must not prevent graceful shutdown and cleanup.
+
     const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
       child.once("exit", (code, signal) => resolve({ code, signal })),
     );

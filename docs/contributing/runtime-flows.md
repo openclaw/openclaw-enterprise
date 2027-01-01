@@ -14,6 +14,7 @@ from each trace; for commands to run locally, see [Testing](../testing/README.md
 - [Logging](../flows/common-logging.md)
 - [Audit ledger](../flows/audit-ledger.md)
 - [Docker Compose development](../flows/docker-compose-development.md): [stack startup](../flows/docker-compose-development/startup.md) and [Agent execution limits](../flows/docker-compose-development/agent-execution.md)
+- [Local documentation preview](../flows/docs-preview.md): rebuilds, tab refresh, and recovery
 
 ## Console, configuration, and Agents
 

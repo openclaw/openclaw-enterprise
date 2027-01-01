@@ -53,7 +53,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export async function createPreviewBuild(onState: (state: PreviewState) => void) {
+export async function createPreviewBuild() {
   await mkdir("dist", { recursive: true });
   const workspace = await mkdtemp(resolve("dist/.docs-preview-"));
   const session = randomUUID();
@@ -71,7 +71,6 @@ export async function createPreviewBuild(onState: (state: PreviewState) => void)
   function report(message: string) {
     error = message;
     console.error(`Docs preview: ${message}`);
-    onState(state());
   }
   function run(command: string, args: string[]) {
     return new Promise<void>((accept, reject) => {
@@ -133,8 +132,7 @@ export async function createPreviewBuild(onState: (state: PreviewState) => void)
       current = { directory, readers: 0 };
       revision = `${session}:${version}`;
       error = "";
-      onState(state());
-      console.log("Docs preview: updated; connected tabs will refresh.");
+      console.log("Docs preview: updated; open tabs will refresh.");
       await discard(previous).catch((cause) => console.error(cause));
     } catch (cause) {
       if (!stopped) {
