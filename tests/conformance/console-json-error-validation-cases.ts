@@ -35,6 +35,45 @@ export function registerConsoleJsonErrorValidationCases(): void {
     );
   });
 
+  test("Configuration checks the value of each number against its saved decimal form", () => {
+    for (const token of [
+      "9007199254740993",
+      "-9007199254740993.0",
+      "9.007199254740993e15",
+      "0.10000000000000001",
+    ]) {
+      assert.match(jsonObjectProblem(`{"values":[1,{"id":${token}}]}`) ?? "", /would be rounded/);
+    }
+    for (const token of ["1e-400", "-0.5E-500"]) {
+      assert.match(jsonObjectProblem(`{"ratio":${token}}`) ?? "", /saved as zero/);
+    }
+    assert.equal(jsonObjectProblem('{"id":9007199254740993,}'), at(1, 24));
+    assert.equal(
+      jsonObjectProblem(
+        String.raw`{"1e-400":"a \"9007199254740993\"","values":[9007199254740992,9.007199254740994e15,5e-324,0e-400,-0.00E+999,9.50e-2]}`,
+      ),
+      undefined,
+    );
+  });
+
+  test("only the last value of a repeated object key can change on save", () => {
+    for (const token of ["1e400", "1e-400", "9007199254740993"]) {
+      assert.equal(jsonObjectProblem(`{"amount":${token},"amount":2}`), undefined);
+      assert.equal(
+        jsonObjectProblem(String.raw`{"draft":[{"a":${token}}],"dr\u0061ft":null}`),
+        undefined,
+      );
+      assert.equal(
+        jsonObjectProblem(`{"items":[{"amount":2,"amount":${token}},{"amount":2}]}`),
+        jsonObjectProblem(`{"amount":${token}}`),
+      );
+    }
+    assert.match(
+      jsonObjectProblem(String.raw`{"v":1e400,"\u0076":0,"ok":1,"bad":1e-400}`) ?? "",
+      /saved as zero/,
+    );
+  });
+
   test("Configuration keeps finite exponents, null and numeric-looking strings valid at depth", () => {
     const depth = 20_000;
     const wrap = (value: string) => `{"nested":${"[".repeat(depth)}${value}${"]".repeat(depth)}}`;
@@ -46,6 +85,8 @@ export function registerConsoleJsonErrorValidationCases(): void {
       jsonObjectProblem(wrap("-1e400")),
       "A number is too large or too small to save. Use a number closer to zero.",
     );
+    assert.match(jsonObjectProblem(wrap("1e-400")) ?? "", /saved as zero/);
+    assert.equal(jsonObjectProblem(wrap('{"a":1e400,"a":2}')), undefined);
   });
 
   test("the scan agrees with the engine wherever the engine names a position", () => {

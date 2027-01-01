@@ -563,6 +563,7 @@ export function createAgentDetailScenarios({
           "Select JSON: the document now holds logging.level. Change the value there, select Settings, and check that the row shows it.",
           "Select Reset on the row: the setting and the emptied logging group leave the JSON. Change it again, then select Save Configuration and wait for Configuration saved.",
           "Turn on Strict mode under Collaboration and safety, then choose Messages in the Section select: the staged value shows there too.",
+          'In JSON, add "futureSection":{"amount":9007199254740993} at the top level. Choose Settings. The rounding message appears under the unchanged JSON. Change the number to 9.50e-2 and check that Settings opens again.',
         ],
         gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
       },
@@ -2521,7 +2522,7 @@ export function createAgentDetailScenarios({
           "Check the initial syntax error, then Cancel and reopen Edit Configuration. Expand Advanced settings to restore a complete Configuration JSON draft.",
           'Set plugins.entries.knowledge to {"enabled":true,"config":{"thresholds":[1,1e400,3]}}, preserving the rest of the document. This is valid JSON syntax, but the middle number is outside the supported range. Select Save Configuration.',
           "Read the error under the editor: A number is too large or too small to save. Use a number closer to zero. Check that the editor has focus, its exact text is unchanged, and no Configuration write occurs.",
-          "Change only 1e400 to 2 and save again. Reopen the editor and check that thresholds is [1,2,3], with no null substituted. This is simulated UI evidence only.",
+          "Change 1e400 to 1e-400 and save. The warning explains that the number would become zero. Check the original text and no write. Change it to 2 and save again. Reopen the editor and check that thresholds is [1,2,3]. This is simulated UI evidence only.",
         ],
       },
       invalidConfigurationInvisibleCharacters: {
