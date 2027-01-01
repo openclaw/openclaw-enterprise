@@ -118,7 +118,7 @@ The model credential comes only from the new Credential Source.
 
 ### Channels
 
-The test Configuration has no channels. The test worker refuses every revision of the restore target with an enabled channel. That covers the first deployment and a redeploy after a failed first start. Phase 1 never enables a channel. When channels may be added is a Phase 2 question.
+The test Configuration has no channels. Kubernetes Compute refuses an Embedded deployment with an enabled channel at admission (HTTP 400), before any candidate revision exists. This applies to the first deployment and a redeploy after a failed first start. As a defensive check only, the test worker verifies that the restore target has no channels. Phase 1 never enables a channel. When channels may be added is a Phase 2 question.
 
 ### Outcomes
 
@@ -172,7 +172,7 @@ The restore PR proves these on disposable k3d before it merges. The [plan](../pl
 - **AC-3:** The credential check finds the synthetic sign-in in the full extraction and finds none in the restore set, before any write to the claim. After start, upstream commands find no saved credential in either database. Only the matching client credential is carried. The source Gateway is gone before target startup. Only the new Credential Source supplies the model key.
 - **AC-4 (future Attach):** Not part of this RFC's Phase 1. The ID stays reserved.
 - **AC-5:** Of two workspace files, the test selects one. Only that file is in the live workspace, and it matches its digest.
-- **AC-6:** Every row of [Outcomes](#outcomes) is shown, including an archive with a stored approval and a restore Pod killed after the marker. A redeploy with an enabled channel is refused.
+- **AC-6:** Every row of [Outcomes](#outcomes) is shown, including an archive with a stored approval and a restore Pod killed after the marker. Kubernetes Compute refuses a redeploy with an enabled channel at admission. It creates no new revision and makes no change to the workload.
 - **AC-7:** The production entry points, shipped Drivers, configuration schemas, API routes, migrations, chart values and CLI commands do not change. Ordinary deployments run without the fixture or a completion check.
 
 ## Delivery and verification
