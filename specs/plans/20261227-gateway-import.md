@@ -24,7 +24,7 @@ Only the enabled pilot shows **Import Gateway**. Require Embedded consent and Na
 
 Preview reports saved credential stores as omitted. Before Apply require acknowledgement that unscanned, unchanged conversations and approved files may contain pasted secrets and expose them to the model provider.
 
-Confirmation lists all effective chat readers, including Principals, Groups and Namespace-wide grants. Refuse Apply unless the current audience is known, unchanged and limited to the importing human. Check Group members and the configured creator binding without changing Installation policy.
+Use the selected IAM Driver to list all human and service readers of conversations or workspace files at confirmation, including Group members and Namespace-wide or Agent-scoped `agent:interact` and `agent:read` grants. Require the importing human to be the sole effective reader at Apply. The worker rechecks immediately before first activation. A changed or unknown audience blocks startup and triggers terminal cleanup.
 
 The API deletes each staged archive at the first of refusal, expiry, abandonment or Apply completion, including failure.
 
@@ -44,7 +44,7 @@ The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, 
 
 The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import archive disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
 
-Verify the page is absent outside the pilot and ordinary creation is unchanged. Confirm no file is sent before reservation and no bytes are accepted for missing, expired, reused or wrong-Principal IDs. Prove that another Principal cannot use the preview or replay Apply, and that a Namespace-wide Group grant adding a reader prevents Apply. Guided provisioning must bind the configured Owner role to the confirming human and copy no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
+Verify the page is absent outside the pilot and ordinary creation is unchanged. Confirm no file is sent before reservation and no bytes are accepted for missing, expired, reused or wrong-Principal IDs. Prove that another Principal cannot use the preview or replay Apply, and that a Namespace-wide Group grant adding a reader prevents Apply. Verify a read-only Namespace `agent:read` grant to another identity blocks Apply even without chat access. Guided provisioning must bind the configured Owner role to the confirming human and copy no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
 
 Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Verify zero bytes accepted outside the pilot, no duplicate work after reply loss and no surviving restore Pods after a crash. Process exit alone is not disposal. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove saved sign-ins are omitted, a harmless pasted marker survives unchanged, the warning requires confirmation and the fresh identity works with the new Source. Repeat on main.
 
@@ -53,6 +53,8 @@ Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Include workspace readers in the import audience. Revises `b144345812fc`.
 
 - 2027-01-01: Separate upload authorization from file transfer and clarify the limits of credential omission. Revises `8de6788c0466`.
 
