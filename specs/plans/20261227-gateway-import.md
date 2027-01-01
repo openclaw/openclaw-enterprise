@@ -24,7 +24,7 @@ Only the enabled pilot shows **Import Gateway**. Require Embedded consent and Na
 
 Preview reports saved credential stores as omitted. Before Apply require acknowledgement that unscanned, unchanged conversations and approved files may contain pasted secrets and expose them to the model provider.
 
-Require native IAM (omit `drivers.iam.package`). Refuse preview and Apply with an installed IAM Driver. OCC lists all effective readers from native policy at confirmation: human Principals, Groups and their members, and ServicePrincipals with `agent:read`, `agent:interact` or `agent:administer` from the creator binding, Agent, Namespace or Installation bootstrap policy. Keep bootstrap policy unchanged. The human confirms the exact list, including the Installation ServicePrincipal. An audience check refuses Apply only if OCC cannot compute the list. Immediately before first activation the worker recomputes the audience. An unconfirmed identity or an unknown audience blocks startup and triggers terminal cleanup.
+Require native IAM (omit `drivers.iam.package`). Refuse preview and Apply with an installed IAM Driver. OCC lists all effective readers from native policy at confirmation: human Principals, Groups and their members, and ServicePrincipals with `agent:read`, `agent:interact` or `agent:administer` from the creator binding, Agent, Namespace or Installation bootstrap policy. Keep bootstrap policy unchanged. The human confirms each identity’s access to conversations and workspace files separately, including the Installation ServicePrincipal. OCC saves that confirmation with the import. An audience check refuses Apply only if OCC cannot compute the list. Immediately before first activation the worker recomputes access by identity and data class. Any new reader, expanded access for an existing reader or unknown result blocks startup and triggers terminal cleanup.
 
 Before admission, delete the staged archive on refusal, preview expiry or abandonment. Apply transfers the archive to the admitted work in the same step that consumes the preview. The work deadline starts at admission and covers queue time and restore. Keep the archive through HTTP 202 and preview expiry. Delete it when the work activates the Agent, fails terminally or reaches its deadline.
 
@@ -48,6 +48,7 @@ Verify the page is absent outside the pilot and ordinary creation is unchanged. 
 
 - **A.** Give another human only `agent:administer` across the Namespace. Verify that the confirmation page lists that human before Apply.
 - **B.** After Agent creation but before first activation, grant `agent:administer` on that Agent to a new human. Verify that startup is blocked and terminal cleanup runs.
+- **C.** Confirm a human with only Namespace-wide `agent:read` as a workspace reader without conversation access. After Agent creation but before first activation, grant that same human `agent:interact` on the Agent. Verify that the worker blocks startup and runs terminal cleanup even though the list of identities has not changed.
 
 Guided provisioning must bind the configured Owner role to the confirming human and copy no source grants. With [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) enabled under existing Installation policy, that same human opens a known restored session, verifies its prior messages and obtains a real reply in that session.
 
@@ -58,6 +59,8 @@ Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Confirm and recheck each reader’s access to conversations and workspace files separately. Revises `e1a3ae38d917`.
 
 - 2027-01-01: Confirm the native audience without narrowing bootstrap access. Transfer the archive to admitted work and check grants at the applicable lifecycle stage. Revises `0e1a03183823`.
 
