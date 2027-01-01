@@ -11,189 +11,209 @@ author: roboclaw-bot
 - **Last updated:** 2027-01-01
 - **RFC PR:** [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062)
 - **Implementation plan:** [Migrate a standalone Gateway](../plans/20261227-gateway-import.md)
-- **Related:** [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102), [guarded first deployment](../../docs/reference/agents/deployment.md#guarded-first-deployment), [Gateway storage](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
+- **Related:** [guarded first deployment](../../docs/reference/agents/deployment.md#guarded-first-deployment), [Gateway storage](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage), [Kubernetes tests](../../docs/testing/kubernetes.md#kubernetes-model-turns-and-secrets)
 
 ## Summary
 
-On a disposable pilot Installation, an administrator restores one synthetic backup archive from a stopped, disposable standalone OpenClaw test Gateway into a new Embedded Agent and continues an old conversation there. OCE adds one thing: an **import** that attaches to the Agent's guarded first deployment. The rest is existing Agent lifecycle. Upstream OpenClaw commands do the restore. Saved sign-ins are not carried. The source stays untouched.
+This RFC is delivered in phases. Phase 1 is a proof with no product surface. One restore-proof PR adds a restore stage to Kubernetes Compute and one end-to-end test in the existing k3d suite. The test makes a real backup of a throwaway test Gateway. It restores the history into a new Embedded Agent with upstream OpenClaw commands and continues an old conversation in browser chat. Saved credentials are not carried.
+
+Phase 1 adds no API, no CLI command, no Helm value, no upload and no import record. No Installation can ingest an archive. A product intake is Phase 2. It is future work and needs a maintainer decision first.
 
 ## Motivation
 
 A new Agent starts without its predecessor's history. Copying a whole Gateway home by hand also copies sign-ins and grants. Main can restore a managed Gateway's own matched databases. It cannot bring standalone history into a new Agent.
 
+Two things are unproven.
+
+- **The restore.** Upstream says full archives have [no credential-redaction option](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md#secrets-in-full-archives) and advises a fresh start to avoid carrying sign-ins. Nobody has shown that documented commands on the pinned image can keep history and drop credentials.
+- **The intake boundary.** Earlier revisions proposed a pilot behind an install-time opt-in. Review found each time that any installer can opt in, so a production Installation could ingest a real backup. An Installation cannot prove that it is disposable.
+
+Phase 1 tests the first with a real run and removes the second.
+
 ## Goals
 
-- Import a real `openclaw backup create --verify` archive of synthetic data and continue a restored session with a real model reply.
-- Carry only what the operator reviewed. Never carry saved credentials or source grants.
-- Never start a Gateway on a partial restore.
-- Add no access rule, no provisioning mode and no IAM Driver change.
+- Show with a real run whether documented upstream commands on the pinned image can keep history, leave out saved credentials and give the Gateway a fresh client identity.
+- Write nothing unverified to an Agent's claim. Never start a Gateway on a partial restore.
+- Ship nothing that lets an Installation ingest an archive.
 
 ## Non-goals
 
-Production import. Dedicated or isolated execution. Installed IAM Drivers. Content scanning. Encryption at rest for staging. Archived channels and plugins. History conversion or direct database writes. Attach (managing a Gateway where it already runs). A Console page.
+Phase 2 or later: an import API, CLI command, upload, import record, Helm value or Console page. Real operator archives. Reader or audience rules. Archives from another OpenClaw version.
+
+Also out: production import, Dedicated or isolated execution, channels and plugins, content scanning, history conversion, direct database writes, and Attach (managing a Gateway where it already runs).
 
 ## Proposal
 
-### Pilot boundary
+### What Phase 1 adds
 
-All four hold, or OCC refuses before it reads any archive byte:
+| Part | Owner | Who can reach it |
+| --- | --- | --- |
+| Restore stage | Kubernetes Compute, inside the first deployment | Only a Driver constructed with a restore source. Only test code passes one. |
+| Start guard | Kubernetes Compute, before OpenClaw starts | Every Gateway. It can only refuse a start. |
+| Restore test | The `gateway-routing` lane of the k3d suite | Test runs |
 
-1. OCC verifies `gatewayImport.pilot: true` recorded at first bootstrap and the running chart profile: one API replica with size-limited memory staging. The cluster administrator lists digests of archives they generated on the disposable test Gateway in `gatewayImport.pilotArchiveDigests` at installation. The declared digest must be listed. Both settings are immutable. Production must never opt in. End the pilot by deleting the Installation and k3d cluster.
-2. The Installation uses [native IAM](../../docs/reference/drivers/iam.md).
-3. The caller holds Installation `administer`.
-4. The target is a stopped Embedded Agent with no revision history, on a Compute Driver that declares import support for its pinned Gateway image.
+The **restore source** tells the Driver which Agent receives which archive. It exists only as an argument in code, passed when the Driver is constructed. It is not in the Driver's configuration schema, and that schema rejects unknown properties. So no configuration file, environment variable, Helm value or API request can set it. The production API and worker entry points never pass one, and a check in the restore PR fails if that changes. The test passes one through a worker entry that the test owns.
 
 ### Flow
 
 ```mermaid
 flowchart LR
-  Create["Create Configuration and<br/>stopped Embedded Agent"] --> Upload
-  Upload["Start import<br/>checks, then upload"] -.-> Review["Review report<br/>and notices"]
-  Review -.-> First["deploy-first<br/>with import"]
-  First --> Worker["Worker and Compute"]
-  Worker -.-> Restore["Restore once<br/>before first start"]
+  Source["Throwaway test Gateway<br/>backup create --verify"] -.-> Build["Test-owned worker entry<br/>passes restore source"]
+  Build -.-> Create["Create Configuration and<br/>stopped Embedded Agent"]
+  Create --> First["deploy-first"]
+  First --> Claim["Driver creates<br/>Gateway claim"]
+  Claim -.-> Restore["Restore stage<br/>private Pod"]
   Restore -.->|completion evidence| Start["Existing Gateway start"]
-  Restore -.->|anything else| Stopped["Agent stays stopped"]
+  Restore -.->|anything else| Stopped["Gateway is never created"]
+  Start --> Chat["Browser chat"]
 ```
 
 Solid arrows exist today. Dashed arrows are proposed.
 
-1. **Create.** The operator creates a Configuration and a stopped Embedded Agent with the ordinary API, with [browser chat enabled](../../docs/reference/agent-native-admin.md#enable-during-creation). The `occ` CLI can propose the Configuration from the archive's settings, read locally, without channel or plugin settings. The Agent names a static Credential Source made for this import. No server behavior here is new.
-2. **Start import.** `occ` declares size and digest in headers. OCC checks both and the pilot boundary before reading the body. Refuse if staged bytes do not match the digest. Bind the import to caller, Agent, Configuration ID and generation, archive digest and image. Only one import may be active per Agent. After pre-admission refusal, expiry or staging loss and cleanup, the stopped draft accepts a new import. Admission permanently bars replacement.
-3. **Review.** OCC returns a report and a review digest. The report lists what is carried, not carried and blocking, without values, and shows two notices (below). A blocked import ends here. Otherwise the operator submits a subset of the eligible workspace paths, defaulting to none. Each review digest covers Configuration ID and generation, report, selected paths and file digests. Each new selection invalidates the previous review digest.
-4. **Admit.** Call [`deploy-first`](../../docs/reference/agents/deployment.md#guarded-first-deployment) with `development: true`, import ID and latest review digest as acknowledgement. Under the admission lock, require `expectedConfigurationId` and `expectedGeneration` to match the reviewed pair and refuse any enabled destination channel. Consume the import, record the receipt and queue deployment atomically. Recover lost replies by receipt. Channels may be added normally after first activation.
-5. **Restore and start.** Before the first restore effect, including on recovered dispatch, the worker rechecks the admitting actor’s current Installation `administer` and exact Agent `deploy`. If either is missing, the import fails with that reason and the Agent stays stopped. Cleanup does not require those grants. Before the Gateway first starts, Compute restores once and writes completion evidence. The worker starts the Gateway only when the recorded import and the on-volume evidence match. Start, schema maintenance and the model check are the existing ones.
+1. **Source.** The test starts a throwaway standalone Gateway from the [pinned image](../../deploy/runtime/openclaw-source.json). It adds synthetic sessions, two workspace files and an inert saved sign-in. It stops the Gateway and runs `openclaw backup create --verify`.
+2. **Agent.** The test creates a Configuration with no channels and a stopped Embedded Agent through the ordinary API. The Agent uses a static Credential Source, as the suite does today.
+3. **Deploy.** The test calls the existing [`deploy-first`](../../docs/reference/agents/deployment.md#guarded-first-deployment) with development consent. Nothing in the request names a restore.
+4. **Restore.** The worker calls `prepareRevision` as today. The Driver creates the Agent's Gateway claim as today. This Driver has a restore source for this Agent, so it runs the restore stage before it creates the Gateway workload. The stage reports pending while it runs, like any [unfinished preparation](../../docs/reference/drivers/compute.md#production-revision-stages).
+5. **Start.** With completion evidence on the claim, the existing start, schema maintenance and model check run.
+6. **Proof.** The bootstrap human administrator opens browser chat. They see the old sessions and get a real model reply in one of them. The test replaces the Gateway Pod and checks again.
+
+No claim exists before the first deployment. So the restore is a Driver stage, not a step before `deploy-first`.
+
+### Restore stage
+
+1. **Upstream commands only.** Every operation on an OpenClaw database or credential store uses a documented OpenClaw command from the pinned commit. OCE never opens or writes one. Workspace files are copied as plain files.
+2. **Scratch first.** The archive is verified and extracted in memory-backed, size-limited scratch that only the restore Pod mounts. The full extraction never touches the claim.
+3. **Verify before publishing.** In scratch, the stage builds the restore set and checks it with upstream output. A saved credential, a blocking class or an upstream refusal ends the stage. Nothing has been written to the claim at that point.
+4. **Fresh client identity.** The source's device identities and tokens are not carried. The Gateway's client store is created for the restored shared database at its final path by a supported upstream operation.
+5. **Evidence.** The stage writes a restore marker to the claim before its first state write. It writes completion evidence, naming the archive digest, after its last. Both sit outside every path that the Gateway mounts, so a running Gateway cannot change them.
+6. **Once.** One restore Pod runs per claim, with a time limit. Matching evidence skips the stage on a later deployment, like the [workspace setup marker](../../docs/flows/workspace-files.md). When the Pod has ended and the claim holds a marker without evidence, the stage fails for good. A claim that already holds OpenClaw state and no marker also fails the stage.
+7. **Isolation.** The restore Pod gets no model credential, no ServiceAccount token and no network access.
+8. **Disposal.** The Driver finishes the stage, in success or failure, only after it has seen the restore Pod gone. Process exit is not enough.
+
+**Start guard.** Kubernetes Compute does not start OpenClaw on a claim that holds a restore marker without matching completion evidence. The check reads only the claim. So it holds after a worker restart and for every later deployment of that Agent. On a claim with no marker, nothing changes.
+
+### What upstream documents today
+
+The restore PR starts from these documented operations. None has run in this flow.
+
+- [`backup restore`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md#restore-a-full-archive) verifies first and extracts into a fresh directory. The result still holds saved sign-ins in the shared and Agent databases, so it cannot be published as it is.
+- [`backup git create --exclude-secrets`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md#versioned-git-backups) leaves out named credential tables and keys from both databases and records what it left out. `backup git restore` builds a fresh verified database with history and referenced cold transcripts. Upstream says such a restore needs devices paired again and providers signed in again. The runtime image already ships `git`.
+- [`openclaw approvals get`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/approvals.md) reads stored approvals offline.
+
+A candidate sequence is: full restore in scratch, a secret-excluding Git backup of that staged state in scratch, then a Git restore into fresh databases.
+
+One gap is known. At the pinned commit the client store records the shared database by path and inode. Ordinary startup does not rebind it. The documented Doctor repair for a missing client store covers PostgreSQL state only. So rule 4 may need an upstream change.
+
+If documented commands cannot meet every rule, the restore PR does not merge. The author reports the gap upstream. OCE does not work around it.
 
 ### What is carried
 
 | Class | Content | Result |
 | --- | --- | --- |
-| Carried | Sessions and history. Workspace files approved by path and digest. | Restored unchanged. Not scanned or rewritten. |
-| Not carried | Saved credential stores: model provider keys and auth profiles, channel tokens, OAuth sign-ins, device keys, the secrets store. Channel and plugin settings. Source grants. | Reported as "not carried". Never blocks import. |
-| Blocks import | Stored execution approvals or grants in the restore set. An archive newer than the image. Unsafe paths. History that cannot be verified. | Refused at review, by category. |
+| Carried | Sessions and history. Test workspace files chosen by path and digest. | Restored unchanged. |
+| Not carried | Saved credentials: model provider keys and auth profiles, channel tokens, OAuth sign-ins, device identities and tokens, the secrets store. Archived configuration, including channel and plugin settings. Media files. Source grants. | Left out. Never blocks. |
+| Blocks restore | Stored execution approvals or allowlists. A plugin that is not bundled, because upstream does not scan custom plugin data for credentials. Unsafe paths. History that upstream cannot verify. Any saved credential still in the restore set. | Stage ends in scratch with the category. |
 
-The model credential comes only from the new Credential Source. The restore step never receives it.
+The model credential comes only from the new Credential Source.
 
-### Restore
+### Channels
 
-Use only [documented upstream OpenClaw commands](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md). OCE never writes OpenClaw databases. Extract in private restore Pod scratch. Only reviewed state reaches the claim, never source identity. Before writing completion evidence, the restore step checks restored state, including shared and Agent SQLite databases, with a documented upstream command. A saved credential or failed check fails restore and leaves the Agent stopped.
-
-Compute declares no import support until the restore PR proves upstream commands on the [pinned image](../../deploy/runtime/openclaw-source.json) can preserve history, omit and verify absence of saved credentials, and establish fresh client binding.
-
-### Access
-
-The import adds no access rule and copies no grant. Restored sessions and files are ordinary Agent data. Native IAM decides every read at request time, as for any Agent. [Bootstrap policy](../../docs/reference/authorization.md#supported-policy-surface) is unchanged.
-
-The review shows two notices:
-
-- **Readers.** Every AccessBinding in native policy that covers the new Agent and grants any `agent` action. That means exact, Namespace-wide and Installation-wide bindings, for identities and for Groups by name, including bootstrap policy and the Installation ServicePrincipal. Native IAM allows nothing without a binding, and Restrictions only narrow it. The list is information, not a control. OCC does not recheck it later and does not freeze policy. A later grant or Group change applies to restored data as to any Agent data. The caller is an Installation administrator and can inspect and change policy. If OCC cannot read policy, it refuses. Kubernetes access to the pilot cluster is outside OCE IAM.
-- **Content.** Restored text and files may hold pasted secrets. They can reach the model provider. Tools that act on them can read the new model credential.
-
-A human with `agent:interact` continues a restored session through existing [browser chat](../../docs/reference/agent-native-admin.md#who-can-open-it). On a fresh Installation the bootstrap human administrator already holds it.
-
-### Custody and disposal
-
-The pilot Installation runs one API replica. The staged archive lives in memory-backed, size-limited staging in that Pod. It belongs to the import from accepted upload to final state. Each import has one deadline, fixed at upload, that covers review, queueing and restore. OCC deletes the archive when the import is refused, expires, fails or completes, or when its Agent is deleted. An import that is never admitted, for example because the draft was deployed without it, expires. Lost staging is its own failure reason, separate from the deadline.
-
-Restore scratch is memory-backed and private to the restore Pod. OCE counts scratch as disposed only after it has seen that Pod gone. Process exit is not enough.
+The test Configuration has no channels. While a Driver has a restore source for an Agent, it refuses to prepare any revision of that Agent with an enabled channel. That covers the first deployment and a redeploy after a failed first start. Phase 1 never enables a channel. When channels may be added is a Phase 2 question.
 
 ### Outcomes
 
-| Outcome | Operator sees | What remains |
+| Outcome | What the deployment shows | What remains |
 | --- | --- | --- |
-| Refused before upload | The reason | Draft Agent unchanged. No bytes accepted. |
-| Refused at review | Blocking categories | Draft Agent unchanged. Archive deleted. |
-| Expired or staging lost before admission | Import state | Draft Agent unchanged. Archive gone. |
-| Restore failed: error, interruption, upstream refusal, deadline or lost staging | First deployment failed with the import reason | Agent stopped, never started. Every later deployment of it is refused. The operator [deletes the Agent](../../docs/reference/agents.md#deletion), which removes its claim. |
-| First start failed after a complete restore | Ordinary deployment failure | Restored state kept. Redeploy. No second restore. |
-| Success | Running Agent and the report | Archive and scratch deleted. |
+| Refused in scratch | First deployment failed with the category | Claim as the Driver created it. No marker. No Gateway. |
+| Interrupted after the marker | First deployment failed | Marker without evidence. The Gateway can never start. The test [deletes the Agent](../../docs/reference/agents.md#deletion), which removes the claim. |
+| First start failed after a complete restore | Ordinary deployment failure | Restored state kept. Redeploy without a second restore. |
+| Success | Running Agent | Evidence on the claim. Restore Pod gone. |
 
-The restore runs at most once per import, with no retry in place. To try again, delete the Agent and import into a new one. If OCE cannot confirm that the restore Pod is gone, the import shows cleanup pending. The worker keeps retrying without holding other work, as for a [stop that cannot finish](../../docs/reference/agents/deployment.md#pending-deployment-progress).
+Any deployment of the Agent passes the same stage and guard. So no competing deployment can start the Gateway first.
+
+### Custody and access
+
+The archive holds only data that the test wrote. It lives in test-owned storage on the test cluster and in restore scratch. The test deletes the Agent and the test Gateway, and lane cleanup deletes the cluster. Custody of a real archive is a Phase 2 design.
+
+Phase 1 adds no access rule and copies no grant. The Agent lives in the suite's own test Installation.
 
 ## Interface changes
 
 ### APIs
 
-| Change | Operation | Behavior |
-| --- | --- | --- |
-| Added | Create import for one Agent, with archive upload | Checks the pilot boundary and declared size before reading the body. |
-| Added | Read import | Returns state, report, notices and review digest to the creating caller. No archive contents. |
-| Added | Select workspace files after review | The creating caller submits eligible paths (default none). Return the updated report and replacement review digest. |
-| Changed | `deploy-first` | Optional import ID and latest review digest, both bound into the receipt. Refuses a consumed, expired, blocked or mismatched import before any revision exists. |
-| Changed | `deploy-first` recovery GET | Repeat the original query with `importId` and `reviewDigest` for imports. Match both against the admitted receipt even after archive deletion. |
-| Changed | Deploy | Refused for an Agent whose admitted import has no matching completion evidence. |
-
-Guided provisioning and the Console are unchanged.
+No changes.
 
 ### IAM
 
-| Operation | Required permission | What changes |
-| --- | --- | --- |
-| Create or read import, or select files | Installation `administer`, exact Agent `deploy`, exact Configuration `read` | Reused. No new action. |
-| `deploy-first` with import | Its existing permissions plus Installation `administer` | Reused. |
-| Recover an import receipt | Current exact Agent `deploy`, reviewed Configuration `read` and Installation `administer` | Reused. |
-
-OCC audits created, refused, admitted, completed and failed imports without contents.
+No changes.
 
 ### Database entities
 
-| Entity | Change | Persistence |
-| --- | --- | --- |
-| Installation | Record pilot opt-in (default off) and allowed archive digests at first bootstrap. | Immutable for the Installation lifetime. |
-| `gateway_import` | New. Import ID, caller, Agent, Configuration ID and generation, image, archive digest and size, selected paths and file digests, review digest, deadline, state, failure reason, completion identity. | Keep the import ID and admitted review digest after archive deletion for receipt recovery. No archive bytes and no credentials. Removed with the Agent, like the workspace setup record. |
+No changes.
 
 ### Driver contracts
 
-Compute, proposed for human review before implementation:
+The `ComputeDriver` interface does not change. There is no new property, method or worker call. The restore runs inside the existing `prepareRevision`.
 
-- An optional capability declares Gateway import support, as [`supportsWorkspaceSetup`](../../docs/reference/drivers/compute.md#property-supports-workspace-setup) does for workspace files. A Driver declares it only for a qualified image. Without it OCC refuses.
-- On first deployment only, the revision context names the import and review digest.
-- The Driver restores once before the Gateway starts, writes only the reviewed restore set to the Agent's claim, then writes completion evidence naming the import. It never starts this Agent's Gateway without matching evidence.
-- Only the restore step for that import can read the staged archive. How it reads it belongs to the restore PR.
-- The Driver reports the restore Pod gone before OCC treats scratch as disposed.
+Kubernetes Compute changes, proposed for human review before implementation:
 
-IAM, Configuration, Sandbox and Secret Drivers: No changes.
+- A restore source accepted only at construction, outside the configuration schema.
+- The restore stage after the existing claim stage, for an Embedded Agent on a claim with no OpenClaw state.
+- The start guard.
+- Refusal of enabled channels for an Agent with a restore source.
+
+The Helm chart, the Driver configuration schema, and the IAM, Configuration, Sandbox and Secret Drivers: No changes.
 
 ## Simplifications
 
-This revision removes mechanism. Import reuses the draft Agent, `deploy-first` receipts, development consent, the [pre-start setup marker](../../docs/flows/workspace-files.md) pattern and Agent deletion. It no longer extends guided provisioning, and it adds no Console page, audience enforcement, automatic teardown or retry state. A runbook with `kubectl` would be simpler still, but nothing would then check the pilot boundary, the carry rules or completion before start.
+This revision removes the whole intake surface: upload, archive digest list, bootstrap record, pilot profile, import record, review digest, file selection API, worker reauthorization, receipt recovery for imports, and the Readers and Content notices. Each existed only to bound who could ingest what.
+
+A test-only helper with no Driver change would be simpler. It cannot work, because the Driver creates the claim during the first deployment and owns the start decision.
 
 No infrastructure simplifications elsewhere.
 
 ## Acceptance Criteria
 
-The restore PR proves these on disposable k3d with a qualified image before it merges. The [plan](../plans/20261227-gateway-import.md#acceptance-checks) maps each to a check.
+The restore PR proves these on disposable k3d before it merges. The [plan](../plans/20261227-gateway-import.md#acceptance-checks) maps each to a check.
 
-- **AC-1:** Given a real `openclaw backup create --verify` archive with synthetic sessions and approved test files, the administrator imports it. In browser chat they open a known restored session, see its old messages and get a real model reply. The session is still there after Pod replacement.
-- **AC-2:** The report names both OpenClaw versions. An older archive starts after existing startup maintenance or fails with a named reason. A newer archive is refused at review. The source archive is unchanged.
-- **AC-3:** Outside the pilot boundary OCC accepts zero archive bytes. Verify credential absence on the claim, including both SQLite databases. An archive with stored approvals is refused at review. Admission without the review digest is refused. Replay after a lost reply returns the same receipt and creates nothing. No archived channel sends traffic.
-- **AC-4 (future Attach):** Not part of this pilot. The ID stays reserved.
-- **AC-5:** Approve one of two eligible files. Only the approved file enters the live workspace and matches its digest.
-- **AC-6:** Every row of [Outcomes](#outcomes) is shown. After each final state the staged archive and the restore Pod are gone. A failed import's Agent cannot start, and deleting it removes its claim.
+- **AC-1:** Given a real `openclaw backup create --verify` archive made inside the test, the restore completes. In browser chat the administrator opens a known restored session, sees its old messages and gets a real model reply there. Session and reply are still there after Pod replacement.
+- **AC-2:** The run records the OpenClaw version of the archive and of the image. The archive digest is the same before and after.
+- **AC-3:** The credential check finds the synthetic sign-in in the full extraction and finds none in the restore set, before any write to the claim. After start, upstream commands find no saved credential in either database. The Gateway has a new client identity and uses only the new Credential Source.
+- **AC-4 (future Attach):** Not part of this RFC's Phase 1. The ID stays reserved.
+- **AC-5:** Of two workspace files, the test selects one. Only that file is in the live workspace, and it matches its digest.
+- **AC-6:** Every row of [Outcomes](#outcomes) is shown, including an archive with a stored approval and a restore Pod killed after the marker. A redeploy with an enabled channel is refused.
+- **AC-7:** The configuration schema rejects a restore source. The production entry points pass none. The PR changes no API route, migration, chart value or CLI command. Ordinary deployments behave as on main.
 
 ## Delivery and verification
 
-[#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062), then [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102) revised to this flow, then one Kubernetes restore PR with installed proof before merge. Nothing here has run as an installed import.
+[#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062), then one restore-proof PR. Nothing here has run as a restore. The only proof so far is the standalone capture in the PR description.
+
+[#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102) holds the intake code. It is not part of this chain and must not land under Phase 1.
 
 ## Rationale and alternatives
 
 This revision reverses earlier choices in this RFC:
 
-- **Guided provisioning.** It is Dedicated only in Kubernetes Compute and the Console. Opening it to Embedded needed a way to tell an import from any other Embedded request. Embedded Agents already deploy through the draft path with development consent.
-- **Console page.** It existed so a human would own the new Agent. That mattered only under the sole-reader rule. #9102 implements the `occ` path.
-- **Sole reader and a recheck at activation.** Bootstrap policy gives the Installation ServicePrincipal the administrator Role, so a sole-reader rule refuses every import. A recheck guards one moment, and policy can change at any later time, so it promised more than it could hold.
-- **Automatic teardown and retry.** They needed new worker states. Agent deletion already removes the claim.
+- **Pilot intake.** The install-time flag, the digest list and the bootstrap record each narrowed who could upload. None could stop a regular Installation whose installer opted in. Removing the surface answers the finding. Narrowing it again would not.
+- **`occ` import, review and file selection.** They served the intake. The test now chooses the files.
+- **Readers notice and reauthorization.** They disclosed or rechecked who could read a real person's history. Phase 1 has only test data in a test Installation.
 
-Waiting for isolated execution is safer, but it delays any evidence that upstream restore works on Kubernetes.
+Alternatives considered:
+
+- **Keep an intake and bind it to the fixture.** The fixture would have to prove its identity to OCC. Anything a fixture can present, an installer can present. Phase 1 confines the restore to the fixture by having no intake.
+- **An environment variable or hidden setting as the trigger.** A deployment could set it. An argument in code cannot be set by someone who only installs or configures the product.
+- **Wait for isolated execution.** That delays the evidence on whether upstream restore works at all. Phase 1 ingests nothing real, so it needs no isolation decision.
 
 ## Unresolved questions
 
-**Pilot decision (reviewer-recommended option 1): synthetic archives only.** The pilot and its installed proof use real `openclaw backup create --verify` archives from disposable test Gateways with synthetic sessions, files and saved sign-ins. Never use a person's Gateway or archive. Require install-time opt-in, an administrator caller, a dedicated static Credential Source revoked at the provider after the run, no channels and acknowledgement of both notices.
+None blocks Phase 1.
 
-These exposures apply to the test data:
+**For maintainers, before any Phase 2 work:** how are ordinary Installations excluded, or on what terms are real archives accepted?
 
-1. Tools in the Embedded Gateway can read the model credential. [Development mode](../../docs/reference/agents/deployment.md#development-mode) already permits this with opt-in. New here: restored history and approved instruction files can steer those tools.
-2. Restored content is not scanned. Pasted secrets in it can reach the model provider.
-3. Restored data is ordinary Agent data. Every binding in the Readers notice applies, including the bootstrap ServicePrincipal. Bootstrap policy is not narrowed.
+1. Intake only after isolated execution is available.
+2. Intake earlier, with explicit maintainer acceptance of the exposures: tools that can read the model credential, unscanned restored content that can reach the model provider, and restored history readable under existing Installation policy.
+3. No intake. Keep the restore as a proven stage and document an operator procedure.
 
-**Later:** May the pilot accept real operator archives only after isolated execution is available, or earlier with explicit maintainer acceptance?
+Phase 2 needs an amendment to this RFC. #9102 waits for it.
+
+**For the restore PR:** whether rule 4 can be met at the pinned commit, or needs an upstream change first.
