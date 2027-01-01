@@ -325,6 +325,9 @@ try {
   mkdir(env.TMPDIR);
   if (action === "capture") {
     await capture();
+  } else if (action === "remove-completion") {
+    rmSync(completion);
+    console.log(JSON.stringify({ action }));
   } else if (action === "block-start" || action === "unblock-start") {
     const media = join(claim, "media");
     const id = readFileSync(completion, "utf8");

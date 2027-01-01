@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { CoreV1Api, KubeConfig } from "@kubernetes/client-node";
+import { checkClaimMarkers } from "./restore-evidence.mjs";
+import { BatchV1Api, CoreV1Api, KubeConfig } from "@kubernetes/client-node";
 import { createPostgresPool, PostgresPlatformState } from "@openclaw-enterprise/occ";
 import {
   loadInstallationConfiguration,
@@ -41,6 +42,7 @@ const drivers = await loadInstallationConfiguration({
 const kube = new KubeConfig();
 kube.loadFromCluster();
 const core = kube.makeApiClient(CoreV1Api);
+const batch = kube.makeApiClient(BatchV1Api);
 
 // Compute calls this existing hook after it owns the PVC and before it creates
 // the Embedded workload. Only the fixture can attest the private marker pair.
@@ -76,17 +78,28 @@ async function beforeWorkloadStart(revision, _launch, signal) {
       assert.equal(receipt.data.agentId, revision.agentId);
       assert.equal(receipt.data.archive, claim.metadata.annotations["test.openclaw.dev/archive"]);
       assert.match(receipt.data.archive, /^[a-f0-9]{64}$/u);
-      if (receipt.data.refusal) {
-        assert.ok(
-          ["stored approval", "unbundled plugin", "interrupted restore"].includes(
-            receipt.data.refusal,
-          ),
-        );
+      let reason = receipt.data.refusal;
+      if (reason) {
+        assert.ok(["stored approval", "unbundled plugin", "interrupted restore"].includes(reason));
+      } else if (
+        !(await checkClaimMarkers({
+          core,
+          batch,
+          namespace,
+          claim: claim.metadata,
+          archive: receipt.data.archive,
+          image: environment.OCC_TEST_RESTORE_IMAGE,
+          signal,
+        }))
+      ) {
+        reason = "invalid restore markers";
+      }
+      if (reason) {
         console.log(
           JSON.stringify({
             service: "occ-worker",
             event: "fixture.restore.refused",
-            reason: receipt.data.refusal,
+            reason,
             agentId: revision.agentId,
             revisionId: revision.id,
           }),

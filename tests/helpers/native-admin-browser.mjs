@@ -37,6 +37,7 @@ import {
 
 import { createNativeIngressTransport } from "./native-admin-ingress-transport.ts";
 import {
+  checkLostCompletion,
   checkRefusedRestores,
   checkRestoreRecovery,
   deleteRestoredAgent,
@@ -55,6 +56,13 @@ async function recordNativeChatTurn(page, marker, frames, media, clip, existing)
     return submitChatTurnWithAssistantProof(page, marker, frames, waitFor, undefined, existing);
   }
   let recording;
+  let replyFrames = 0;
+  let replyVisible = false;
+  const onFrame = () => {
+    if (replyVisible) {
+      replyFrames += 1;
+    }
+  };
   let stopping;
   let timer;
   const stop = () => (stopping ??= recording?.dispose());
@@ -77,6 +85,7 @@ async function recordNativeChatTurn(page, marker, frames, media, clip, existing)
         recording = await page.screencast.start({
           path: join(media, clip + ".webm"),
           size: page.viewportSize(),
+          ...(existing ? { onFrame } : {}),
         });
         // Bound review footage without shortening the real model-turn deadline.
         timer = setTimeout(() => {
@@ -87,6 +96,45 @@ async function recordNativeChatTurn(page, marker, frames, media, clip, existing)
       },
       existing,
     );
+    if (existing) {
+      // A terminal WebSocket event alone does not mean the browser painted it.
+      const reply = page.getByRole("log").getByText(marker, { exact: true });
+      await reply.waitFor({ state: "visible", timeout: 60000 });
+      await reply.scrollIntoViewIfNeeded();
+      const inView = () =>
+        reply.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return (
+            box.width > 0 &&
+            box.height > 0 &&
+            box.top >= 0 &&
+            box.left >= 0 &&
+            box.bottom <= globalThis.innerHeight &&
+            box.right <= globalThis.innerWidth
+          );
+        });
+      assert.ok(await inView(), "restored reply outside recording viewport");
+      replyVisible = true;
+      // Give the compositor time to deliver a legible final frame. A clip that
+      // reached the cap, or a static page with no fresh frame, needs a new take.
+      await page.waitForTimeout(1200);
+      clearTimeout(timer);
+      if (stopping || !replyFrames) {
+        await finishRecording();
+        stopping = undefined;
+        replyFrames = 0;
+        const path = join(media, clip + "-reply.webm");
+        recording = await page.screencast.start({ path, size: page.viewportSize(), onFrame });
+        await waitFor("completed exchange screencast frame", () => replyFrames > 0, 10000);
+        await page.waitForTimeout(1500);
+        await finishRecording();
+        assert.ok((await stat(path)).size > 0, "missing completed exchange recording");
+      }
+      assert.ok(
+        replyFrames > 0 && (await reply.isVisible()) && (await inView()),
+        "no captured frame of the rendered reply",
+      );
+    }
   } catch (error) {
     try {
       await finishRecording();
@@ -2071,6 +2119,7 @@ async function runPrivateRestoreScenario(context, artifacts, media) {
     request: topology.request,
     namespaceId: topology.namespaceId,
   };
+  await checkLostCompletion(options, topology, restored);
   await deleteRestoredAgent(options);
   await checkRestoreRecovery(options);
   await checkRefusedRestores(options, topology);

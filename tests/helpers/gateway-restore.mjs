@@ -48,6 +48,7 @@ export async function withRestoreFixture(
       },
     });
   }
+  let archiveCreated = false;
   async function pod(action, claim, variant = "normal") {
     const name = prefix + "-" + action + "-" + randomUUID().slice(0, 6);
     const volumes = [
@@ -61,6 +62,10 @@ export async function withRestoreFixture(
       { name: "temp", mountPath: "/tmp" },
     ];
     if (action === "restore" || action === "capture") {
+      if (!archiveCreated) {
+        await volume(archive);
+        archiveCreated = true;
+      }
       volumes.push({ name: "archive", persistentVolumeClaim: { claimName: archive } });
       mounts.push({ name: "archive", mountPath: "/archive", readOnly: action !== "capture" });
     }
@@ -195,7 +200,6 @@ export async function withRestoreFixture(
       immutable: true,
       data: { "restore-state.mjs": script },
     });
-    await volume(archive);
     result = await body({ pod, volume, remove, prefix });
   } catch (error) {
     failures.push(error);
@@ -242,6 +246,19 @@ async function publishResult(options, claim, archive, refusal) {
     (await resources("deployments", namespace, "-l", "openclaw.dev/agent=" + agentId)).length,
     0,
     "workload started before the restore result",
+  );
+  await applyManifest(
+    JSON.stringify({
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: { name: "restore-check-isolation", namespace },
+      spec: {
+        podSelector: { matchLabels: { "test.openclaw.dev/restore-check": "true" } },
+        policyTypes: ["Ingress", "Egress"],
+        ingress: [],
+        egress: [],
+      },
+    }),
   );
   await kubectl("annotate", "pvc", name, "-n", namespace, "test.openclaw.dev/archive=" + archive);
   await applyManifest(
@@ -318,11 +335,40 @@ async function restartWorker({ resources, platformNamespace, kubectl, waitFor })
   );
 }
 
+// Leave the successful receipt and the original claim intact. A worker that
+// trusts only the recorded digest and UID would incorrectly allow this retry.
+export async function checkLostCompletion(options, topology, restored) {
+  const { agentId, namespaceId, namespace, request, resources, waitFor } = options;
+  const path = "/namespaces/" + namespaceId + "/agents/" + agentId;
+  const stopped = await request("POST", path + "/stop");
+  assert.equal(stopped.status, 202);
+  await waitFor("verified Gateway stopped before removal of completion", async () => {
+    for (const kind of ["deployments", "pods"]) {
+      if ((await resources(kind, namespace, "-l", "openclaw.dev/agent=" + agentId)).length) {
+        return false;
+      }
+    }
+    return true;
+  });
+  const claim = await agentClaim(options);
+  assert.equal(claim.metadata.uid, restored.claimUid);
+  await withRestoreFixture(options, async ({ pod }) => {
+    assert.equal((await pod("inspect", claim.metadata.name)).archive, restored.archive);
+    await pod("remove-completion", claim.metadata.name);
+    await assert.rejects(pod("inspect", claim.metadata.name), /interrupted restore/u);
+  });
+  await topology.stopWorkerObservation();
+  const target = { ...options, platformNamespace: topology.platformNamespace };
+  await restartWorker(target);
+  const retry = await request("POST", path + "/deploy", { development: true });
+  assert.equal(retry.status, 202, JSON.stringify(retry.error));
+  assert.notEqual(retry.data.id, options.revisionId);
+  await observeFailure(target, agentId, retry.data.id, "invalid restore markers");
+  assert.equal((await agentClaim(target)).metadata.uid, restored.claimUid);
+}
+
 export async function checkRefusedRestores(options, topology) {
   const { request, platformNamespace, namespaceId } = topology;
-  // The stream follows one Pod. After an intentional restart use deployment
-  // status and the replacement worker's own events, not the old stream.
-  await topology.stopWorkerObservation();
   for (const [variant, reason] of [
     ["approval", "stored approval"],
     ["plugin", "unbundled plugin"],
@@ -538,6 +584,21 @@ export async function checkRestoreRecovery(options) {
   assert.equal(retry.data.configurationGeneration, configuration.generation);
   await deploymentResult(target, retry.data.id, "succeeded");
   assert.equal((await agentClaim(target)).metadata.uid, restored.claimUid);
+  // A stable claim UID is not proof of intact SQLite contents. Ask the live
+  // replacement Gateway for the source keys and their seeded messages.
+  const rpc = await target.retryGateway(agentId, retry.data.id);
+  const listed = await rpc.call("sessions.list", { limit: 100 });
+  assert.equal(restored.sessions.length, 2);
+  for (const { key, message } of restored.sessions) {
+    assert.ok(
+      listed.sessions.some((session) => session.key === key),
+      "missing restored session after retry",
+    );
+    await waitFor("seeded message in retry Gateway", async () => {
+      const history = await rpc.readAvailableHistory(key, 100);
+      return history?.messages.some((item) => JSON.stringify(item.content)?.includes(message));
+    });
+  }
   await rejectChannelRedeployment(target, retry.data.id);
   await deleteRestoredAgent(target);
 }

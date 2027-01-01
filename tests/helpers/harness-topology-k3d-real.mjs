@@ -613,14 +613,17 @@ async function startInClusterControllers(
     const probe = manifests.items.find(
       (item) => item.metadata.name === probeConfigMap && item.kind === "ConfigMap",
     );
-    probe.data[entry] = await readFile("tests/fixtures/gateway-routing/" + entry, "utf8");
     spec.volumes.push({ name: "restore-entry", configMap: { name: probeConfigMap } });
-    spec.containers[0].volumeMounts.push({
-      name: "restore-entry",
-      mountPath: "/app/" + mount,
-      subPath: entry,
-      readOnly: true,
-    });
+    for (const file of [entry, "restore-evidence.mjs"]) {
+      probe.data[file] = await readFile("tests/fixtures/gateway-routing/" + file, "utf8");
+      spec.containers[0].volumeMounts.push({
+        name: "restore-entry",
+        mountPath: "/app/apps/controller/src/" + file,
+        subPath: file,
+        readOnly: true,
+      });
+    }
+    spec.containers[0].env.push({ name: "OCC_TEST_RESTORE_IMAGE", value: gatewayImage });
     spec.containers[0].args = [mount];
   }
   if (oidc !== undefined) {
@@ -2234,6 +2237,13 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       await options.restoreFixture({
         revisionId,
         gatewayConsumesRevision,
+        async retryGateway(agentId, id) {
+          const gatewayPod = await waitForReadyGatewayPod(
+            { gatewayPlacement, agent: { id: agentId } },
+            id,
+          );
+          return gatewayRpc({ gatewayPlacement, gatewayPod });
+        },
         kubectl,
         applyManifest,
         resource,
