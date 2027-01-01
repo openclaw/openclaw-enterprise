@@ -20,7 +20,11 @@ rfc: ../rfcs/20261227-gateway-import.md
 
 Only the administrator enables `gatewayImport.pilot: true` on the designated disposable Installation. Require Embedded consent and Namespace authority before upload. New Apply work requires a passing preview and qualified image.
 
-Disable by Helm rollout only with no import in progress. On shutdown the outgoing API cancels active uploads. Staging dies with that Pod. At API replacement, cancel imports without a committed Apply. The disabled API immediately refuses new intake and new Apply work. Workers require current pilot authority at first start.
+Disable by Helm rollout only with no import in progress. On shutdown the outgoing API cancels active uploads. Pod removal discards any residual staging. At API replacement, cancel imports without a committed Apply. The disabled API immediately refuses new intake and new Apply work.
+
+Immediately before first activation the worker reads the designated Installation’s live `gatewayImport.pilot`, not cached settings; off, mismatched or unavailable means stopped Agent, failed import and terminal cleanup.
+
+The API deletes staged archives per import on the earliest of refusal, expiry, abandonment or Apply completion, including failure. Compute deletes scratch at Job end. Neither waits for Pod removal.
 
 Authorized matching replay of a committed Apply returns the saved result even when disabled. It creates nothing. Preserve cleanup and authorized status reads.
 
@@ -28,7 +32,7 @@ Authorized matching replay of a committed Apply returns the saved result even wh
 
 1. **Refused:** Explain the reason. No provisioning work, Agent, Configuration or claim.
 2. **Interrupted:** Show retry status. Only incomplete work with live staging can restart cleanly. Lost staging ends incomplete work.
-3. **Terminal failure:** Report `failed-cleaning` and release the worker for authorized deletion. Remain pending on denial or uncertainty. Report `failed-clean` only after temporary Pods, Agent and original PVC are gone or confirmed absent.
+3. **Terminal failure:** Report `failed-cleaning` and release the worker for authorized deletion. Remain pending on denial or uncertainty. Report `failed-clean` only after verified per-import disposal and confirmed absence of the Agent and original PVC.
 4. **Incompatible:** Reject newer archives before Apply. Report later schema refusal and clean incomplete state.
 5. **Doctor failed:** No startup. Show retry or terminal cleanup.
 6. **First start failed:** Retain verified state. Recover startup without restoring again.
@@ -36,15 +40,17 @@ Authorized matching replay of a committed Apply returns the saved result even wh
 
 ## Acceptance checks
 
-The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and disposal. Only approved output reaches stock `local-path` storage with Delete reclamation.
+The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
 
-Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Show zero unauthorized bytes, cancellation during upload, no stale activation and authorized replay after disablement without duplication. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove a saved sign-in is omitted and the fresh client identity works with the new Source. Repeat on main.
+Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Show zero unauthorized bytes, cancellation during upload, no activation under disabled or unreadable live policy, and authorized replay after disablement without duplication. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove a saved sign-in is omitted and the fresh client identity works with the new Source. Repeat on main.
 
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Assign live activation checks and per-import disposal. Revises `7c3c61069799`.
 
 - 2027-01-01: Clarify idle rollout and authorized replay. Revises `4713dd0709d6`.
 

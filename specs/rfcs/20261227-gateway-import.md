@@ -23,8 +23,9 @@ Contributor recommendations for maintainer confirmation:
 - **Pilot:** Disposable k3d, [Embedded development mode](../../docs/reference/agents/deployment.md#development-mode), channels disabled. Require informed consent that tools acting on imported history and approved instructions can copy the dedicated model credential. Revoke it at the provider after the run.
 - **Intake:** Only a cluster administrator can opt in the designated Installation with the proposed Helm value `gatewayImport.pilot: true`. Default off. Namespace requests cannot enable it.
 - **Credentials:** Report provider profiles, channel tokens and device keys as “not carried”. A saved sign-in does not block import. Execution rules, stored approvals and grants do.
-- **Restore:** Use upstream OpenClaw, never direct database writes. Keep Apply disabled until a pinned image proves restore, version preflight, Doctor, credential omission and fresh SQLite client binding without history loss. The [current pin](../../deploy/runtime/openclaw-source.json) lacks [SQLite replacement support](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/infra/client-credential-migration.ts#L346-L396).
+- **Restore:** Use upstream OpenClaw, never direct database writes. Keep Apply disabled until the lifecycle rules below are documented and a pinned image proves restore, preflight, Doctor, credential omission and fresh SQLite binding without history loss. The [current pin](../../deploy/runtime/openclaw-source.json) lacks [SQLite replacement support](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/infra/client-credential-migration.ts#L346-L396).
 - **Storage:** Keep the archive, extraction and omitted secrets in memory-only upload staging. Only verified credential-free inputs reach separate memory scratch. Retain approved state on the Agent’s own Gateway claim.
+- **Disposal:** The API deletes each staged archive at the first of refusal, expiry, abandonment or Apply completion (success or failure). Compute deletes scratch when the restore Job ends. Pod removal is the backstop.
 - **Failure:** Never start partial state or overwrite a completed restore. Preserve completed state if first start fails.
 
 ## Installation admission
@@ -35,7 +36,7 @@ Disable by [Helm rollout](../../deploy/helm/openclaw-enterprise/templates/deploy
 
 Before new-work admission, reauthorize the original actor for the same Installation, Namespace and request. A matching committed Apply returns its recorded result regardless of pilot state. It creates nothing. Cleanup and authorized status remain available.
 
-At first activation even an outgoing worker must verify current Installation policy. Startup settings alone are insufficient. Disabled, stale or unknown policy prevents startup. Incomplete work that loses staging ends in cleanup. Preserve completed state.
+Immediately before first activation, the worker reads `gatewayImport.pilot` live from the designated Installation’s administrator-controlled policy, never its startup cache; if off, mismatched or unavailable, it keeps the Agent stopped, fails the import and starts terminal cleanup.
 
 ## Interface changes
 
@@ -55,7 +56,7 @@ PostgreSQL retains preview ownership, expiry, digests, opaque references and the
 
 ### Driver contracts
 
-Configuration recovery distinguishes owned writes from replacements. Kubernetes Compute rechecks the qualified image, credential omission, approvals and destination identity before restoring. Confirm cleanup of temporary copies on both database paths even without retry. Require matching durable and on-volume completion evidence before first start. Missing or uncertain evidence prevents startup. Reuse the original claim on redeploy.
+Configuration recovery distinguishes owned writes from replacements. Extend Kubernetes Compute provisioning to Embedded imports only for the pilot. Recheck the qualified image, credential omission, approvals and destination identity before restoring. Confirm cleanup of temporary copies on both database paths even without retry. Require matching durable and on-volume completion evidence before first start. Missing or uncertain evidence prevents startup. Reuse the original claim on redeploy.
 
 ## Simplifications
 
