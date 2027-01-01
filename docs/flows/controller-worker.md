@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-17
-last_updated_session: authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3
+updated: 2026-12-27
+last_updated_session: authoring-run/46925201-50aa-4acc-9ba4-122b3c698821
 ---
 
 # Controller Worker Flow
@@ -123,10 +123,10 @@ claim before processing and attempts `controller_work.claimed` independently.
 Audit failure cannot stop dispatch. Attempt IDs remain unique across refunds.
 Lease tokens stay private.
 
-If shutdown starts during `claim()`, the worker defers the unprocessed claim
-under its lease, restoring the attempt. Audited claims record `WORKER_STOPPING`
-without replacing reconciliation evidence. Lease recovery handles failed returns, interrupted processing and
-capped repository cleanup claims, which may not have incremented the count.
+On shutdown during `claim()`, `defer()` refunds the unused attempt. Audited
+claims record `WORKER_STOPPING` without replacing reconciliation evidence.
+Lease recovery handles interrupted work, failed returns and capped repository
+cleanup claims, which may spend no attempt.
 
 `health()` queries work and emits `worker.health`. `HEALTH_UNAVAILABLE` consumes
 no retries. [Progress probes](../reference/settings/operations.md#controller-worker-environment)
@@ -227,10 +227,14 @@ runtime credentials but cannot delete them fails permanently before binding or
 retirement. Compute retirement owns workload termination and Sandbox cleanup;
 the worker invokes neither independently.
 
-`withClaimHeartbeat()` renews before effects and every third of the lease. Lease
-loss, heartbeat failure or shutdown aborts Compute. Stale tokens cannot publish.
-Unanswered renewals cannot extend leases. In-flight requests can complete.
-Health updates do not delay renewal. Health failure does not prove lease loss.
+`withClaimHeartbeat()` renews before effects and every third of the lease.
+Only confirmed renewals count. Lease loss, heartbeat failure or shutdown
+aborts Compute. In-flight requests can finish. Health checks neither delay
+renewal nor prove lease loss.
+
+`PostgresWorkQueue` rechecks expiry on PostgreSQL's clock after locking the row.
+On expiry, `heartbeat()` returns `undefined`; `complete()`, `defer()` and `retry()`
+throw `WorkClaimLostError`. Stale tokens cannot publish.
 
 [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
 and [Docker](docker-compose-development.md) own infrastructure and Sandbox dispatch.
@@ -404,6 +408,7 @@ runtime on failure). So does a deployment whose predecessor stop yielded
   [stop](../../tests/integration/postgres-worker-agent-revision-stop.test.ts),
   [scoped dispatch](../../tests/integration/postgres-worker-agent-revision-dispatch-cases.ts),
   [claim audit](../../tests/integration/postgres-worker-audit.test.ts),
+  [queue leases](../../tests/integration/postgres-queue-lease-recovery-cases.ts),
   [stale-claim](../../tests/integration/postgres-worker-stale-claim.test.ts) and
   [Namespace locking](../../tests/integration/postgres-namespace-locking.test.ts)
   require PostgreSQL; none proves model execution.
@@ -432,6 +437,7 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-27 14:01: Recheck leases after locking. (authoring-run/46925201-50aa-4acc-9ba4-122b3c698821 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 - 2026-12-17 23:40: Clarify which repository grants require permission checks at dispatch. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 

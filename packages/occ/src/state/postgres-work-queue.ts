@@ -176,6 +176,20 @@ interface WorkRow {
 const CLAIM_AGE_SQL = (alias: string) =>
   `GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - ${alias}.created_at) * 1000)::double precision AS age_ms`;
 
+// UPDATE can test expiry before waiting for a lock. If the holder didn't change
+// the row, PostgreSQL need not retest it. Skip already expired claims, then
+// check the clock against the locked row before returning its key to UPDATE.
+const LIVE_CLAIM_KEY_SQL = `(
+  WITH locked_claim AS MATERIALIZED (
+    SELECT idempotency_key, lease_expires_at FROM occ.controller_work
+    WHERE idempotency_key = $1 AND state = 'claimed' AND claim_token = $2::uuid
+      AND lease_expires_at > clock_timestamp()
+    FOR NO KEY UPDATE
+  )
+  SELECT locked_claim.idempotency_key FROM locked_claim
+  WHERE locked_claim.lease_expires_at > clock_timestamp()
+)`;
+
 // Provisioning work always targets the Namespace. Capture its checkpoint owner in
 // the transition statement so a later checkpoint or deletion cannot retarget the event.
 const provisioningAuditAgentSql = (work: string) =>
@@ -1257,10 +1271,7 @@ export class PostgresWorkQueue {
       `UPDATE occ.controller_work AS work
        SET lease_expires_at = clock_timestamp() + $3::double precision * interval '1 millisecond',
            updated_at = clock_timestamp()
-       WHERE idempotency_key = $1
-         AND state = 'claimed'
-         AND claim_token = $2::uuid
-         AND lease_expires_at > clock_timestamp()
+       WHERE idempotency_key = ${LIVE_CLAIM_KEY_SQL}
        RETURNING work.*, ${CLAIM_AGE_SQL("work")}`,
       [claim.idempotencyKey, claim.claimToken, this.leaseDurationMs],
     );
@@ -1484,10 +1495,7 @@ export class PostgresWorkQueue {
              reason_code = $5::text,
              result_data = $6::jsonb,
              updated_at = clock_timestamp()
-         WHERE idempotency_key = $1
-           AND state = 'claimed'
-           AND claim_token = $2::uuid
-           AND lease_expires_at > clock_timestamp()
+         WHERE idempotency_key = ${LIVE_CLAIM_KEY_SQL}
          RETURNING *, ${provisioningAuditAgentSql("controller_work")}
        ), ${RECORD_PROGRESS_SQL}`,
       [
@@ -1577,10 +1585,7 @@ export class PostgresWorkQueue {
              claim_token = NULL,
              lease_expires_at = NULL,
              updated_at = clock_timestamp()
-         WHERE idempotency_key = $1
-           AND state = 'claimed'
-           AND claim_token = $2::uuid
-           AND lease_expires_at > clock_timestamp()
+         WHERE idempotency_key = ${LIVE_CLAIM_KEY_SQL}
          RETURNING *, ${provisioningAuditAgentSql("controller_work")}
        ), ${RECORD_DEFER_PROGRESS_SQL}`,
       [
@@ -1650,10 +1655,7 @@ export class PostgresWorkQueue {
              END,
              result_data = NULL,
              updated_at = clock_timestamp()
-         WHERE idempotency_key = $1
-           AND state = 'claimed'
-           AND claim_token = $2::uuid
-           AND lease_expires_at > clock_timestamp()
+         WHERE idempotency_key = ${LIVE_CLAIM_KEY_SQL}
          RETURNING *, ${provisioningAuditAgentSql("work")}
        ), ${transferRepositoryCleanupSql("false", "false")} ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${recordProgressCteSql()} SELECT transitioned.*, ${cleanupSuccessorsSql} AS cleanup_successors FROM transitioned`,

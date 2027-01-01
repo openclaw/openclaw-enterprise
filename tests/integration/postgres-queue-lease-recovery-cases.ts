@@ -11,6 +11,8 @@ import type {
   RecoverySummary,
 } from "../../packages/occ/src/state/postgres-work-queue.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import {
   deferWork,
   expireWorkLease,
@@ -63,6 +65,54 @@ async function completeExpected(queue: PostgresWorkQueue, idempotencyKeys: reado
     await queue.complete(claim);
   }
   assert.deepEqual([...pending], [], "The durable queue did not expose all expected work.");
+}
+
+// One unchanged row per writer: no competing update can force a predicate recheck.
+// Wait out one lease window for all writers, after proving they blocked with time left.
+async function withWorkLocks<T>(
+  pool: Pool,
+  keys: string[],
+  expire: boolean,
+  start: () => Promise<T>,
+) {
+  const holder = await pool.connect();
+  try {
+    await holder.query<never>("BEGIN");
+    const locked = await holder.query<{ pid: number }>(
+      `SELECT pg_backend_pid() AS pid FROM occ.controller_work
+       WHERE idempotency_key = ANY($1::text[]) AND state = 'claimed' FOR UPDATE`,
+      [keys],
+    );
+    assert.equal(locked.rowCount, keys.length);
+    const liveCount = async () => {
+      const result = await holder.query<{ live: number }>(
+        `SELECT count(*)::integer AS live FROM occ.controller_work
+         WHERE idempotency_key = ANY($1::text[]) AND lease_expires_at > clock_timestamp()`,
+        [keys],
+      );
+      return result.rows[0]?.live;
+    };
+
+    const pending = start();
+    try {
+      await waitForLockWaiter(pool, locked.rows[0]!.pid, "all queue writers", {
+        count: keys.length,
+        timeoutMs: 3_000,
+      });
+      assert.equal(await liveCount(), keys.length, "all leases must still be live when blocked");
+      if (expire) {
+        await waitUntil("all locked leases to expire", async () => (await liveCount()) === 0, {
+          intervalMs: 50,
+        });
+      }
+    } finally {
+      await holder.query<never>("ROLLBACK");
+      await pending; // Drain the writers even if the timing check failed.
+    }
+    return pending;
+  } finally {
+    holder.release(true);
+  }
 }
 
 export function registerQueueLeaseRecoveryCases() {
@@ -951,6 +1001,99 @@ export function registerQueueLeaseRecoveryCases() {
       );
     },
   );
+
+  for (const timing of ["before", "after"]) {
+    test(
+      `queue mutations wait for unchanged work rows released ${timing} lease expiry`,
+      requiresPostgres,
+      async (context) => {
+        const { pool, queue, createQueue, state, waitForAudit, WorkClaimLostError } =
+          await dependencies(context);
+        const { namespaceId, agents } = await createResources(pool, 4);
+        const keys: string[] = [];
+        for (const [index, agentId] of agents.entries()) {
+          const revisionId = await createQueueRevision(pool, namespaceId, agentId);
+          const key = `agent_revision:${revisionId}:reconcile`;
+          await queue.enqueue(revisionWork(namespaceId, key, agentId, revisionId, new Date(index)));
+          keys.push(key);
+        }
+
+        // Commit the claims before taking the locks. Only the late case waits out a lease.
+        const expire = timing === "after";
+        const claimer = createQueue({ leaseDurationMs: expire ? 3_000 : 30_000 });
+        const claims: ClaimedWork[] = [];
+        for (const key of keys) {
+          claims.push(await claimExpected(claimer, key));
+        }
+        const [renew, finish, pending, failed] = claims;
+        assert.ok(renew && finish && pending && failed);
+        const before = await queue.findWorkByKeys(keys);
+        const observed: string[] = [];
+        const writer = createQueue({
+          random: () => 0,
+          observeAudit(observation) {
+            observed.push(observation.reasonCode);
+            state.observeWorkAudit(observation);
+          },
+        });
+        const [heartbeat, ...settlements] = await withWorkLocks(pool, keys, expire, () =>
+          Promise.allSettled([
+            writer.heartbeat(renew),
+            writer.complete(finish),
+            writer.defer(pending, { code: "REVISION_PENDING" }),
+            writer.retry(failed, { code: "DEPENDENCY_UNAVAILABLE" }),
+          ]),
+        );
+        await waitForAudit();
+        assert.ok(heartbeat.status === "fulfilled");
+        if (expire) {
+          assert.ok(heartbeat.value === undefined, "heartbeat renewed an expired lease");
+          for (const result of settlements) {
+            assert.ok(result.status === "rejected" && result.reason instanceof WorkClaimLostError);
+          }
+          // Time alone changed. Only recovery may release the claims or record progress.
+          assert.deepEqual(observed, []);
+          for (const key of keys) {
+            assert.deepEqual(await queue.findWork(key), { ...before.get(key), leaseActive: false });
+            assert.equal(await queue.findWorkAttempt(key), undefined);
+            assert.deepEqual(await workEvidence(pool, key), []);
+          }
+          await queue.recoverStale();
+          for (const key of keys) {
+            assert.equal((await queue.findWorkAttempt(key))?.code, "LEASE_EXPIRED");
+          }
+          await completeExpected(queue, keys);
+          return;
+        }
+
+        // A lock wait alone must not cost the owner its renewal or settlement.
+        assert.ok(heartbeat.value && heartbeat.value.leaseExpiresAt > renew.leaseExpiresAt);
+        assert.equal(heartbeat.value.claimToken, renew.claimToken);
+        assert.deepEqual(
+          (await queue.findWork(renew.idempotencyKey))?.leaseExpiresAt,
+          heartbeat.value.leaseExpiresAt,
+        );
+        for (const result of settlements) {
+          assert.equal(result.status, "fulfilled");
+        }
+        assert.equal(observed.length, 3);
+        for (const [claim, status, attempts, code] of [
+          [finish, "succeeded", 1, "RECONCILE_SUCCEEDED"],
+          [pending, "queued", 0, "REVISION_PENDING"],
+          [failed, "queued", 1, "DEPENDENCY_UNAVAILABLE"],
+        ] as const) {
+          const work = await queue.findWork(claim.idempotencyKey);
+          assert.ok(work);
+          assert.equal(work.state, status);
+          assert.equal(work.attemptCount, attempts);
+          assert.equal((await queue.findWorkAttempt(claim.idempotencyKey))?.code, code);
+          assert.deepEqual(await workEvidence(pool, claim.idempotencyKey), [[code, null]]);
+        }
+        await queue.complete(heartbeat.value);
+        await completeExpected(queue, [pending.idempotencyKey, failed.idempotencyKey]);
+      },
+    );
+  }
 
   test(
     "a restarted queue recovers expired claims, fences old tokens, and persists exhausted failures",
