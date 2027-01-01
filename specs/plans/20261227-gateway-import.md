@@ -13,14 +13,14 @@ rfc: ../rfcs/20261227-gateway-import.md
 ## Landing order
 
 1. [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062): [pilot decisions](../rfcs/20261227-gateway-import.md#decisions).
-2. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102): consolidate the Console import page, API, PostgreSQL, preview, Apply, admission and provisioning. The service-key CLI preview from #9099 is not part of this chain. #9102 supersedes #9063, #9064, #9065, #9085, #9087, #9096, #9098, #9099 and #9110 for this chain. No separate landings.
+2. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102): deliver the Console import page and preview-bound Embedded handoff with the API, PostgreSQL, preview, Apply and admission changes. Revise #9102 to match this RFC before marking it ready. The service-key CLI preview from #9099 is not part of this chain. #9102 supersedes #9063, #9064, #9065, #9085, #9087, #9096, #9098, #9099 and #9110 for this chain. No separate landings.
 3. One bundled Kubernetes restore PR owns implementation details and installed proof. No image has qualified. Keep Apply disabled until the pinned image proves the [required capabilities](../rfcs/20261227-gateway-import.md#decisions).
 
 ## Pilot boundary
 
 The administrator sets `gatewayImport.pilot: true` only at installation. The setting is fixed until the administrator deletes the disposable Installation and its k3d cluster.
 
-Only the enabled pilot shows **Import Gateway**. Require Embedded consent and Namespace authority before upload. The human uploads, previews and confirms Apply in one Console session. Only that Principal can replay the request. No service-key handoff. The page submits Embedded guided provisioning with the selected static Credential Source and a qualified image. Kubernetes Compute advertises Embedded provisioning only for this path; **Create Agent** keeps its Dedicated-only provisioning and Embedded draft behavior.
+Only the enabled pilot shows **Import Gateway**. Require Embedded consent and Namespace authority before upload. The human uploads, previews and confirms Apply in one Console session. Only that Principal can replay the request. No service-key handoff. The page submits Embedded guided provisioning with the selected static Credential Source and a qualified image. OCC verifies the pilot is on and the named Console preview is unused, unexpired and owned by that human Principal, then atomically consumes it and queues provisioning with the verified import context that Kubernetes Compute requires on initial dispatch and retry. Embedded is not a general provisioning mode; ordinary **Create Agent** saves an Embedded draft without provisioning.
 
 Confirmation lists all effective chat readers, including Principals, Groups and Namespace-wide grants. Refuse Apply unless the current audience is known, unchanged and limited to the importing human. Check Group members and the configured creator binding without changing Installation policy.
 
@@ -51,6 +51,8 @@ Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Bind Embedded provisioning to the verified pilot preview and assign the handoff to #9102. Revises `73fc4165605b`.
 
 - 2027-01-01: Specify Console-only pilot import and confirm the destination audience. Revises `427a9ec8c403`.
 

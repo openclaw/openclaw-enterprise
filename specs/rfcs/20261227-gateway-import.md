@@ -57,7 +57,7 @@ PostgreSQL retains preview ownership, expiry, digests, opaque references and the
 
 ### Driver contracts
 
-Configuration recovery distinguishes owned writes from replacements. Kubernetes Compute advertises and accepts Embedded provisioning only for this pilot import path. Recheck the qualified image, credential omission, approvals and destination identity before restoring. Do not activate if the confirmed audience has changed. Confirm cleanup of temporary copies on both database paths even without retry. Require matching durable and on-volume completion evidence before first start. Missing or uncertain evidence prevents startup. Reuse the original claim on redeploy.
+Configuration recovery distinguishes owned writes from replacements. Kubernetes Compute does not advertise general Embedded provisioning: it requires the server-verified import context on first dispatch and retry, recorded when OCC guided provisioning verifies the enabled pilot and the same human Principal’s named, unused, unexpired Console preview and atomically consumes it with the provisioning request. Recheck the qualified image, credential omission, approvals and destination identity before restoring. Do not activate if the confirmed audience has changed. Confirm cleanup of temporary copies on both database paths even without retry. Require matching durable and on-volume completion evidence before first start. Missing or uncertain evidence prevents startup. Reuse the original claim on redeploy.
 
 ## Simplifications
 
