@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: "2026-12-22"
-last_updated_session: "authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0"
+updated: "2026-12-28"
+last_updated_session: "authoring-run/7751e99b-0fc8-4ed2-814a-d80d116c3fca"
 ---
 
 # Platform console request flow
@@ -131,8 +131,8 @@ into HTML. `importDevelopmentController` resolves Git `HEAD` and runs the engine
 directly for cancellation and timing. `renderShell` shows the commit in Debug mode.
 
 `console.mts:readDebugPreference` reads `oce.console.debug=true` from local storage,
-defaulting to off. `settingsView` saves it, clears retained views, and rebuilds
-the shell. Save failures show an error. `navigation.mts` removes the old query flag.
+defaulting to off. `settingsView` saves it and rebuilds the shell. Save failures
+show an error. `navigation.mts` removes the old query flag.
 
 `runtime-images.mts:renderRuntimeImages` allows three concurrent reads in the
 selected Namespace. `packages/occ/src/agent-runtime-observations.ts:AgentRuntimeObservations.getAgentRuntimeImages`
@@ -148,21 +148,25 @@ arrows visit visible names. Enter opens a nonempty query's sole match.
 
 `dom.mts:collectionSearch` clears and refocuses.
 
-On return to focused **Search Agents**, a 5xx without `Retry-After` hides rows
-and focuses **Retry**. Enter retries. Success restores focus and selection if
-account, route and query match and focus stayed put. Background success waits
-for a successful foreground check.
+When **Search Agents** has focus, a 5xx without `Retry-After` hides rows and
+focuses **Retry**. Enter retries. A successful foreground check restores focus
+and selection unless the account, route, query or focus changed.
+`forgetRetainedView` drops rows, not searches. Fresh **Agents** links use the
+Namespace draft's position or the last surviving visit. On temporary failure,
+`retainListDestination` keeps the destination without rows.
 
 `loadPage` reads `GET /api/auth/session`. Opening an Agent shows **Loading agent
 details…** and **Back to Agents**. Back cancels once. Refocus waits. Other Agent routes delay loading
 400 ms, other visits and Refresh 250 ms. Loading stays visible at least 300 ms.
 
-Retained views stay inert during rechecks. **Still checking…** appears after
-one second. Up to 16 views retain drafts and disclosures by route, Namespace
-and session. Changed reads, newly readable Namespaces and Refresh rebuild.
-Cancelled returns preserve views. Cancelled Refresh discards them.
-Discovery, passwords, mutations and pending or failed
-reads prevent reuse. Read-only POSTs permit it.
+Retained views stay inert during rechecks; **Still checking…** appears after
+one second. `console.mts:retainEntry` keeps up to 16 entries per document,
+scoped by route, Namespace and session. Writes and Debug mode changes call
+`invalidatePreviews` to drop controls but keep list searches, scroll positions
+and return targets.
+Changed reads, newly readable Namespaces and Refresh rebuild. Cancelled returns
+preserve views; cancelled Refresh discards them. Discovery, passwords and
+pending or failed reads prevent reuse. Read-only POSTs permit it.
 
 In unchanged drafts, Back and Forward can refocus **Configuration**,
 **Edit Configuration** or **Configuration JSON** unless you moved focus.
@@ -188,11 +192,20 @@ retains 403s. Reused deployment cells show **Reading deployment…** after 250 m
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
 
-Repeated Back restores the focused Agent. On Back or a tab-triggered rebuild, version
-focus waits in its original column. Enter does nothing during the read.
-`collection.mts:fillRevisionCell` focuses the same revision link or reveals the
-Agent name. A missing row returns focus to the heading
-(`console.mts:focusInShownView`). Moving focus or scrolling away takes precedence.
+`loadPage` drops previews on admission failure. Temporary failures preserve
+each visit's search. Restoration requires the same session, readable Namespace
+and fresh rows. Evicted visits start unfiltered. Reader movement cancels
+scroll and focus restoration.
+
+Namespace switches recall searches after eviction. `discardForward` removes
+discarded searches by position, even offline (`drafts.mts:namespacesWith`).
+**Retry**, **Refresh** and **Forward** resolve offline sidebar links by position
+after Namespace admission.
+
+Version focus waits in its column during Back or tab-triggered rebuilds; Enter
+does nothing until the read settles. `collection.mts:fillRevisionCell` focuses
+the same version link or Agent name. Missing rows focus the heading.
+Reader movement takes precedence.
 
 Changed users or session keys clear private state. Missing sessions
 [open sign-in](platform-console/sign-in-return.md).
@@ -388,24 +401,11 @@ gateway startup and file availability.
 
 ## Changelog
 
-- 2026-12-22 10:06: Trace browser appearance during startup. (authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0 - 195994586771382fe45f552c7574e384efa431cc)
-- 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
-- 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
-- 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
-- 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
-- 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
-- 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
-
-- 2026-12-04 23:33: Trace the single Credentials inventory and its Source requests. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
-
-- 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
-
-- 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
-- 2026-11-25 21:19: Blocked repository navigation. (authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c - 2fece6e5c56d39aa228648a166e4d4e6cbc664e9)
-- 2026-11-25 11:30: Trace Namespace Source discovery and write-only registration in Console. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
-
-- 2026-11-25 08:48: Trace runtime status on return to Logs. (authoring-run/dfe9b6d4-0759-4dc0-8ad6-0df4fe70c747 - 1238aef6d77aa4544bfabfd80215ef1ea7414f2d)
-
-- 2026-11-25 02:20: Trace failed replacement refresh. (authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12 - cdd3ab41242cce4734163c6edc4abe115fd90f83)
+- 2026-12-28 16:10: Recover offline links across history traversal. (authoring-run/7751e99b-0fc8-4ed2-814a-d80d116c3fca - 870475ad4b70b560ce7775ac68223fc9182eedfa)
+- 2026-12-28 15:56: Restore visits across temporary admission failures. (authoring-run/8e4f445d-403f-4d4a-8217-525495bf417c - c9536f0cb8d220ea5ff8b02fa77146146006b94d)
+- 2026-12-28 05:13: Separate list visits from stale previews. (authoring-run/308cec5f-df9d-4df2-9c90-817a24c1a7bd - 69bf630012b42ca4a1cfed8719512de061595559)
+- 2026-12-28 04:25: Recover the destination search after list errors. (authoring-run/0815b783-a0cd-4686-a560-338c13e86fb3 - 138f3a8b8b460d710d422cadd11a101c29d17781)
+- 2026-12-28 04:05: Keep searches across failed reloads. (authoring-run/dfe6c19c-706c-45f3-be40-cff3443ce83e - 78dcdf99bb6c35155c4724cf931c8be892722d6c)
+- 2026-12-28 03:48: Keep searches after failed rechecks. (authoring-run/4f782222-40ff-40a1-9ae5-21da1edffc37 - 7d8fb0a73dc75ade0d021fdc9768780088e462ed)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.

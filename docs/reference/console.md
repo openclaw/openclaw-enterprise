@@ -71,11 +71,11 @@ independently and holds the page until closed.
 
 **Clear search** refocuses Search; Scope remains.
 
-Click an Agent name or empty row for details. Version links and Stop or
-Delete buttons retain actions. In **Search Agents**, Enter opens its only
-match. Down Arrow focuses the first name. Up and Down browse, Enter opens, and
-Escape returns to search. Escape there clears it. Agent headers show
-**Agent details** until an authorized read supplies the name.
+Click an Agent name or row padding for details. Version links, Stop and Delete
+keep their actions. In **Search Agents**, Enter opens a sole match. Down Arrow
+focuses the first name. Up and Down browse. Enter opens. Escape returns to
+search; Escape there clears it. **Agent details** appears until an authorized
+read supplies the name.
 
 The Agents list hides **Create Agent** when Namespace permissions deny Agent
 `create`. It hides Stop or Delete when Agent permissions deny that action. If
@@ -84,10 +84,10 @@ and request ID, then checks permissions again. The control remains visible
 unless the check denies it. The Actions column appears when a displayed row
 has a control.
 
-When you return to **Search Agents**, a 5xx response without `Retry-After`
-hides rows and moves focus from search to **Retry**. Press Enter to retry.
-A successful foreground check restores focus and selection unless you changed
-accounts, pages, the query or focus. Background checks defer focus until then.
+A 5xx without `Retry-After` hides rows and moves focus from **Search Agents**
+to **Retry**. Enter retries. Failed reloads keep the visit's search.
+Foreground success restores focus and selection unless the account, page,
+query or focus changed.
 
 While a Namespace provisions, the Agents list checks every ten seconds. If the
 Namespace disappears, the Console removes Agent rows and row feedback, disables
@@ -96,13 +96,17 @@ status replaces empty-list messages. Submitted requests report acceptance, refus
 or unknown outcomes without Agent names, IDs or replay. Session expiry requires
 sign-in. Clearing search cannot restore rows.
 
-**Back to Agents** can restore your place. Retained views stay visible but
-inactive during rechecks. **Still checking…** appears after one second. A slow first visit
-to the list shows **Loading…**.
-**Refresh** reloads the page. Refocusing an unchanged page preserves edits,
-Slack searches, focus and the Namespace selection. On phones, focus in the
-open drawer moves to **Open navigation**. Views belong to one account, session,
-route and Namespace. Sign-out, session changes, exit or Backend denial clear them.
+**← Agents** recalls your search. Back and Forward restore separate visits.
+Writes and **Debug mode** changes rebuild rows. **Retry** and **Refresh**
+recheck access. Evicted visits start unfiltered. Movement cancels scroll and
+focus restoration. Missing rows focus the heading.
+
+Retained views stay visible but inactive. **Still checking…** appears after
+one second. Slow first visits show **Loading…**. **Refresh** reloads.
+Refocus preserves edits, Slack searches, focus and Namespace selection on
+unchanged pages. On phones, an open drawer returns focus to **Open navigation**.
+Sign-out, session changes, exit or Backend denial clear views scoped to one
+account, session, route and Namespace.
 
 A previously shown Configuration denial can leave Agent metadata visible after
 reload and refocus. Refocus still checks current access. If the read before a
@@ -130,10 +134,11 @@ its choices until access checks finish. Refocusing Agent details leaves it
 available. Switching cannot grant access. Agents and Namespaces explain
 how to get access.
 
-Switching Namespaces from an Agent hides its details and focuses the **Agents**
-heading. Focus can return to the row you last opened in the new Namespace,
-unless you moved focus or the row disappeared. Switching from Create also
-opens **Agents**. Global pages stay open, even without Namespace access.
+Switching Namespaces recalls the last Agents search unless its Forward branch
+was discarded. From an Agent, switching hides its details and focuses **Agents**.
+Focus can return to the last opened row unless you moved or it disappeared.
+Switching from Create opens **Agents** too. Global pages stay open without
+Namespace access.
 
 ## Inspect build and runtime images
 

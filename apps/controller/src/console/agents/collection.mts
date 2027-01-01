@@ -74,6 +74,8 @@ interface AgentListContext extends AgentNavigation {
   onResume?(resume: (returning?: AgentListContext["refocusLink"]) => void): void;
   /** A refocus recheck rebuilds this list (not Refresh or a navigation). */
   resumed?: boolean;
+  searchQuery: string;
+  listPosition(): number | null;
   refocusLink?: { key: string; href: string } | null;
   request(
     path: string,
@@ -268,10 +270,15 @@ export function renderAgentList(context: AgentListContext) {
     },
     resourceActionIcon("remove"),
   );
-  const savedSearch = context.drafts.get("agent-search");
-  search.value = typeof savedSearch === "string" ? savedSearch : "";
-  context.drafts.track("agent-search", () => search.value || undefined);
-  context.drafts.unsavedWhen("agent-search", () => false);
+  search.value = context.searchQuery;
+  // A reused list can belong to a new visit by the time it leaves the screen.
+  context.drafts.track("agent-search", () =>
+    search.value ? { query: search.value, position: context.listPosition() } : undefined,
+  );
+  // Discarding another visit can forget the shared draft while this list is detached.
+  const excludeSearchFromWarnings = () => context.drafts.unsavedWhen("agent-search", () => false);
+  excludeSearchFromWarnings();
+  context.onResume?.(excludeSearchFromWarnings);
   const keyHint = (key: string, label: string) =>
     element("span", {}, element("kbd", {}, key), " ", label);
   const browseHint = keyHint("↓", "Browse");

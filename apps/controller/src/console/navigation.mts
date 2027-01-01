@@ -43,6 +43,7 @@ export type RestoreHistory = (url: string, onReturn?: () => void) => void;
 interface NavigationOptions {
   getNamespaceId(): string | null;
   isLoggingOut(): boolean;
+  discardForward(position: number | null): void;
   loadPage(options: {
     fromNavigation: boolean;
     openingAgent?: boolean;
@@ -62,7 +63,12 @@ function canonicalUrl(href: string) {
   return url.href;
 }
 
-export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: NavigationOptions) {
+export function createNavigation({
+  getNamespaceId,
+  isLoggingOut,
+  discardForward,
+  loadPage,
+}: NavigationOptions) {
   // The initial entry is position zero. Keep the position on replaceState, including sign-in,
   // so a refused Back or Forward can return to its starting entry without rewriting history.
   let position: number | null = entryPosition() ?? 0;
@@ -212,6 +218,7 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     const next = (position ?? 0) + 1;
     position = Number.isSafeInteger(next) ? next : null;
     history.pushState({ consolePosition: position }, "", url);
+    discardForward(position);
   }
 
   function navigate(
@@ -286,6 +293,9 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
   }
 
   return {
+    get position() {
+      return position;
+    },
     traverse,
     replaceUrl,
     route,

@@ -74,6 +74,55 @@ deployment or clipboard permissions in a real browser profile.
 ## Return to Agents while the list refreshes
 
 1. Open **Pages / Agents / Row navigation** in its own tab. Tab to an Agent name and press Enter. Use browser Back, Forward, and Back again. Each Back should focus the name and show its row. Press Enter to reopen the Agent. Also check **← Agents**.
+
+   Search for `Research` and press Enter. Choose **Agents** in the sidebar. Replace
+   the query with `Documentation` and press Enter. Use the browser's Back menu to
+   return to **Research assistant**. Wait for the overview, then go Back once.
+   Check the query and press Enter without clicking. **Research assistant** must
+   reopen. Repeat with three Back steps, then two Forward steps. The second
+   visit must restore `Documentation` and focus **Documentation assistant**.
+
+   Alternate the two exact-name searches across 18 list/detail visits, using the
+   sidebar between visits. From the last detail, use the Back menu to reach the
+   first list. Its evicted query should be empty. Forward to the latest list
+   should restore its search; a new sidebar visit should reuse it.
+
+   **Row navigation** has two Agents. For scroll and delayed reads, run the
+   automated cases from the repository root with the Console browser prerequisites:
+
+   ```sh
+   node --test --test-name-pattern='Back restores each scrolled Agents visit|Slow Back restores the Agent row|Back to a scrolled Agents list' tests/browser/console-agents-list-return.test.ts
+   ```
+
+   The cases create 12 Agents at 1280 × 480. They check separate scroll positions
+   without row focus and hold list reads through the loading heading or Home.
+   Without input, the saved row and position return. Moving focus or pressing
+   Home takes precedence, including after the deployment cells finish loading.
+
+   Run the same file with `--test-name-pattern='restores the Agents visit'`.
+   The cases open **Team Agent 03**, then **Team Agent 09**, from separate
+   searches. Jump back three entries, or go back two and choose **Agents**
+   in the sidebar to replace Forward. If the list read fails, use **Retry**
+   or **Refresh**. Both routes should show only **Team Agent 03**. After
+   **Retry**, Enter should reopen the Agent. **Refresh** should keep focus.
+   A failed Namespace check offers **Retry**. In each case, rows must stay
+   hidden until the Console checks access and reads the list again.
+
+   Run `--test-name-pattern='A fresh Agents visit keeps'` against the same file.
+   The cases fail a foreground check, two further retries, or a toolbar **Refresh**.
+   Each opens **Plugins**, then **Agents**, from the last error. The second
+   search should return with fresh rows. Back and Forward should still restore
+   each visit's own search.
+
+   Run `--test-name-pattern='Back after Stop|Back after changing Debug mode|A new Agents visit replaces'`
+   on the same file. Back should restore the search with a new list. Check
+   **Stop requested** and the disabled Stop control, or the new diagnostics.
+   After an offline jump to the first detail, choose **Agents** from the
+   connection error after reconnecting. Only **Team Agent 03** should appear.
+
+   For a workspace Save, run `node --test --test-name-pattern='live workspace drafts survive navigation' tests/browser/console-workspace-editor.test.ts`.
+   After Save, **← Agents** should still show the `Workspace draft owner` search.
+
 2. Sign in to a development Controller with enough Agents to scroll. Filter the Agents list, use the arrow keys to reach a row below the fold, and press Enter. Enable a browser network throttling profile with 1,500 ms latency for the return.
 3. From the top of the Agent page, press browser Back. Leave the keyboard and pointer alone until the list returns. The inert detail must stay in place. When **Still checking…** appears, it must be visible without shifting the heading or reading position. The list must restore the filter and show the focused Agent row. Repeat after scrolling the detail to Configuration, at desktop and phone widths.
 4. Repeat the slow return and press Tab until **Namespace** has focus while the list read is pending. Let the unchanged list load. Namespace must remain focused and visible, and the next Tab must continue from it. Repeat with browser Back and **← Agents** at desktop and phone widths.

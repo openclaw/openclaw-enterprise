@@ -11,6 +11,7 @@ import {
 import type { DeploymentStatus } from "../../packages/occ/src/controller-work.ts";
 
 import {
+  asksBeforeUnload,
   persistedDeploymentError,
   fileBrowser,
   hasFocus,
@@ -22,6 +23,7 @@ import {
   waitForCondition,
 } from "./console-agents-browser-helpers.ts";
 
+import { confirmAgentAction } from "./console-action-helpers.ts";
 import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { fulfillPatchedJson } from "./console-patched-response.ts";
 import { refocus, refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
@@ -140,7 +142,15 @@ async function openTeamList(
     .waitFor();
   // Every row's deployment has landed, so the list is reusable when the reader leaves.
   await page.getByText(READING).first().waitFor({ state: "detached" });
-  return { fixture, namespace, agents, page };
+  // Two visits can have the same URL. Wait for the destination's own read.
+  const listRead = `**/namespaces/${namespace.id}/agents`;
+  const jumpToList = async (delta: number) => {
+    await Promise.all([
+      page.waitForRequest(listRead),
+      page.evaluate((by) => globalThis.history.go(by), delta),
+    ]);
+  };
+  return { fixture, namespace, agents, page, listRead, jumpToList };
 }
 
 // The text of each row's Latest deployment cell, by Agent name.
@@ -423,6 +433,743 @@ void test("A return rereads only the rows the search shows", async (t) => {
   assert.ok(await hasFocus(search));
   assert.equal(await clear.count(), 0);
   await name(first).waitFor();
+});
+
+// Open two searches at the same URL, separated by the first Agent's details.
+// The sidebar starts a new visit even though it reuses the first list.
+async function openSecondSearch(t: TestContext) {
+  const team = await openTeamList(t, "Team list visits");
+  const { agents, page } = team;
+  const first = required(agents[2]);
+  const second = required(agents[8]);
+  const listUrl = page.url();
+  const view = page.locator(settledView);
+  const search = view.getByRole("searchbox", { name: "Search Agents" });
+  const overview = view.getByRole("region", { name: "Agent state at a glance" });
+  const detailShown = async (agent: Agent) => {
+    await page.getByRole("heading", { name: agent.name, level: 1, exact: true }).waitFor();
+    await overview.waitFor();
+    assert.equal(new URL(page.url()).pathname, `/console/agents/${agent.id}`);
+  };
+  const listShown = async (agent: Agent, focused?: Locator) => {
+    const link = view.getByRole("link", { name: agent.name, exact: true });
+    await link.waitFor();
+    assert.equal(page.url(), listUrl);
+    assert.equal(await search.inputValue(), agent.name);
+    assert.equal(await view.locator(".agent-table tbody tr").count(), 1);
+    assert.ok(await hasFocus(focused ?? link), agent.name);
+  };
+  const filter = async (agent: Agent) => {
+    await search.fill(agent.name);
+    assert.equal(await view.locator(".agent-table tbody tr").count(), 1);
+  };
+  // Even after readmission, an invalidated table must not appear before fresh rows arrive.
+  const rebuildList = async (start: () => Promise<unknown>) => {
+    const fresh = await holdRequests(t, page, team.listRead, {
+      once: true,
+      method: "GET",
+      afterServer: true,
+    });
+    try {
+      await Promise.all([page.waitForRequest("**/namespaces"), start()]);
+      assert.equal((await fresh.requested)?.status(), 200);
+      assert.equal(await page.locator(".agent-table").count(), 0);
+    } finally {
+      fresh.release();
+    }
+    await search.waitFor();
+    assert.equal(await viewTag(page), null, "the old list was not remounted");
+  };
+  await tagView(page);
+  await filter(first);
+  await page.keyboard.press("Enter");
+  await detailShown(first);
+  await goBackToList(page, "Agents navigation");
+  await listShown(first);
+  assert.equal(await viewTag(page), "kept");
+  await filter(second);
+  return { ...team, first, second, listUrl, search, overview, detailShown, listShown, rebuildList };
+}
+
+async function openFilteredVisits(t: TestContext) {
+  const visits = await openSecondSearch(t);
+  await visits.page.keyboard.press("Enter");
+  await visits.detailShown(visits.second);
+  return visits;
+}
+
+function failVisitReads(page: Page, path: string, times = 1) {
+  return page.route(
+    path,
+    (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."))
+        : route.fallback(),
+    { times },
+  );
+}
+
+for (const { name, start, failures } of [
+  { name: "a failed recheck", start: refocus, failures: 1 },
+  { name: "a failed recheck and two failed retries", start: refocus, failures: 3 },
+  {
+    name: "a failed Refresh",
+    start: (page: Page) => page.getByRole("button", { name: "Refresh", exact: true }).click(),
+    failures: 1,
+  },
+]) {
+  void test(`A fresh Agents visit keeps the latest search after ${name}`, async (t) => {
+    const { page, search, first, second, listRead, jumpToList, listShown } =
+      await openSecondSearch(t);
+    const view = page.locator(settledView);
+    const retry = view.getByRole("button", { name: "Retry", exact: true });
+    await failVisitReads(page, listRead, failures);
+    for (let attempt = 0; attempt < failures; attempt++) {
+      // Each Retry replaces the previous error. Wait for the new read, not just the button.
+      const [response] = await Promise.all([
+        page.waitForResponse(listRead),
+        attempt === 0 ? start(page) : retry.click(),
+      ]);
+      assert.equal(response.status(), 503);
+      await retry.waitFor();
+      assert.equal(await page.locator(".agent-table").count(), 0);
+    }
+
+    // Leave the last error without discarding a Forward branch.
+    await page.getByRole("link", { name: "Plugins", exact: true }).click();
+    await view.getByRole("searchbox", { name: "Search plugins" }).waitFor();
+    await goBackToList(page, "Agents navigation");
+    await search.waitFor();
+    assert.equal(await viewTag(page), null, "the failed view was not reused");
+    assert.equal(await search.inputValue(), second.name);
+    const names = view.locator(".agent-table tbody tr td:first-child a");
+    assert.deepEqual(await names.allTextContents(), [second.name]);
+
+    await jumpToList(-4);
+    await listShown(first);
+    await jumpToList(2);
+    await search.waitFor();
+    assert.equal(await search.inputValue(), second.name);
+  });
+}
+
+void test("Enter after a Back menu jump opens the Agent from the earlier search", async (t) => {
+  const { page, first, search, overview, detailShown } = await openFilteredVisits(t);
+  await page.evaluate(() => globalThis.history.go(-2));
+  await detailShown(first);
+  await page.goBack();
+  await search.waitFor();
+
+  // Observe without focusing a locator: the regression actually opened the later Agent.
+  const query = await search.inputValue();
+  const focused = await page.locator(".agent-table a:focus").allTextContents();
+  await page.keyboard.press("Enter");
+  await overview.waitFor();
+  assert.equal(new URL(page.url()).pathname, `/console/agents/${first.id}`);
+  assert.equal(query, first.name);
+  assert.deepEqual(focused, [first.name]);
+});
+
+// A failed Namespace check clears every preview. A list error keeps the toolbar
+// available, so either control can recover the earlier or replacement visit.
+for (const [read, destination, controls] of [
+  ["Namespace access", -1, ["Retry"]],
+  ["Namespace access", -3, ["Retry"]],
+  ["the Agents list", -1, ["Retry"]],
+  ["the Agents list", -3, ["Retry", "Refresh"]],
+  ["the Agents list", "Agents navigation", ["Retry", "Refresh"]],
+] as const) {
+  const via = typeof destination === "number" ? `history.go(${destination})` : destination;
+  for (const control of controls) {
+    const title = `${control} restores the Agents visit after ${read} fails on ${via}`;
+    void test(title, async (t) => {
+      const { page, listRead, first, second, listShown, detailShown, rebuildList } =
+        await openFilteredVisits(t);
+      const agent = destination === -1 ? second : first;
+      if (destination === "Agents navigation") {
+        // Replace Forward from the first detail. Fail only the new list, not the jump.
+        await page.evaluate(() => globalThis.history.go(-2));
+        await detailShown(first);
+      }
+      const path = read === "Namespace access" ? "**/namespaces" : listRead;
+      await failVisitReads(page, path);
+      const [failure] = await Promise.all([
+        page.waitForResponse(path),
+        destination === "Agents navigation"
+          ? goBackToList(page, destination)
+          : page.evaluate((by) => globalThis.history.go(by), destination),
+      ]);
+      assert.equal(failure.status(), 503);
+      await page.getByRole("button", { name: "Retry", exact: true }).waitFor();
+      assert.equal(await page.locator(".agent-table").count(), 0);
+
+      const recover = page.getByRole("button", { name: control, exact: true });
+      await rebuildList(() => recover.click());
+      await listShown(agent, control === "Refresh" ? recover : undefined);
+      if (control === "Retry") {
+        await page.keyboard.press("Enter");
+        await detailShown(agent);
+      }
+    });
+  }
+}
+
+for (const path of ["**/auth/session", "**/namespaces"]) {
+  void test(`Retry after a failed ${path} keeps the earlier Agents visit too`, async (t) => {
+    const { page, first, second, listRead, listShown, rebuildList } = await openFilteredVisits(t);
+    await failVisitReads(page, path);
+    const [failure] = await Promise.all([
+      page.waitForResponse(path),
+      page.evaluate(() => globalThis.history.go(-1)),
+    ]);
+    assert.equal(failure.status(), 503);
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await retry.waitFor();
+    assert.equal(await page.locator(".agent-table").count(), 0);
+    await rebuildList(() => retry.click());
+    await listShown(second);
+    // The newly admitted second list can stay visible while the first one loads.
+    const earlier = await holdRequests(t, page, listRead, {
+      once: true,
+      method: "GET",
+      afterServer: true,
+    });
+    try {
+      await page.evaluate(() => globalThis.history.go(-2));
+      assert.equal((await earlier.requested)?.status(), 200);
+      assert.equal(await page.getByRole("link", { name: first.name, exact: true }).count(), 0);
+    } finally {
+      earlier.release();
+    }
+    await listShown(first);
+  });
+}
+
+for (const stepwise of [false, true]) {
+  const path = stepwise ? "through both searches" : "directly";
+  void test(`Forward ${path} restores the original offline Agents link`, async (t) => {
+    const { page, first, second, listShown, detailShown } = await openFilteredVisits(t);
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await page.context().setOffline(true);
+    try {
+      await page.getByRole("link", { name: "Plugins", exact: true }).click();
+      await retry.waitFor();
+      await Promise.all([
+        page.waitForEvent("requestfailed", (request) => request.url().endsWith("/auth/session")),
+        goBackToList(page, "Agents navigation"),
+      ]);
+      await retry.waitFor();
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await page.evaluate(() => globalThis.history.go(-5));
+    await listShown(first);
+    if (stepwise) {
+      await page.goForward();
+      await detailShown(first);
+      await page.goForward();
+      await listShown(second);
+      await page.goForward();
+      await detailShown(second);
+      await page.goForward();
+      await page.getByRole("heading", { name: "Plugins", level: 1, exact: true }).waitFor();
+      await page.goForward();
+    } else {
+      await page.evaluate(() => globalThis.history.go(5));
+    }
+    await listShown(second);
+  });
+}
+
+void test("Forward restores an Agents link interrupted before its first read settles", async (t) => {
+  const { page, second, listRead, listShown, detailShown, search } = await openFilteredVisits(t);
+  const pending = await holdRequests(t, page, listRead, {
+    once: true,
+    method: "GET",
+    afterServer: true,
+  });
+  try {
+    await goBackToList(page, "Agents navigation");
+    assert.equal((await pending.requested)?.status(), 200);
+    await page.goBack();
+    await detailShown(second);
+  } finally {
+    pending.release();
+  }
+  await page.goForward();
+  await search.waitFor();
+  await listShown(second);
+  await page.keyboard.press("Enter");
+  await detailShown(second);
+});
+
+for (const disconnected of [false, true]) {
+  const source = disconnected ? "offline" : "unavailable";
+  void test(`Forward restores an ${source} Agents link left before Retry`, async (t) => {
+    const { page, first, listShown, detailShown, rebuildList } = await openFilteredVisits(t);
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    if (disconnected) {
+      await page.context().setOffline(true);
+    }
+    try {
+      await page.evaluate(() => globalThis.history.go(-2));
+      if (disconnected) {
+        await retry.waitFor();
+        await Promise.all([
+          page.waitForEvent("requestfailed", (request) => request.url().endsWith("/auth/session")),
+          goBackToList(page, "Agents navigation"),
+        ]);
+      } else {
+        await detailShown(first);
+        await failVisitReads(page, "**/namespaces");
+        await goBackToList(page, "Agents navigation");
+      }
+      await retry.waitFor();
+      assert.equal(await page.locator(".agent-table").count(), 0);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await page.goBack();
+    await detailShown(first);
+    await rebuildList(() => page.goForward());
+    await listShown(first);
+  });
+}
+
+void test("Back from a failed admission restores scroll unless the reader moved", async (t) => {
+  const { page, listRead } = await openTeamList(t, "Agents admission scroll");
+  await page.setViewportSize({ width: 1280, height: 480 });
+  const list = page.locator(settledView).getByRole("table", { name: "Agents" });
+  const position = () => page.evaluate(() => globalThis.scrollY);
+  for (const move of [false, true]) {
+    await page.evaluate(() => globalThis.scrollTo(0, 385));
+    const top = await position();
+    assert.ok(top > 65);
+    await failVisitReads(page, "**/namespaces");
+    await page.getByRole("link", { name: "Plugins", exact: true }).click();
+    await page.getByRole("button", { name: "Retry", exact: true }).waitFor();
+    const read = await holdRequests(t, page, listRead, { once: true, method: "GET" });
+    try {
+      await page.goBack();
+      await read.requested;
+      assert.equal(await page.locator(".agent-table").count(), 0);
+      if (move) {
+        await page.keyboard.press("Home");
+      }
+    } finally {
+      read.release();
+    }
+    await list.waitFor();
+    assert.equal(await position(), move ? 0 : top);
+  }
+});
+
+for (const removed of [true, false]) {
+  const result = removed ? "without the row" : "with the row restored";
+  void test(`Back after an Agent refusal keeps the list search ${result}`, async (t) => {
+    const { page, namespace, first, second, listRead, listShown, search, rebuildList } =
+      await openFilteredVisits(t);
+    const detail = `**/namespaces/${namespace.id}/agents/${second.id}`;
+    await page.route(
+      detail,
+      (route) => route.fulfill(apiErrorResponse(403, "FORBIDDEN", GENERIC_DENIAL)),
+      { times: 1 },
+    );
+    const [refusal] = await Promise.all([
+      page.waitForResponse(detail),
+      page.getByRole("button", { name: "Refresh", exact: true }).click(),
+    ]);
+    assert.equal(refusal.status(), 403);
+    await page.getByText("Access denied", { exact: true }).waitFor();
+    if (removed) {
+      await page.route(
+        listRead,
+        (route) =>
+          fulfillPatchedJson(route, AgentListResponse, (body) => ({
+            ...body,
+            data: body.data.filter((agent) => agent.id !== second.id),
+          })),
+        { times: 1 },
+      );
+      await Promise.all([page.waitForResponse(listRead), page.goBack()]);
+      await search.waitFor();
+    } else {
+      await rebuildList(() => page.goBack());
+    }
+    assert.equal(await search.inputValue(), second.name);
+    if (removed) {
+      assert.equal(await page.getByRole("link", { name: second.name, exact: true }).count(), 0);
+      assert.ok(await hasFocus(page.locator(".content h1")));
+    } else {
+      await listShown(second);
+    }
+    await page.evaluate(() => globalThis.history.go(-2));
+    await listShown(first);
+  });
+}
+
+void test("Forward from a refused Backends page keeps both Agents searches", async (t) => {
+  const { page, namespace, agents, fixture, listRead } = await openTeamList(t, "Backends return");
+  const first = required(agents[2]);
+  const second = required(agents[8]);
+  const view = page.locator(settledView);
+  const search = view.getByRole("searchbox", { name: "Search Agents" });
+  await page.goto(`${fixture.origin}/console/backends?namespace=${namespace.id}`);
+  await view.getByText("openai-primary", { exact: true }).waitFor();
+  await goBackToList(page, "Agents navigation");
+  await search.fill(first.name);
+  await page.keyboard.press("Enter");
+  await view.getByRole("region", { name: "Agent state at a glance" }).waitFor();
+  await goBackToList(page, "Agents navigation");
+  await search.fill(second.name);
+  const path = "**/backends";
+  await page.route(
+    path,
+    (route) => route.fulfill(apiErrorResponse(403, "FORBIDDEN", GENERIC_DENIAL)),
+    { times: 1 },
+  );
+  const [response] = await Promise.all([
+    page.waitForResponse(path),
+    page.evaluate(() => globalThis.history.go(-3)),
+  ]);
+  assert.equal(response.status(), 403);
+  await page.getByText("Access denied", { exact: true }).waitFor();
+  const read = await holdRequests(t, page, listRead, { once: true, method: "GET" });
+  try {
+    await page.goForward();
+    await read.requested;
+    assert.equal(await page.locator(".agent-table").count(), 0);
+  } finally {
+    read.release();
+  }
+  await search.waitFor();
+  assert.equal(await search.inputValue(), first.name);
+  assert.ok(await hasFocus(view.getByRole("link", { name: first.name, exact: true })));
+  await Promise.all([
+    page.waitForResponse(listRead),
+    page.evaluate(() => globalThis.history.go(2)),
+  ]);
+  await view.getByRole("link", { name: second.name, exact: true }).waitFor();
+  assert.equal(await search.inputValue(), second.name);
+});
+
+void test("Back from a refused Credentials page keeps both Agents searches", async (t) => {
+  const { page, first, second, search, listShown, rebuildList } = await openSecondSearch(t);
+  const path = "**/credential-sources";
+  await page.route(
+    path,
+    (route) => route.fulfill(apiErrorResponse(403, "FORBIDDEN", GENERIC_DENIAL)),
+    { times: 1 },
+  );
+  const [response] = await Promise.all([
+    page.waitForResponse(path),
+    page.getByRole("link", { name: "Credentials", exact: true }).click(),
+  ]);
+  assert.equal(response.status(), 403);
+  await page.getByText("Access denied", { exact: true }).waitFor();
+  await rebuildList(() => page.goBack());
+  assert.equal(await search.inputValue(), second.name);
+  assert.deepEqual(await page.locator(".agent-table tbody tr td:first-child a").allTextContents(), [
+    second.name,
+  ]);
+  await page.evaluate(() => globalThis.history.go(-2));
+  await listShown(first);
+});
+
+void test("A fresh Agents link remembers a search cleared after Retry", async (t) => {
+  const { page, first, second, search, listShown, detailShown, rebuildList, agents } =
+    await openFilteredVisits(t);
+  await failVisitReads(page, "**/namespaces");
+  await page.evaluate(() => globalThis.history.go(-3));
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await retry.waitFor();
+  await rebuildList(() => retry.click());
+  await listShown(first);
+  await search.fill("");
+  await page.evaluate(() => globalThis.history.go(3));
+  await detailShown(second);
+  await goBackToList(page, "Agents navigation");
+  await search.waitFor();
+  assert.equal(await search.inputValue(), "");
+  assert.equal(await page.locator(".agent-table tbody tr").count(), agents.length);
+});
+
+void test("A fresh Agents link after Stop respects Home during the list read", async (t) => {
+  const { page, overview, second, listRead, search } = await openFilteredVisits(t);
+  await page.getByRole("button", { name: "Stop Agent", exact: true }).first().click();
+  await confirmAgentAction(page, "Stop this Agent?", "Stop");
+  await overview.getByText("Stop requested", { exact: true }).waitFor();
+  const pending = await holdRequests(t, page, listRead, { once: true, method: "GET" });
+  try {
+    await goBackToList(page, "Agents navigation");
+    await pending.requested;
+    await page.keyboard.press("Home");
+  } finally {
+    pending.release();
+  }
+  const row = page.locator(settledView).getByRole("link", { name: second.name, exact: true });
+  await row.waitFor();
+  assert.equal(await search.inputValue(), second.name);
+  assert.equal(await hasFocus(row), false);
+  assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+});
+
+void test("Back after Stop rebuilds the Agents list at the selected visit", async (t) => {
+  const { page, overview, first, second, rebuildList, listShown, jumpToList } =
+    await openFilteredVisits(t);
+  await page.getByRole("button", { name: "Stop Agent", exact: true }).first().click();
+  await confirmAgentAction(page, "Stop this Agent?", "Stop");
+  await overview.getByText("Stop requested", { exact: true }).waitFor();
+
+  // The search and focus return, but the previously enabled Stop control must not.
+  await rebuildList(() => page.goBack());
+  await listShown(second);
+  const table = page.locator(settledView).getByRole("table", { name: "Agents" });
+  await table.getByText("Stop requested", { exact: true }).waitFor();
+  const stop = table.getByRole("button", { name: `Stop ${second.name}`, exact: true });
+  assert.ok(await stop.isDisabled());
+  await jumpToList(-2);
+  await listShown(first);
+});
+
+void test("Back after changing Debug mode rebuilds the filtered Agents list", async (t) => {
+  const { page, second, search, rebuildList } = await openSecondSearch(t);
+  await page.locator(".account-toggle").click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  await page.getByRole("switch", { name: "Debug mode" }).check();
+  // Settings reads the same list for diagnostics. Wait for that read before holding Back.
+  const panel = page.getByRole("region", { name: "Build and runtime images" });
+  await panel.getByText(second.name, { exact: true }).waitFor({ state: "attached" });
+  await rebuildList(() => page.goBack());
+  assert.equal(await search.inputValue(), second.name);
+  const names = page.locator(settledView).locator(".agent-table tbody tr td:first-child a");
+  assert.deepEqual(await names.allTextContents(), [second.name]);
+  await panel.getByText(second.name, { exact: true }).waitFor({ state: "attached" });
+});
+
+void test("Back and Forward keep each Agents search and focused row through rechecks", async (t) => {
+  const {
+    fixture,
+    namespace,
+    agents,
+    page,
+    first,
+    second,
+    search,
+    detailShown,
+    listShown,
+    jumpToList,
+  } = await openFilteredVisits(t);
+  await page.goBack();
+  await listShown(second);
+  await page.goBack();
+  await detailShown(first);
+  await page.goBack();
+  await listShown(first);
+  await page.goForward();
+  await detailShown(first);
+
+  // Another Agent forces a rebuild. The latest search saved by the list we left
+  // is now the first query, not the one Forward should restore.
+  await fixture.createAgent(namespace.id, "Another", nativeValues("Another"));
+  await page.goForward();
+  await listShown(second);
+  assert.equal(await viewTag(page), null, "Forward rebuilt the changed list");
+  await tagView(page);
+  await refocusHeld(t, page);
+  await listShown(second);
+  assert.equal(await viewTag(page), "kept");
+
+  // Jump directly between the identical list URLs, without visiting the detail in between.
+  await page.evaluate(() => globalThis.history.go(-2));
+  await listShown(first);
+  // A second jump supersedes a pending foreground check. Its late result cannot take focus.
+  await refocusHeld(t, page, async () => {
+    await page.evaluate(() => globalThis.history.go(2));
+    await listShown(second);
+  });
+  await page.keyboard.press("Enter");
+  await detailShown(second);
+  // The interrupted visit must still have its own return target.
+  await page.evaluate(() => globalThis.history.go(-3));
+  await listShown(first);
+
+  // Exceed the 16-entry cache in this Namespace. An evicted visit must not
+  // inherit the last query, while a recent visit and fresh navigation still do.
+  for (let index = 0; index < 18; index += 1) {
+    const agent = required(agents[index % agents.length]);
+    await search.fill(agent.name);
+    await page.keyboard.press("Enter");
+    await detailShown(agent);
+    if (index < 17) {
+      await goBackToList(page, "Agents navigation");
+      await search.waitFor();
+      assert.equal(await search.inputValue(), agent.name);
+    }
+  }
+  const unfiltered = async () => {
+    await search.waitFor();
+    assert.equal(await search.inputValue(), "");
+    assert.equal(
+      await page.locator(settledView).locator(".agent-table tbody tr").count(),
+      AGENTS + 1,
+    );
+    assert.ok(await hasFocus(page.getByRole("heading", { name: "Agents", level: 1, exact: true })));
+    const url = page.url();
+    await page.keyboard.press("Enter");
+    assert.equal(page.url(), url, "Enter must not open another visit's Agent");
+  };
+  await jumpToList(-35);
+  await unfiltered();
+  await jumpToList(2);
+  await unfiltered();
+  await jumpToList(32);
+  const last = required(agents[5]);
+  await listShown(last);
+  await page.keyboard.press("Enter");
+  await detailShown(last);
+  await goBackToList(page, "Agents navigation");
+  await listShown(last);
+});
+
+void test("A new Agents visit replaces the discarded Forward search", async (t) => {
+  const { page, first, detailShown, listShown } = await openFilteredVisits(t);
+  await page.evaluate(() => globalThis.history.go(-2));
+  await detailShown(first);
+  await goBackToList(page, "Agents navigation");
+  await listShown(first);
+  await page.keyboard.press("Enter");
+  await detailShown(first);
+});
+
+for (const control of ["Retry", "Refresh"]) {
+  void test(`${control} remembers an Agents link followed before reconnecting`, async (t) => {
+    const { page, first, listShown, detailShown, rebuildList } = await openFilteredVisits(t);
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await page.context().setOffline(true);
+    try {
+      await page.evaluate(() => globalThis.history.go(-2));
+      await page.getByRole("heading", { name: "Could not reach OpenClaw Enterprise" }).waitFor();
+      await Promise.all([
+        page.waitForEvent("requestfailed", (request) => request.url().endsWith("/auth/session")),
+        goBackToList(page, "Agents navigation"),
+      ]);
+      await retry.waitFor();
+      assert.equal(await page.locator(".agent-table").count(), 0);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    const recover = page.getByRole("button", { name: control, exact: true });
+    await rebuildList(() => recover.click());
+    await listShown(first, control === "Refresh" ? recover : undefined);
+    if (control === "Retry") {
+      await page.keyboard.press("Enter");
+      await detailShown(first);
+    }
+  });
+}
+
+void test("A new Agents visit replaces the Forward search after an offline jump", async (t) => {
+  const { page, first, listShown, detailShown, rebuildList } = await openFilteredVisits(t);
+  await page.context().setOffline(true);
+  try {
+    await page.evaluate(() => globalThis.history.go(-2));
+    await page.getByRole("heading", { name: "Could not reach OpenClaw Enterprise" }).waitFor();
+    assert.doesNotMatch(await page.locator("body").innerText(), /Team Agent/);
+  } finally {
+    await page.context().setOffline(false);
+  }
+  // Replace Forward from the account-only shell, without retrying the detail first.
+  await rebuildList(() => goBackToList(page, "Agents navigation"));
+  await listShown(first);
+  await page.keyboard.press("Enter");
+  await detailShown(first);
+});
+
+// Eviction alone must not erase a Namespace's search. Replacing its Forward
+// branch must erase it both before and after eviction.
+for (const { cycles, fresh } of [
+  { cycles: 1, fresh: false },
+  { cycles: 18, fresh: false },
+  { cycles: 18, fresh: true },
+]) {
+  const title = fresh
+    ? "A fresh Namespace switch recalls the Agents search after the visit expires"
+    : `Agents drops a discarded Namespace search (list returns: ${cycles})`;
+  void test(title, async (t) => {
+    const { fixture, namespace } = await createReadyConsoleNamespace(t, "First team");
+    const other = await fixture.createNamespace("Other team", { ready: true });
+    const first = await fixture.createAgent(namespace.id, "First Agent", nativeValues("first"));
+    const discarded = await fixture.createAgent(namespace.id, "Discard me", nativeValues("later"));
+    const agent = await fixture.createAgent(other.id, "Other Agent", nativeValues("other"));
+    const { page } = await newPage(t, fixture, { browser });
+    await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
+    const view = page.locator(settledView);
+    const search = view.getByRole("searchbox", { name: "Search Agents" });
+    const names = view.locator(".agent-table tbody tr td:first-child a");
+    await openAgent(page, first);
+    await goBackToList(page, "Agents navigation");
+    await search.fill(discarded.name);
+    assert.deepEqual(await names.allTextContents(), [discarded.name]);
+    const selector = page.getByRole("combobox", { name: "Namespace", exact: true });
+    await selector.selectOption(other.id);
+    const otherLink = view.getByRole("link", { name: agent.name, exact: true });
+    await otherLink.waitFor();
+    await search.fill("Other");
+    for (let i = 0; i < cycles; i++) {
+      await openAgent(page, agent);
+      await goBackToList(page, "Agents navigation");
+    }
+    await otherLink.waitFor();
+    assert.equal(await search.inputValue(), "Other", "the current search survives reuse");
+    assert.equal(await asksBeforeUnload(page), false, "a search is not an unsaved edit");
+
+    if (fresh) {
+      await selector.selectOption(namespace.id);
+      await view.getByRole("link", { name: discarded.name, exact: true }).waitFor();
+      assert.equal(await search.inputValue(), discarded.name);
+      assert.deepEqual(await names.allTextContents(), [discarded.name]);
+      return;
+    }
+
+    // Skip both list visits and each detail/list pair. A new link now replaces
+    // the Forward branch starting at the original search's position.
+    await page.evaluate((delta) => globalThis.history.go(delta), -(2 + 2 * cycles));
+    await page.getByRole("heading", { name: first.name, level: 1, exact: true }).waitFor();
+    await view.getByRole("region", { name: "Agent state at a glance" }).waitFor();
+    await goBackToList(page, "Agents navigation");
+    await search.waitFor();
+    assert.equal(await search.inputValue(), "");
+    assert.deepEqual(await names.allTextContents(), [discarded.name, first.name]);
+  });
+}
+
+void test("Enter cannot open a different match when the earlier Agent is gone", async (t) => {
+  const { fixture, namespace, page, first, listUrl, search, detailShown } =
+    await openFilteredVisits(t);
+  await page.evaluate(() => globalThis.history.go(-2));
+  await detailShown(first);
+
+  // The rechecked list now has a different sole match for the original query.
+  const replacement = `${first.name} replacement`;
+  await fixture.createAgent(namespace.id, replacement, nativeValues(replacement));
+  await page.route(`**/namespaces/${namespace.id}/agents`, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.fallback();
+      return;
+    }
+    await fulfillPatchedJson(route, AgentListResponse, (body) => ({
+      ...body,
+      data: body.data.filter((item) => item.id !== first.id),
+    }));
+  });
+  await page.goBack();
+  await page.locator(settledView).getByRole("link", { name: replacement, exact: true }).waitFor();
+  assert.equal(await page.locator(settledView).locator(".agent-table tbody tr").count(), 1);
+  assert.equal(await search.inputValue(), first.name);
+  assert.ok(await hasFocus(page.getByRole("heading", { name: "Agents", level: 1, exact: true })));
+  await page.keyboard.press("Enter");
+  assert.equal(page.url(), listUrl);
 });
 
 // A row read in the page, by kind and Agent; null for any other request.
@@ -1128,11 +1875,63 @@ void test("A list held by a refocus while its rows wait to fill paints no earlie
   await page.getByText(READING).first().waitFor({ state: "detached" });
 });
 
+void test("Back restores each scrolled Agents visit without a focused row", async (t) => {
+  const { page, namespace } = await openTeamList(t, "Team scroll without a row");
+  await page.setViewportSize({ width: 1280, height: 480 });
+  const view = page.locator(settledView);
+  const list = view.getByRole("table", { name: "Agents" });
+  const plugins = page.getByRole("link", { name: "Plugins", exact: true });
+  const directory = view.getByRole("searchbox", { name: "Search plugins" });
+  const position = () => page.evaluate(() => globalThis.scrollY);
+  await page.evaluate(() => globalThis.scrollTo(0, 385));
+  const first = await position();
+  assert.ok(first > 65);
+  await tagView(page);
+  await plugins.click();
+  await directory.waitFor();
+  await page.goBack();
+  await list.waitFor();
+  assert.equal(await position(), first, "direct Back reuses the list");
+
+  // The next visit takes the original list node, so the earlier visit must
+  // rebuild. Focusing its heading must not scroll the reader to the top.
+  await plugins.click();
+  await directory.waitFor();
+  await goBackToList(page, "Agents navigation");
+  await list.waitFor();
+  assert.equal(await viewTag(page), "kept");
+  await page.evaluate(() => globalThis.scrollTo(0, 65));
+  assert.equal(await position(), 65);
+  await page.goBack();
+  await directory.waitFor();
+  await page.goBack();
+  await list.waitFor();
+  assert.equal(await viewTag(page), null);
+  assert.ok(await hasFocus(page.getByRole("heading", { name: "Agents", level: 1, exact: true })));
+  assert.equal(await position(), first);
+  await page.goForward();
+  await directory.waitFor();
+  await page.goForward();
+  await list.waitFor();
+  assert.equal(await position(), 65);
+
+  // A reader who scrolls to the top while Back checks the list has moved on.
+  const read = await holdRequests(t, page, `**/namespaces/${namespace.id}/agents`, { once: true });
+  await page.evaluate(() => globalThis.history.go(-2));
+  await read.requested;
+  await page.keyboard.press("Home");
+  await page.waitForFunction(() => globalThis.scrollY === 0);
+  read.release();
+  await list.waitFor();
+  assert.equal(await position(), 0);
+});
+
 // A retained view keeps the reader's place: from a list scrolled down, Back from the Agent it
 // opened lands where it was, not at the top. The last Agent is in view at full scroll, so opening
 // it scrolls nothing and the retained position is exactly the one measured.
-void test("Back to a scrolled Agents list restores its position and row focus after Forward", async (t) => {
-  const { agents, page } = await openTeamList(t, "Team scroll return");
+async function openScrolledAgent(t: TestContext) {
+  const team = await openTeamList(t, "Team scroll return");
+  const { agents, page } = team;
   const list = page.locator(settledView).getByRole("table", { name: "Agents" });
   const target = list.getByRole("link", { name: required(agents.at(-1)).name, exact: true });
   const detail = page.locator(settledView).getByRole("region", { name: "Agent state at a glance" });
@@ -1145,6 +1944,94 @@ void test("Back to a scrolled Agents list restores its position and row focus af
   assert.ok(scrolled > 0, "the list scrolls at this height");
   await target.press("Enter");
   await detail.waitFor();
+  return { ...team, list, target, detail, scrolled };
+}
+
+for (const cached of [true, false]) {
+  const direction = cached ? "Back to a cached list" : "Forward to a fresh link";
+  void test(`${direction} after interruption distinguishes native scroll from Home`, async (t) => {
+    const { page, listRead, detail, list, target, scrolled } = await openScrolledAgent(t);
+    const position = () => page.evaluate(() => globalThis.scrollY);
+    const showList = () => (cached ? page.goBack() : page.goForward());
+    const showDetail = async () => {
+      await (cached ? page.goForward() : page.goBack());
+      await detail.waitFor();
+    };
+    await page.evaluate(() => globalThis.scrollTo(0, 160));
+    const pending = await holdRequests(t, page, listRead, {
+      once: true,
+      method: "GET",
+      afterServer: true,
+    });
+    try {
+      await (cached ? showList() : goBackToList(page, "Agents navigation"));
+      assert.equal((await pending.requested)?.status(), 200);
+      await page.waitForFunction(() => globalThis.scrollY === 160);
+      await showDetail();
+    } finally {
+      pending.release();
+    }
+    for (const move of [false, true]) {
+      await page.evaluate(() => globalThis.scrollTo(0, 200));
+      assert.equal(await position(), 200);
+      const read = await holdRequests(t, page, listRead, { once: true, method: "GET" });
+      try {
+        await showList();
+        await read.requested;
+        if (move) {
+          await page.keyboard.press("Home");
+          await page.waitForFunction(() => globalThis.scrollY === 0);
+        }
+      } finally {
+        read.release();
+      }
+      await list.waitFor();
+      assert.equal(await hasFocus(target), !move);
+      assert.equal(await position(), move ? 0 : scrolled);
+      if (!move) {
+        await showDetail();
+      }
+    }
+  });
+}
+
+void test("Slow Back restores the Agent row after the loading heading takes focus", async (t) => {
+  const { page, listRead, list, target, detail, scrolled } = await openScrolledAgent(t);
+  const heading = page.getByRole("heading", { name: "Agents", level: 1, exact: true });
+  for (const move of [false, true]) {
+    await page.locator(".content h1").focus();
+    const read = await holdRequests(t, page, listRead, { once: true, method: "GET" });
+    await refocusHeld(t, page, async () => {
+      try {
+        await page.goBack();
+        await read.requested;
+        await page.getByRole("heading", { name: "Loading…", exact: true }).waitFor();
+        assert.ok(await hasFocus(heading));
+        if (move) {
+          // Going away and back is a reader choice, even with the same final heading.
+          const account = page.locator(".account-toggle");
+          await account.focus();
+          assert.ok(await hasFocus(account));
+          await heading.focus();
+          assert.ok(await hasFocus(heading));
+        }
+      } finally {
+        read.release();
+      }
+      await list.waitFor();
+    });
+    assert.equal(await page.evaluate(() => globalThis.scrollY), move ? 0 : scrolled);
+    assert.equal(await hasFocus(target), !move);
+    if (!move) {
+      await page.keyboard.press("Enter");
+      await detail.waitFor();
+    }
+  }
+});
+
+void test("Back to a scrolled Agents list restores its position and row focus after Forward", async (t) => {
+  const { namespace, agents, page, list, target, detail, scrolled, listRead, jumpToList } =
+    await openScrolledAgent(t);
   const detailUrl = page.url();
   await page.goBack();
   await list.waitFor();
@@ -1163,6 +2050,115 @@ void test("Back to a scrolled Agents list restores its position and row focus af
   await page.keyboard.press("Enter");
   await page.waitForURL(detailUrl);
   await detail.waitFor();
+
+  // Two visits share the same list node until the earlier visit rebuilds.
+  const second = list.getByRole("link", { name: required(agents.at(-2)).name, exact: true });
+  await goBackToList(page, "Agents navigation");
+  await list.waitFor();
+  await second.press("Enter");
+  await detail.waitFor();
+  await page.goBack();
+  await list.waitFor();
+  assert.ok(await hasFocus(second));
+  assert.equal(await page.evaluate(() => globalThis.scrollY), scrolled);
+  const jumpBack = async () => {
+    await jumpToList(-2);
+    await list.waitFor();
+    assert.ok(await hasFocus(target));
+    assert.equal(await page.evaluate(() => globalThis.scrollY), scrolled);
+    await list.getByText(READING).first().waitFor({ state: "detached" });
+  };
+  await jumpBack();
+
+  // Hold and answer the same GET. A separate hold that continues the request
+  // would bypass the changed response. Keep the name stable across rechecks.
+  const first = required(agents[0]);
+  let reply = { name: first.name, ready: Promise.resolve(), rows: Promise.resolve() };
+  // A deployment follows its revision read. Hold that first step with a single
+  // route across all returns, leaving the team's deployment handler in place.
+  const revisions = revisionsRead(namespace);
+  await page.route(revisions, async (route) => {
+    await reply.rows;
+    await route.fallback();
+  });
+  await page.route(listRead, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.fallback();
+      return;
+    }
+    const { name, ready } = reply;
+    await ready;
+    if (name === first.name) {
+      await route.fallback();
+      return;
+    }
+    await fulfillPatchedJson(route, AgentListResponse, (body) => ({
+      ...body,
+      data: body.data.map((item) => (item.id === first.id ? { ...item, name } : item)),
+    }));
+  });
+  const assertPlace = async (move: boolean) => {
+    assert.equal(await page.evaluate(() => globalThis.scrollY), move ? 0 : scrolled);
+    if (move) {
+      assert.equal(await list.locator(":focus").count(), 0, "no off-screen row takes focus");
+    } else {
+      assert.ok(await hasFocus(second), "an undisturbed return restores its link");
+    }
+  };
+
+  // A jump during a foreground check already rebuilds an unchanged list.
+  // Separately, change a non-target row on each ordinary return to force a rebuild.
+  for (const path of ["reuse", "refocus", "changed"] as const) {
+    for (const move of [false, true]) {
+      const suffix = move ? "B" : "A";
+      const name = path === "changed" ? `${first.name} ${suffix}` : first.name;
+      const expected = [{ name }, ...agents.slice(1)];
+      const pending = Object.fromEntries(expected.map((agent) => [agent.name, READING]));
+      const rows = Promise.withResolvers<void>();
+      const forward = async () => {
+        const gate = Promise.withResolvers<void>();
+        reply = { name, ready: gate.promise, rows: rows.promise };
+        try {
+          await jumpToList(2);
+          if (move) {
+            await page.keyboard.press("Home");
+            await page.waitForFunction(() => globalThis.scrollY === 0);
+          }
+        } finally {
+          gate.resolve();
+        }
+        await list.waitFor();
+      };
+      try {
+        await Promise.all([
+          page.waitForRequest(revisions),
+          path === "refocus" ? refocusHeld(t, page, forward) : forward(),
+        ]);
+        assert.equal(await viewTag(page), path === "reuse" ? "kept" : null);
+        assert.deepEqual(await deploymentCells(page), pending);
+        await assertPlace(move);
+
+        // Refocus starts a new set of row reads before the first set settles.
+        await Promise.all([page.waitForRequest(revisions), refocusHeld(t, page)]);
+        assert.deepEqual(await deploymentCells(page), pending);
+      } finally {
+        rows.resolve();
+      }
+      await list.getByText(READING).first().waitFor({ state: "detached" });
+      await assertCompletedDeployments(page, expected);
+      await assertPlace(move);
+      if (move) {
+        const url = page.url();
+        await page.keyboard.press("Enter");
+        assert.equal(page.url(), url);
+        // Set up the next independent return only after checking the untouched focus.
+        await page.evaluate((y) => globalThis.scrollTo(0, y), scrolled);
+        await second.focus();
+      }
+      await tagView(page);
+      await jumpBack();
+    }
+  }
 });
 
 // A list left again before its rows' rereads land is reused on the next return too: rows read
