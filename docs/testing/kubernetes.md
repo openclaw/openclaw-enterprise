@@ -329,6 +329,8 @@ session expiry. Its combined QA journey adds real Keycloak sign-in. See
 cleanup, and proof boundaries. These tests do not qualify automatic account
 enrollment, Git, or OpenShell.
 
+The embedded browser case also checks [synthetic Gateway restore](../../specs/plans/20261227-gateway-import.md#fixture).
+
 ## Production TUI tests
 
 This Helm test exercises production API and native TUI revision cutover with a real

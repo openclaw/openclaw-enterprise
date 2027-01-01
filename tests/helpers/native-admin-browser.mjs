@@ -36,6 +36,7 @@ import {
 } from "../helpers/harness-topology-k3d-real.mjs";
 
 import { createNativeIngressTransport } from "./native-admin-ingress-transport.ts";
+import { checkRefusedRestores, restoreBeforeGateway } from "./gateway-restore.mjs";
 
 // Keep review media separate from the private ingress key and certificate.
 async function nativeMediaDirectory(scenario) {
@@ -44,9 +45,9 @@ async function nativeMediaDirectory(scenario) {
   return mkdtemp(join(root, scenario + "-"));
 }
 
-async function recordNativeChatTurn(page, marker, frames, media, clip) {
+async function recordNativeChatTurn(page, marker, frames, media, clip, existing) {
   if (!process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR) {
-    return submitChatTurnWithAssistantProof(page, marker, frames, waitFor);
+    return submitChatTurnWithAssistantProof(page, marker, frames, waitFor, undefined, existing);
   }
   let recording;
   let stopping;
@@ -58,22 +59,29 @@ async function recordNativeChatTurn(page, marker, frames, media, clip) {
   };
   let result;
   try {
-    result = await submitChatTurnWithAssistantProof(page, marker, frames, waitFor, async () => {
-      // The helper has navigated away from settings. Start only on the synthetic
-      // chat composer, after authentication; never record login or raw config.
-      await waitForStockUi(page);
-      await page.locator(".agent-chat__composer-combobox > textarea").first().waitFor();
-      recording = await page.screencast.start({
-        path: join(media, clip + ".webm"),
-        size: page.viewportSize(),
-      });
-      // Bound review footage without shortening the real model-turn deadline.
-      timer = setTimeout(() => {
-        void stop().catch(() => {
-          // finishRecording awaits the same promise when the turn settles.
+    result = await submitChatTurnWithAssistantProof(
+      page,
+      marker,
+      frames,
+      waitFor,
+      async () => {
+        // The helper has navigated away from settings. Start only on the synthetic
+        // chat composer, after authentication; never record login or raw config.
+        await waitForStockUi(page);
+        await page.locator(".agent-chat__composer-combobox > textarea").first().waitFor();
+        recording = await page.screencast.start({
+          path: join(media, clip + ".webm"),
+          size: page.viewportSize(),
         });
-      }, 60_000);
-    });
+        // Bound review footage without shortening the real model-turn deadline.
+        timer = setTimeout(() => {
+          void stop().catch(() => {
+            // finishRecording awaits the same promise when the turn settles.
+          });
+        }, 60_000);
+      },
+      existing,
+    );
   } catch (error) {
     try {
       await finishRecording();
@@ -1884,6 +1892,138 @@ export async function runNativeAdminScenario(context) {
   context.diagnostic(
     "Native admin browser proof loaded stock assets, opened a deep link, established a WebSocket, sent a real chat turn, made/reverted a native config edit with managed mode off, restored OCE config and rejected a native config write after managed mode was re-enabled, denied a sibling host, preserved a workspace file across OCE stop/redeploy, wrote human connect/close audit evidence, reconnected to the current redeployed revision, and showed the earlier assistant reply in the automatically reconnected chat before reloading after Gateway Pod replacement.",
   );
+}
+
+// Run inventory commands inside the target. The browser runner receives only a
+// pass/fail result, never configuration, stored identities or provider data.
+async function checkRestoredGateway(topology, pod, selected) {
+  await kubectl(
+    "exec",
+    pod.metadata.name,
+    "-n",
+    topology.gatewayPlacement,
+    "--",
+    "node",
+    "-e",
+    `const {spawnSync}=require('node:child_process');
+  const fs=require('node:fs');
+  const {createHash}=require('node:crypto');
+  function read(args){
+    const r=spawnSync(process.execPath,['/app/openclaw.mjs',...args,'--json'],{encoding:'utf8',timeout:60000});
+    if(r.status!==0)throw new Error('OpenClaw inventory failed: '+args[0]);
+    try{return JSON.parse(r.stdout)}catch{throw new Error('Invalid inventory result')}
+  }
+  for(const scope of [[],['--agent','main']]){
+    if(read(['models','auth','list',...scope]).profiles.length!==0)throw new Error('unexpected model sign-in');
+  }
+  if(read(['secrets','store','list']).length!==0||Object.keys(read(['channels','list']).chat).length!==0)throw new Error('restored secret or channel');
+  const path='/home/node/.openclaw/workspace/';
+  if(fs.existsSync(path+'not-selected.txt')||createHash('sha256').update(fs.readFileSync(path+'USER.md')).digest('hex')!==process.argv[1])throw new Error('workspace selection changed');
+  `,
+    selected,
+  );
+}
+
+export async function runRestoreScenario(context) {
+  const artifacts = await mkdtemp(join(tmpdir(), "openclaw-restore-"));
+  const media = await nativeMediaDirectory("native-restore");
+  const nativeDomain = process.env.OCC_TEST_NATIVE_ADMIN_DOMAIN ?? "native.example.test";
+  const ingress = await createNativeIngress(context, { artifacts, nativeDomain });
+  let restored;
+  let fixture;
+  const topology = await arrangeProductionTopology(context, "embedded", undefined, {
+    publicOrigin: ingress.origin,
+    gatewayPassword: true,
+    nativeAdmin: { enabled: true, domain: nativeDomain },
+    nativeOptions: { controlUi: { enabled: true } },
+    workspaceGateway: true,
+    includeApprovedClient: false,
+    restoreFixture: async (options) => {
+      fixture = options;
+      restored = await restoreBeforeGateway(options);
+    },
+  });
+  assert.ok(restored);
+  await checkRestoredGateway(topology, topology.gatewayPod, restored.selected);
+  context.diagnostic(
+    "Restored synthetic archive " + restored.archive + " with " + restored.version,
+  );
+  ingress.setUpstream(topology.controllerUrl);
+  const status = await nativeAdminStatus(topology);
+  assert.equal(status.status, "available");
+  const browser = await launchBrowser(context, ingress);
+  const page = await browser.newPage();
+  await page.goto(new URL(agentDetailPath(topology), ingress.origin).href);
+  await login(page, topology.credentials);
+  await page.getByRole("heading", { name: topology.agent.name }).waitFor();
+  const chat = await openNativeAdminConsole(page, status.origin);
+  const frames = [];
+  chat.on("websocket", (socket) =>
+    socket.on("framereceived", (frame) => frames.push({ ...frame, socket })),
+  );
+  const previous = restored.sessions[0];
+  const marker = "restore-reply-" + randomUUID();
+  await recordNativeChatTurn(chat, marker, frames, media, "restored-session", previous);
+  const transcript = chat.getByRole("log");
+  await transcript.getByText(marker, { exact: true }).waitFor({ timeout: 60000 });
+  await assertNoNativeCredentialLeak(chat, [
+    topology.gatewayPassword,
+    topology.workspaceGateway.apiKey,
+    process.env.OPENAI_API_KEY,
+  ]);
+  await chat.screenshot({ path: join(media, "restored-session.png"), fullPage: true });
+  const old = topology.gatewayPod.metadata;
+  await kubectl(
+    "delete",
+    "pod",
+    old.name,
+    "-n",
+    topology.gatewayPlacement,
+    "--wait=true",
+    "--timeout=120s",
+  );
+  const replacement = await waitForReadyGatewayPod(topology, topology.revision.id, old.uid);
+  assert.notEqual(replacement.metadata.uid, old.uid);
+  await checkRestoredGateway(topology, replacement, restored.selected);
+  await chat.reload({ waitUntil: "domcontentloaded" });
+  await waitForStockUi(chat);
+  for (const text of [previous.message, marker]) {
+    await transcript.getByText(text, { exact: true }).waitFor({ timeout: 60000 });
+  }
+  for (const { key, message } of restored.sessions) {
+    const { response } = await nativeRpc(chat, "chat.history", { sessionKey: key, limit: 100 });
+    assert.equal(response.ok, true);
+    assert.ok(
+      response.payload.messages.some((item) => JSON.stringify(item.content).includes(message)),
+    );
+    if (key === previous.key) {
+      assert.ok(
+        response.payload.messages.some(
+          (item) => item.role === "assistant" && JSON.stringify(item.content).includes(marker),
+        ),
+      );
+    }
+  }
+  context.diagnostic(
+    "Restored sessions and model reply retained after Gateway replacement. Browser proof: " + media,
+  );
+  // A new revision must use the completed claim, not ask the (now deleted)
+  // backup fixture to run again. The earlier model reply is not in the archive.
+  const agentPath = "/namespaces/" + topology.namespaceId + "/agents/" + topology.agent.id;
+  const recovery = await topology.adminRequest("POST", agentPath + "/deploy", {
+    development: true,
+  });
+  assert.equal(recovery.status, 202);
+  assert.notEqual(recovery.data.id, topology.revision.id);
+  await waitFor("same-Configuration Gateway recovery", async () => {
+    const current = await topology.adminRequest("GET", agentPath);
+    return current.data?.activeRevisionId === recovery.data.id;
+  });
+  await waitForReadyGatewayPod(topology, recovery.data.id, replacement.metadata.uid);
+  await chat.reload({ waitUntil: "domcontentloaded" });
+  await waitForStockUi(chat);
+  await transcript.getByText(marker, { exact: true }).waitFor({ timeout: 60000 });
+  await checkRefusedRestores(fixture);
 }
 
 // Sharing is independently useful on the supported embedded topology. Keep the

@@ -22,7 +22,11 @@ import { join } from "node:path";
 import { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
+import {
+  ConfigurationValidationError,
+  renderPresetTemplate,
+  requireConfiguration,
+} from "../../packages/contracts/src/index.ts";
 import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
 import {
   authenticatedHeaders,
@@ -553,6 +557,7 @@ async function startInClusterControllers(
     installationSecretNamespace,
     workerOptions,
     workspaceGateway,
+    restoreFixture,
   },
 ) {
   const databaseServiceName = "occ-test-postgres";
@@ -598,6 +603,26 @@ async function startInClusterControllers(
       workerOptions,
       workspaceGateway,
     });
+  if (restoreFixture) {
+    const worker = manifests.items.find(
+      (item) => item.metadata.name === workerName && item.kind === "Deployment",
+    );
+    const spec = worker.spec.template.spec;
+    const entry = "restore-worker.mjs";
+    const mount = "apps/controller/src/" + entry;
+    const probe = manifests.items.find(
+      (item) => item.metadata.name === probeConfigMap && item.kind === "ConfigMap",
+    );
+    probe.data[entry] = await readFile("tests/fixtures/gateway-routing/" + entry, "utf8");
+    spec.volumes.push({ name: "restore-entry", configMap: { name: probeConfigMap } });
+    spec.containers[0].volumeMounts.push({
+      name: "restore-entry",
+      mountPath: "/app/" + mount,
+      subPath: entry,
+      readOnly: true,
+    });
+    spec.containers[0].args = [mount];
+  }
   if (oidc !== undefined) {
     await configureInClusterOidc({
       oidc,
@@ -1369,7 +1394,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     { loadInstallationConfiguration },
     { composeProduction },
     { createControllerWorker },
-    { kubernetesNamespaceName },
+    { kubernetesNamespaceName, KubernetesComputeDriver },
   ] = await Promise.all([
     import("pg"),
     import("../../packages/occ/src/index.ts"),
@@ -1422,6 +1447,15 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
           ...(managedChannelEgress === undefined ? {} : { channelEgress: managedChannelEgress }),
         },
   );
+  if (options.restoreFixture) {
+    // The test worker adds its hook in code, never by changing accepted configuration.
+    const compute = workerConfiguration.drivers.compute.configuration;
+    requireConfiguration(KubernetesComputeDriver, compute);
+    assert.throws(
+      () => requireConfiguration(KubernetesComputeDriver, { ...compute, restoreSource: {} }),
+      ConfigurationValidationError,
+    );
+  }
   workerConfiguration.drivers.token_service = { id: "occ", configuration: {} };
   // Cases share an Installation, so keep its policy after the Default user case
   // creates durable Owner bindings. Kubernetes cleanup does not remove those grants.
@@ -1678,6 +1712,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       installationSecretNamespace,
       workerOptions,
       workspaceGateway,
+      restoreFixture: options.restoreFixture,
     });
     inClusterWorker = controllerApi.worker;
     restartInClusterApi = controllerApi.restart;
@@ -2143,10 +2178,20 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     agent = await request("POST", `/namespaces/${namespaceId}/agents`, {
       ...launch.agent,
       configurationId: configuration.data.id,
+      ...(options.restoreFixture
+        ? { nativeAdmin: true, expectedConfigurationGeneration: configuration.data.generation }
+        : {}),
     });
     assert.equal(agent.status, 201, JSON.stringify(agent.error));
     assert.deepEqual(agent.data.harnessAuth, launch.agent.harnessAuth);
     assert.deepEqual(agent.data.credentialSources, launch.agent.credentialSources);
+    if (options.restoreFixture) {
+      configuration = await request(
+        "GET",
+        "/namespaces/" + namespaceId + "/configurations/" + configuration.data.id,
+      );
+      assert.equal(configuration.status, 200);
+    }
     await assertPresetIndependent(configuration);
     const provisionedGatewayPassword = await provisionAgentTransportSecret(
       directory,
@@ -2167,10 +2212,38 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     // ServicePrincipal's operate grants. A deploy by a caller who cannot operate a source writes
     // none and is refused; tests/integration/postgres-default-users.test.ts covers that refusal.
 
-    deployed = await request("POST", `/namespaces/${namespaceId}/agents/${agent.data.id}/deploy`, {
-      development: true,
-    });
-    assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
+    if (options.restoreFixture) {
+      assert.equal(mode, "embedded");
+      assert.ok(inClusterWorker);
+      const path = "/namespaces/" + namespaceId + "/agents/" + agent.data.id;
+      const receipt = await request("POST", path + "/deploy-first", {
+        key: randomUUID(),
+        development: true,
+        expectedConfigurationId: configuration.data.id,
+        expectedGeneration: configuration.data.generation,
+      });
+      assert.equal(receipt.status, 202, JSON.stringify(receipt.error));
+      const revisionId = receipt.data.revisionId;
+      await options.restoreFixture({
+        kubectl,
+        applyManifest,
+        resource,
+        resources,
+        waitFor,
+        namespace: gatewayPlacement,
+        image: gatewayImage,
+        agentId: agent.data.id,
+      });
+      deployed = await request("GET", path + "/revisions/" + revisionId);
+      assert.equal(deployed.status, 200);
+    } else {
+      deployed = await request(
+        "POST",
+        "/namespaces/" + namespaceId + "/agents/" + agent.data.id + "/deploy",
+        { development: true },
+      );
+      assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
+    }
   }
   secretApi = { ...secretApi, configuration: configuration.data };
   const persistedAgent = await storedAgent(observerPool, namespaceId, agent.data.id);
