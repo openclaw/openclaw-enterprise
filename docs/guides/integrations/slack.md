@@ -77,7 +77,13 @@ Verify both routes:
 
 A directory `503` can mean the OCC listener or Slack is unavailable. An absent
 managed route makes credential validation return a configuration conflict.
-Repair the fleet and retry; entering exact IDs does not verify directory access.
+Repair the fleet if necessary. If a later page fails temporarily, you can still
+select a match from any page already loaded. Choose **Next page** on the last
+available page to retry. If the Console says the Slack directory page is no
+longer available, press Enter to restart the search. If the text is an exact
+ID, Enter adds it instead. Press Escape, then the Down arrow to search for
+that text without adding it.
+Entering exact IDs does not verify directory access.
 A missing-scope error requires updating the Slack app's scopes. No new
 channel-enabled Gateway starts until its own listener and network grants are installed.
 

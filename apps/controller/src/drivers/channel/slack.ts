@@ -202,6 +202,7 @@ export class SlackChannelDriver implements ChannelDriver {
     session: SlackSession,
     method: SlackMethod,
     parameters = new URLSearchParams(),
+    usesCallerCursor = false,
   ): Promise<SlackRecord> {
     const url = new URL(method, SLACK_API);
     url.search = parameters.toString();
@@ -245,6 +246,11 @@ export class SlackChannelDriver implements ChannelDriver {
       }
       if (body.error === "ratelimited") {
         throw new ChannelDirectoryError("rate_limited");
+      }
+      if (body.error === "invalid_cursor" && usesCallerCursor) {
+        throw new ChannelDirectoryError("invalid_request", [
+          { path: "/cursor", code: "INVALID_VALUE" },
+        ]);
       }
       throw new ChannelDirectoryError("unavailable");
     }
@@ -318,7 +324,9 @@ export class SlackChannelDriver implements ChannelDriver {
         parameters.set("types", "public_channel,private_channel");
         parameters.set("exclude_archived", "true");
       }
-      const reply = await this.call(session, method, parameters);
+      // Later cursors came from Slack, even if Slack repeated the caller's cursor text.
+      const usesCallerCursor = page === 0 && Boolean(cursor);
+      const reply = await this.call(session, method, parameters, usesCallerCursor);
       const entries = reply[input.kind === "users" ? "members" : "channels"];
       if (!Array.isArray(entries)) {
         throw new ChannelDirectoryError("invalid_response");

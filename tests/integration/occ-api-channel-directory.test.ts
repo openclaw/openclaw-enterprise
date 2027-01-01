@@ -107,15 +107,23 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
     "xoxb-directory-fixture",
   );
   let terminalCursor: null | number = null;
+  const listCursors: (string | null)[] = [];
+  const listReplies: Response[] = [];
   const driver = new SlackChannelDriver(async (url) => {
     const request = new URL(url instanceof Request ? url.url : url);
     if (request.pathname === "/api/auth.test") {
       return Response.json({ ok: true, bot_id: "BFIXTURE", team_id: "TWORKSPACE" });
     }
     assert.equal(request.pathname, "/api/conversations.list");
-    const secondPage = request.searchParams.has("cursor");
+    const cursor = request.searchParams.get("cursor");
+    listCursors.push(cursor);
+    const reply = listReplies.shift();
+    if (reply) {
+      return reply;
+    }
+    const secondPage = cursor !== null;
     if (secondPage) {
-      assert.equal(request.searchParams.get("cursor"), "page-two");
+      assert.equal(cursor, "page-two");
     }
     return Response.json({
       ok: true,
@@ -128,7 +136,8 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
   assert(fixture.controller, "bootstrap must create the controller");
   fixture.controller.installChannelDrivers([{ provider: "slack", driver }]);
   const path = `/namespaces/${namespace.id}/channel-directory/lookup`;
-  const body = { provider: "slack", sourceId: source.id, kind: "channels", query: "ann" };
+  const browse = { provider: "slack", sourceId: source.id, kind: "channels" };
+  const body = { ...browse, query: "ann" };
   const found = await controller.request("POST", path, { body });
   assert.deepEqual(checkedInjectedBody(found, 200, ChannelDirectoryLookupResponse).data, {
     workspaceId: "TWORKSPACE",
@@ -145,6 +154,43 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
     checkedInjectedBody(invalid, 503, ErrorResponse).error.code,
     "CHANNEL_DIRECTORY_INVALID_RESPONSE",
   );
+
+  // Browsing returns the cursor to the caller. Only Slack's rejection of that cursor
+  // requires a new search; a temporary failure still permits retrying the same page.
+  const first = await controller.request("POST", path, { body: browse });
+  const { nextCursor } = checkedInjectedBody(first, 200, ChannelDirectoryLookupResponse).data;
+  assert.equal(nextCursor, "page-two");
+  const continuation = { ...browse, cursor: nextCursor };
+  const invalidCursor = () => Response.json({ ok: false, error: "invalid_cursor" });
+  listCursors.length = 0;
+  listReplies.push(Response.json({ ok: false, error: "internal_error" }), invalidCursor());
+  const unavailable = await controller.request("POST", path, { body: continuation });
+  assert.equal(
+    checkedInjectedBody(unavailable, 503, ErrorResponse).error.code,
+    "CHANNEL_DIRECTORY_UNAVAILABLE",
+  );
+  const expired = await controller.request("POST", path, { body: continuation });
+  const error = checkedInjectedBody(expired, 400, ErrorResponse).error;
+  assert.equal(error.code, "INVALID_REQUEST");
+  assert.deepEqual(error.details, [{ path: "/cursor", code: "INVALID_VALUE" }]);
+  assert.deepEqual(listCursors, [nextCursor, nextCursor]);
+
+  // A name search follows Slack's next_cursor within one API request. Its rejection is
+  // a provider failure, even when Slack returns the exact cursor it just accepted.
+  for (const submitted of [undefined, "page-one", nextCursor]) {
+    listCursors.length = 0;
+    listReplies.push(
+      Response.json({ ok: true, channels: [], response_metadata: { next_cursor: nextCursor } }),
+      invalidCursor(),
+    );
+    const scan = await controller.request("POST", path, {
+      body: submitted ? { ...body, cursor: submitted } : body,
+    });
+    const failure = checkedInjectedBody(scan, 503, ErrorResponse).error;
+    assert.equal(failure.code, "CHANNEL_DIRECTORY_UNAVAILABLE");
+    assert.deepEqual(failure.details ?? [], []);
+    assert.deepEqual(listCursors, [submitted ?? null, nextCursor]);
+  }
 });
 
 test("Channel directory lookup reaches only the named provider's Driver", async (t) => {

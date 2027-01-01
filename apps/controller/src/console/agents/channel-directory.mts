@@ -2,7 +2,7 @@ import type {
   ChannelDirectoryLookupInput,
   ChannelDirectoryResult,
 } from "@openclaw-enterprise/contracts";
-import { type RequestOptions, requestFailure } from "../api-client.mjs";
+import { type RequestOptions, requestErrorDetails, requestFailure } from "../api-client.mjs";
 import { button, element, patchChildren, statusBlock } from "../dom.mjs";
 import { createRequestTurns, type RequestInTurn } from "../request-turns.mjs";
 import { notIncluded } from "./access-reasons.mjs";
@@ -85,6 +85,10 @@ function lookup(
       ...(configurationId ? { configurationId } : {}),
     },
     ...(signal ? { signal } : {}),
+    // An interrupted refusal body must not turn a denial into a retryable network failure.
+    ...("cursor" in selection
+      ? { preserveStatusOnBodyError: (status: number) => status >= 400 }
+      : {}),
   }) as Promise<ChannelDirectoryResult>;
 }
 
@@ -340,6 +344,7 @@ export function createChannelDirectoryField(
   let query = "";
   let nextCursor: string | null = null;
   let searchAsName = false;
+  let retryNextPage = false;
   let activeOption = -1;
   const values = () => [
     ...new Set(
@@ -386,6 +391,7 @@ export function createChannelDirectoryField(
   }
   function cancelSearch() {
     clearTimeout(timer);
+    retryNextPage = false;
     generation += 1;
     requestController?.abort();
     requestController = null;
@@ -661,11 +667,11 @@ export function createChannelDirectoryField(
           status.textContent = `The ${provider.name} workspace changed. Search again.`;
           return;
         }
-        searchAsName = searchedAsName;
-        nextCursor = page.nextCursor ?? null;
         const candidates = page.candidates.filter(
           (candidate) => provider.target(candidate.id, kind)?.id === candidate.id,
         );
+        searchAsName = searchedAsName;
+        nextCursor = page.nextCursor ?? null;
         // Keep every match from the provider batch before following its continuation cursor.
         // An empty batch still gets a page so a sparse search can continue explicitly.
         for (let offset = 0; offset < Math.max(candidates.length, 1); offset += PAGE_SIZE) {
@@ -675,9 +681,59 @@ export function createChannelDirectoryField(
       }
       updateWorkspace(page);
       pageIndex = index;
+      renderPage(page);
+    } catch (cause) {
+      if (!current(active, scope)) {
+        return;
+      }
+      const { status: responseStatus, code } = requestFailure(cause);
+      if (responseStatus === 401) {
+        context.onExpired();
+        return;
+      }
+      if (
+        responseStatus === 400 &&
+        code === "INVALID_REQUEST" &&
+        requestErrorDetails(cause).some(
+          (detail) => detail.path === "/cursor" && detail.code === "INVALID_VALUE",
+        )
+      ) {
+        nextCursor = null;
+        errorText.textContent = `This ${provider.name} directory page is no longer available.`;
+        // Enter still adds a valid ID, even when it also matched a name.
+        status.textContent = addExact.hidden
+          ? "Press Enter to search again from the first page."
+          : "Press Escape, then Arrow Down to search again from the first page.";
+        return;
+      }
+      const message = lookupError(provider, cause);
+      const retryable =
+        responseStatus === undefined
+          ? cause instanceof TypeError ||
+            (cause instanceof DOMException && cause.name === "TimeoutError")
+          : [408, 429, 500, 502, 503, 504].includes(responseStatus);
+      // Only an unconsumed continuation can restore the page we left, even if it was empty.
+      const cached = pages[pageIndex];
+      if (
+        retryable &&
+        index === pages.length &&
+        nextCursor &&
+        cached &&
+        cached.workspaceId === workspaceIdentity
+      ) {
+        renderPage(cached);
+        retryNextPage = true;
+        errorText.textContent = `${message} Use Next page to retry.`;
+        return;
+      }
+      errorText.textContent = message;
+      status.textContent = "You can still add an exact ID above.";
+    }
+
+    function renderPage(page: ChannelDirectoryResult) {
       const wrongWorkspace = exactTarget?.teamId && exactTarget.teamId !== page.workspaceId;
       const candidates = wrongWorkspace ? [] : page.candidates;
-      const hasNext = index + 1 < pages.length || Boolean(nextCursor);
+      const hasNext = pageIndex + 1 < pages.length || Boolean(nextCursor);
       results.replaceChildren(
         ...candidates.map((candidate, index) => {
           const selected = values().some((id) =>
@@ -714,19 +770,9 @@ export function createChannelDirectoryField(
           : !hasNext
             ? "No matches found. Try another name or paste an exact ID."
             : "No results on this page. More results may be available.";
-      pagination.hidden = index === 0 && !hasNext;
-      previous.disabled = index === 0;
+      pagination.hidden = pageIndex === 0 && !hasNext;
+      previous.disabled = pageIndex === 0;
       next.disabled = !hasNext;
-    } catch (cause) {
-      if (!current(active, scope)) {
-        return;
-      }
-      if (requestFailure(cause).status === 401) {
-        context.onExpired();
-        return;
-      }
-      errorText.textContent = lookupError(provider, cause);
-      status.textContent = "You can still add an exact ID above.";
     }
   }
   // Focus stays in the search box, which names the active option. A pointer press in the panel
@@ -795,6 +841,8 @@ export function createChannelDirectoryField(
         active.click();
       } else if (manualValues().length && manualValues().every(validManual)) {
         commitManual();
+      } else if (retryNextPage) {
+        changePage(pageIndex + 1);
       } else {
         void startSearch();
       }

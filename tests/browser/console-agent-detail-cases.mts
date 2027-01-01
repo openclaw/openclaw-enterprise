@@ -3813,6 +3813,14 @@ export function registerSharingCredentialsAndChannelsCases(
     const directoryPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
     const directoryUrl = fixture.origin + directoryPath;
     const directoryBodies: LookupBody[] = [];
+    const firstRead = (cursor: string) =>
+      directoryBodies.filter((body) => body.cursor === cursor).length === 1;
+    const unavailable = () =>
+      apiErrorResponse(
+        503,
+        "CHANNEL_DIRECTORY_UNAVAILABLE",
+        "Channel directory lookup is unavailable. Retry or enter an exact ID.",
+      );
     const releaseDirectory = deferred<void>();
     const releaseChangedQuery = deferred<void>();
     t.after(() => {
@@ -3827,13 +3835,17 @@ export function registerSharingCredentialsAndChannelsCases(
       if (body.query === "pending") {
         await releaseDirectory.promise;
       }
-      if (body.query === "pending-query") {
+      if (body.cursor === "pending-next") {
         await releaseChangedQuery.promise;
+        return route.fulfill(unavailable());
       }
       let nextCursor: DirectoryData["nextCursor"];
       let candidates: DirectoryData["candidates"];
       if (body.kind === "users") {
         candidates = [{ id: "UTEST123", name: "alex", displayName: "Alex" }];
+      } else if (body.query === "pending-query") {
+        candidates = [{ id: "CPENDING1", name: "pending-query" }];
+        nextCursor = "pending-next";
       } else if (body.query === "GENERALX") {
         if (!body.cursor) {
           candidates = Array.from({ length: 7 }, (_, index) => ({
@@ -3844,9 +3856,49 @@ export function registerSharingCredentialsAndChannelsCases(
         } else if (body.cursor === "upper-next") {
           candidates = [];
           nextCursor = "upper-final";
+        } else if (body.cursor === "upper-final" && firstRead(body.cursor)) {
+          return route.fulfill(unavailable());
         } else {
           candidates = [{ id: "CUPPER123", name: "GENERALX" }];
         }
+      } else if (body.query === "release") {
+        if (body.cursor === "release-next") {
+          return route.fulfill(
+            firstRead(body.cursor)
+              ? apiErrorResponse(
+                  429,
+                  "CHANNEL_DIRECTORY_RATE_LIMITED",
+                  "The channel provider rate-limited directory lookup. Wait and retry.",
+                )
+              : apiErrorResponse(403, "FORBIDDEN", GENERIC_DENIAL),
+          );
+        }
+        candidates = [{ id: "CTEST456", name: "release-room" }];
+        nextCursor = "release-next";
+      } else if (body.query === "design") {
+        if (body.cursor === "design-expired") {
+          return route.fulfill(
+            apiErrorResponse(
+              400,
+              "INVALID_REQUEST",
+              "The directory request does not match this channel provider. Check its settings and retry.",
+              { details: [{ path: "/cursor", code: "INVALID_VALUE" }] },
+            ),
+          );
+        }
+        if (body.cursor === "design-next") {
+          return route.fulfill(
+            apiErrorResponse(
+              403,
+              "FORBIDDEN",
+              callerDenied("Credential Source operate", "a Credential Source this request uses"),
+            ),
+          );
+        }
+        candidates = [{ id: "CDESIGN1", name: "design-room" }];
+        nextCursor = directoryBodies.some(({ cursor }) => cursor === "design-expired")
+          ? "design-next"
+          : "design-expired";
       } else {
         candidates = [
           { id: "CEXIST123", name: "existing-room" },
@@ -3874,6 +3926,16 @@ export function registerSharingCredentialsAndChannelsCases(
     const channelDialog = page.getByRole("dialog", { name: "Edit Slack" });
     const channelSearch = channelDialog.getByRole("combobox", { name: "Channels", exact: true });
     const channelPicker = channelSearch.locator("..").locator("..");
+    const nextPage = channelPicker.getByRole("button", { name: "Next page" });
+    const previousPage = channelPicker.getByRole("button", { name: "Previous page" });
+    async function expectNoPage() {
+      assert.equal(await channelPicker.getByRole("option").count(), 0);
+      assert.equal(await channelSearch.getAttribute("aria-activedescendant"), null);
+      assert.equal(await nextPage.isVisible(), false);
+      assert.equal(await previousPage.isVisible(), false);
+      assert.equal(await channelPicker.getByText(/Next page to retry/).count(), 0);
+      assert.equal(await directorySelectionValue(channelSearch), "CEXIST123");
+    }
     await channelPicker.getByText("#existing-room", { exact: true }).waitFor();
     await channelSearch.click();
     await channelPicker.getByRole("option", { name: /existing-room.*CEXIST123/ }).waitFor();
@@ -3936,16 +3998,18 @@ export function registerSharingCredentialsAndChannelsCases(
     releaseDirectory.resolve();
     assert.equal(await channelSearch.getAttribute("aria-expanded"), "false");
     assert.equal(await channelSearch.getAttribute("aria-activedescendant"), null);
-    // Changing the query also aborts the exact held request, independently of dismissal.
+    // A late failure for the old cursor must not restore its page over the replacement query.
+    await channelSearch.fill("pending-query");
+    await channelSearch.press("Enter");
+    await channelPicker.getByRole("option", { name: /pending-query.*CPENDING1/ }).waitFor();
     const changingQuery = page.waitForRequest(
       (request) =>
         request.url() === directoryUrl &&
         request.method() === "POST" &&
-        lookupBody(request.postDataJSON()).query === "pending-query",
+        lookupBody(request.postDataJSON()).cursor === "pending-next",
       { timeout: 10_000 },
     );
-    await channelSearch.fill("pending-query");
-    await channelSearch.press("Enter");
+    await nextPage.click();
     const changedQueryRequest = await changingQuery;
     const canceledByQuery = page.waitForEvent("requestfailed", {
       predicate: (request) => request === changedQueryRequest,
@@ -3959,6 +4023,9 @@ export function registerSharingCredentialsAndChannelsCases(
     await channelPicker.getByRole("option", { name: /general.*CGENERAL/ }).waitFor();
     await page.clock.runFor(300);
     assert.equal(directoryBodies.filter((body) => body.query === "general").length, 2);
+    assert.equal(await channelPicker.getByRole("option", { name: /CPENDING1/ }).count(), 0);
+    assert.equal(await channelPicker.getByText(/Slack directory is unavailable/).count(), 0);
+    assert.equal(await nextPage.isVisible(), false);
     await page.clock.resume();
     assert.equal(await directorySelectionValue(channelSearch), "CEXIST123");
     assert.equal(await page.getByRole("dialog").count(), 1);
@@ -4017,23 +4084,49 @@ export function registerSharingCredentialsAndChannelsCases(
     const initialSearchRequests = directoryBodies.filter(
       (body) => body.query === "GENERALX",
     ).length;
-    await channelPicker.getByRole("button", { name: "Next page" }).click();
-    await channelPicker.getByRole("option", { name: /GENERALX-first-6.*CUPPER116/ }).waitFor();
+    const sixth = channelPicker.getByRole("option", { name: /GENERALX-first-6.*CUPPER116/ });
+    await nextPage.click();
+    await sixth.waitFor();
     assert.equal(await channelPicker.getByRole("option").count(), 2);
-    await channelPicker.getByRole("button", { name: "Previous page" }).click();
+    await previousPage.click();
     await channelPicker.getByRole("option", { name: /GENERALX-first-1.*CUPPER111/ }).waitFor();
     assert.equal(await channelPicker.getByRole("option").count(), 5);
-    await channelPicker.getByRole("button", { name: "Next page" }).click();
+    await nextPage.click();
     assert.equal(
       directoryBodies.filter((body) => body.query === "GENERALX").length,
       initialSearchRequests,
     );
-    await channelPicker.getByRole("button", { name: "Next page" }).click();
-    await channelPicker
-      .getByText("No results on this page. More results may be available.")
-      .waitFor();
-    // A provider scan without matches still permits continuing to a later matching channel.
-    await channelPicker.getByRole("button", { name: "Next page" }).click();
+    const emptyPage = channelPicker.getByText(
+      "No results on this page. More results may be available.",
+    );
+    await nextPage.click();
+    await emptyPage.waitFor();
+    // The failed continuation follows an empty page, not the last page with matches.
+    const failed = responseTo(page, "POST", directoryUrl);
+    await nextPage.click();
+    assert.equal((await failed).status(), 503);
+    const failure = channelPicker.getByText(/Slack directory is unavailable/);
+    await failure.waitFor();
+    assert.equal(await emptyPage.isVisible(), true);
+    assert.equal(await channelPicker.getByText(/Next page to retry/).isVisible(), true);
+    assert.equal(await channelPicker.getByRole("option").count(), 0);
+    assert.equal(
+      await channelPicker.getByRole("button", { name: "Add GENERALX" }).isVisible(),
+      true,
+    );
+    assert.equal(await directorySelectionValue(channelSearch), "CEXIST123");
+    const readsAfterFailure = directoryBodies.length;
+    await previousPage.click();
+    await sixth.waitFor();
+    assert.equal(await failure.isVisible(), false);
+    await previousPage.click();
+    assert.equal(await channelPicker.getByRole("option").count(), 5);
+    await nextPage.click();
+    await sixth.waitFor();
+    await nextPage.click();
+    await emptyPage.waitFor();
+    assert.equal(directoryBodies.length, readsAfterFailure);
+    await nextPage.click();
     await channelPicker.getByRole("option", { name: /GENERALX.*CUPPER123/ }).click();
     assert.equal(await directorySelectionValue(channelSearch), "CEXIST123, CUPPER123");
     const channelLookup = {
@@ -4049,9 +4142,93 @@ export function registerSharingCredentialsAndChannelsCases(
         { ...channelLookup, query: "GENERALX" },
         { ...channelLookup, query: "GENERALX", cursor: "upper-next" },
         { ...channelLookup, query: "GENERALX", cursor: "upper-final" },
+        { ...channelLookup, query: "GENERALX", cursor: "upper-final" },
       ],
     );
     await channelPicker.getByRole("button", { name: "Remove CUPPER123", exact: true }).click();
+    // A rate limit restores the visible match, not its old keyboard highlight. A refusal on
+    // explicit retry must remove that match and the pager without changing the selected IDs.
+    await channelSearch.fill("release");
+    const room = channelPicker.getByRole("option", { name: /release-room.*CTEST456/ });
+    await room.waitFor();
+    await channelSearch.press("ArrowDown");
+    assert.equal(
+      await channelSearch.getAttribute("aria-activedescendant"),
+      await room.getAttribute("id"),
+    );
+    await nextPage.click();
+    await channelPicker.getByText(/Slack rate limited the directory/).waitFor();
+    assert.equal(await room.isVisible(), true);
+    assert.equal(
+      await channelPicker.getByText("1 result · more results may be available").isVisible(),
+      true,
+    );
+    assert.equal(await previousPage.isDisabled(), true);
+    assert.equal(await nextPage.isEnabled(), true);
+    assert.equal(await channelSearch.getAttribute("aria-activedescendant"), null);
+    const refused = responseTo(page, "POST", directoryUrl);
+    await channelSearch.press("Enter");
+    assert.equal((await refused).status(), 403);
+    await channelPicker.getByText("You can still add an exact ID above.").waitFor();
+    await expectNoPage();
+
+    // A rejected cursor cannot be retried. Enter repeats the search, not the continuation.
+    const design = channelPicker.getByRole("option", { name: /design-room.*CDESIGN1/ });
+    await channelSearch.fill("design");
+    await design.waitFor();
+    const expired = responseTo(page, "POST", directoryUrl);
+    await nextPage.click();
+    assert.equal((await expired).status(), 400);
+    await channelPicker.getByText("Press Enter to search again from the first page.").waitFor();
+    assert.equal(await channelSearch.inputValue(), "design");
+    await expectNoPage();
+    const restarted = responseTo(page, "POST", directoryUrl);
+    await channelSearch.press("Enter");
+    assert.equal((await restarted).status(), 200);
+    await design.waitFor();
+
+    // Deliver the actual 403 headers, then fail the browser's body stream during json().
+    // A complete body would show the named denial, not the generic access guidance below.
+    await page.evaluate((url) => {
+      const original = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const response = await original(input, init);
+        if (response.url !== url || response.status !== 403 || !response.body) {
+          return response;
+        }
+        globalThis.fetch = original;
+        const interrupted = new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            controller.enqueue(chunk.subarray(0, 8));
+            controller.error(new TypeError("Response body interrupted"));
+          },
+        });
+        return new Response(response.body.pipeThrough(interrupted), response);
+      };
+    }, directoryUrl);
+    const headers = responseTo(page, "POST", directoryUrl);
+    await nextPage.click();
+    assert.equal((await headers).status(), 403);
+    const denial = channelPicker.getByRole("alert").filter({ hasText: /./ });
+    assert.equal(
+      await denial.innerText(),
+      notIncluded(
+        "looking up Slack people and channels with the selected Slack bot Credential Source",
+        "Credential Source operate on it",
+      ),
+    );
+    await expectNoPage();
+    const designLookup = { ...channelLookup, query: "design" };
+    assert.deepEqual(
+      directoryBodies.filter((body) => body.query === "design"),
+      [
+        designLookup,
+        { ...designLookup, cursor: "design-expired" },
+        designLookup,
+        { ...designLookup, cursor: "design-next" },
+      ],
+    );
+
     await channelSearch.fill("CTEST456");
     await channelPicker.getByRole("option", { name: /release-room.*CTEST456/ }).waitFor();
     await channelSearch.press("ArrowDown");

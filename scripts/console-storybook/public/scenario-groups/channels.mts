@@ -9,6 +9,7 @@ type SlackConfig = Extract<ReturnType<typeof slack.support>, { supported: true }
 type ChannelRule = ({ path: string } | { prefix: string } | { suffix: string }) & {
   method?: string;
   bodyHasIds?: boolean;
+  skip?: number;
   status?: number;
   code?: ErrorCode;
   message?: string;
@@ -66,6 +67,19 @@ export function channelsScenarios({
   revision,
   reservedConfigurationWrite,
 }: ChannelDependencies) {
+  const nextDirectoryBatch = {
+    suffix: "/channel-directory/lookup",
+    method: "POST",
+    bodyHasIds: false,
+    skip: 1,
+    once: true,
+  };
+  const openNextBatch: StoryAction[] = [
+    click("Edit Slack"),
+    { selector: "#slack-channel-ids-search", focus: true },
+    click("Next page"),
+    click("Next page"),
+  ];
   const teamWithToolRules = {
     tools: { deny: ["exec"] },
     channels: {
@@ -553,6 +567,45 @@ export function channelsScenarios({
         "Type another query, then click Save configuration once while results are open. The dropdown closes without moving Save, and only selected channel chips are saved.",
       ],
       gap: "Directory data and Credential Source access are simulated; no Slack API call occurs.",
+    },
+    slackDirectoryPageRetry: {
+      group: "Components/Channels",
+      name: "Retry a Slack directory page",
+      path: `${draft}&tab=channels`,
+      slack: true,
+      rules: [
+        {
+          ...nextDirectoryBatch,
+          status: 503,
+          code: "CHANNEL_DIRECTORY_UNAVAILABLE",
+          message: "Channel directory lookup is unavailable. Retry or enter an exact ID.",
+        },
+      ],
+      actions: [...openNextBatch, { text: "Slack directory is unavailable." }],
+      description:
+        "The first request for more channels fails. The picker keeps design and engineering and shows the error.",
+      steps: [
+        "Choose Previous page, then Next page. The picker shows the first five channels and then the same two without a new lookup.",
+        "Choose Next page again. The retry returns product and announcements. Select product and check that general stays selected.",
+      ],
+      gap: "The preview simulates one 503 and the directory results. It does not contact Slack.",
+    },
+    slackDirectoryPageExpired: {
+      group: "Components/Channels",
+      name: "Restart a Slack directory search",
+      path: `${draft}&tab=channels`,
+      slack: true,
+      rules: [
+        {
+          ...nextDirectoryBatch,
+          status: 400,
+          code: "INVALID_REQUEST",
+          details: [{ path: "/cursor", code: "INVALID_VALUE" }],
+        },
+      ],
+      actions: [...openNextBatch, { text: "This Slack directory page is no longer available." }],
+      description:
+        "The simulated directory rejects the cursor. Press Enter in Channels to start again. The first five channels return and general stays selected.",
     },
     slackDirectorySavedNames: {
       group: "Components/Channels",
