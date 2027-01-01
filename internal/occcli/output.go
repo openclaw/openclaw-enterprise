@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -402,7 +403,7 @@ func (app *application) printStructured(value any) error {
 		_, err := fmt.Fprintln(app.out)
 		return err
 	case "yaml":
-		encoded, err := yaml.Marshal(value)
+		encoded, err := yaml.Marshal(wholeNumbersAsIntegers(value))
 		if err != nil {
 			return err
 		}
@@ -411,6 +412,29 @@ func (app *application) printStructured(value any) error {
 	default:
 		return fmt.Errorf("unsupported structured output format %q", app.output)
 	}
+}
+
+func wholeNumbersAsIntegers(value any) any {
+	const maxExactInteger = 1<<53 - 1
+	switch typed := value.(type) {
+	case float64:
+		if typed == math.Trunc(typed) && math.Abs(typed) <= maxExactInteger {
+			return int64(typed)
+		}
+	case []any:
+		items := make([]any, len(typed))
+		for index, item := range typed {
+			items[index] = wholeNumbersAsIntegers(item)
+		}
+		return items
+	case map[string]any:
+		fields := make(map[string]any, len(typed))
+		for key, item := range typed {
+			fields[key] = wholeNumbersAsIntegers(item)
+		}
+		return fields
+	}
+	return value
 }
 
 func printTable(out io.Writer, items []any, columns []column) error {
