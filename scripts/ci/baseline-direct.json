@@ -397,7 +397,6 @@
   },
   "internal/occdev/openshell_k3d_profile_test.go": {
     "cases": {
-      "TestKubernetesOnlyClusterPinsItsNodeAndKeepsVerifiedImages": "installation/initialize",
       "TestKubernetesOnlyOpenShellInstallationUsesInClusterServices": "drivers/sandbox/openshell/provision",
       "TestKubernetesOnlyOpenShellGatewayAdmitsOnlyItsClients": "network/enforce-egress",
       "TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP": "drivers/sandbox/openshell/provision",

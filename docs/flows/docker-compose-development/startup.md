@@ -208,11 +208,16 @@ Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 failing fast if module metadata confirms unloaded/absent.
 `host_ports_k3d.go:checkDevelopmentHostPorts` matches TCP bindings overlapping
 `127.0.0.1`/wildcards, falls back to `io.podman.compose.project`, and scopes the
-Docker stack hint to `dockerDevelopmentComposeProject`. Both profiles use an
-IPv4 node resolver (Linux Docker picks the first glibc nameserver) without
-changing host DNS; `node_dns_k3d.go:checkDevelopmentNodeDNS` fails on refused
-DNS. For local registries, `registry_k3d.go` treats Docker 29's `"invalid IP"`
-as unset and checks `registryNetworkAttached` before disconnecting stopped
+Docker stack hint to `dockerDevelopmentComposeProject`.
+
+Both accept `OCC_DEVELOPMENT_K3D_DNS_RESOLVER`; host DNS is unchanged. When
+unset, `node_dns_k3d.go:automaticDevelopmentResolver` picks the first glibc
+nameserver (Linux Docker) or probes Docker Desktop's bridge (macOS). Probe
+failure keeps k3d's default. Cancellation stops startup after cleanup.
+`checkDevelopmentNodeDNS` fails on refused DNS.
+
+For local registries, `registry_k3d.go` treats Docker 29's `"invalid IP"` as
+unset and checks `registryNetworkAttached` before disconnecting stopped
 containers.
 
 Without OpenShell, startup verifies Envoy's pinned manifest, awaits k3s
