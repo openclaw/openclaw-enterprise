@@ -338,6 +338,11 @@ export function registerHelmRollbackCases({ fixture }: { fixture: RecoveryFixtur
     assert.equal(await f.readEvidence("helm-started"), original);
     const corrected = await f.state();
     delete corrected.preflightResults;
+    // Helm 4 also reports live objects in status, separately from the kubectl reads.
+    const api = "Deployment/openclaw-enterprise-api";
+    const releaseInfo = (state: RecoveryState) =>
+      requiredRecord(asRecord(state.recoveryRelease)?.info, "expected Helm release info");
+    releaseInfo(corrected).resources = { "v1/Deployment": [resource(corrected, api)] };
     await writeFile(join(f.directory, "state.json"), JSON.stringify(corrected));
     // Rollback is acknowledged but ordinary acceptance is interrupted. Resume
     // must finish acceptance without rerunning migration or rollback.
@@ -345,8 +350,14 @@ export function registerHelmRollbackCases({ fixture }: { fixture: RecoveryFixtur
     assert.equal((await f.state()).version, 3);
     const acknowledged = await f.state();
     const created = preflightCount(acknowledged);
+    async function assertResumeRefused(state: RecoveryState, reason: RegExp) {
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+      await assert.rejects(f.run("--resume"), reason);
+      assert.equal((await f.state()).rollbackSubmissions, 1);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    }
     for (const key of [
-      "Deployment/openclaw-enterprise-api",
+      api,
       "Deployment/openclaw-enterprise-worker",
       "Job/oce-initialization",
       "Pod/initializer-pod",
@@ -357,11 +368,12 @@ export function registerHelmRollbackCases({ fixture }: { fixture: RecoveryFixtur
       const uid = metadata.uid;
       assert.ok(typeof uid === "string", "expected the acknowledged resource UID");
       metadata.uid = uid + "-replacement";
-      await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
-      await assert.rejects(f.run("--resume"), /recovery resource identity changed/);
-      assert.equal((await f.state()).rollbackSubmissions, 1);
-      assert.equal(existsSync(join(f.evidence, "completed")), false);
+      await assertResumeRefused(changed, /recovery resource identity changed/);
     }
+    const deleting = structuredClone(acknowledged);
+    requiredRecord(resource(deleting, api).metadata, "expected API metadata").deletionTimestamp =
+      "2026-01-01T00:00:00Z";
+    await assertResumeRefused(deleting, /recovery resource identity changed/);
     // Rollout changes resource versions without replacing the acknowledged objects.
     const resources = requiredRecord(
       acknowledged.recoveryResources,
@@ -373,9 +385,15 @@ export function registerHelmRollbackCases({ fixture }: { fixture: RecoveryFixtur
         "expected acknowledged resource metadata",
       ).resourceVersion = "later-version";
     }
+    releaseInfo(acknowledged).resources = { "v1/Deployment": [resource(acknowledged, api)] };
+    // Even at revision 3 a different rollback target must stop acceptance.
+    const drift = structuredClone(acknowledged);
+    releaseInfo(drift).description = "Rollback to 1";
+    await assertResumeRefused(drift, /live Helm revision differs from the acknowledged recovery/);
     await writeFile(join(f.directory, "state.json"), JSON.stringify(acknowledged));
     await f.run("--resume");
     assert.equal(await f.readEvidence("helm-started"), original);
+    assert.equal((await f.state()).helmSubmissions, 1);
     assert.equal((await f.state()).rollbackSubmissions, 1);
     assert.equal((await f.events()).filter((event) => event === "migration").length, 1);
     assert.ok(existsSync(join(f.evidence, "completed")));

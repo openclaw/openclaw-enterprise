@@ -684,6 +684,17 @@ def verify_installation_mount(spec, component, secret, key):
             "Installation consumer volume differs")
 
 
+def matches_acknowledged_release(current, acknowledged):
+    # Helm 4 refreshes live objects on each status read. Keep the full snapshots
+    # for evidence and admission; verify_recovery checks live UIDs separately.
+    def release_fields(status):
+        info = status["info"]
+        require(isinstance(info, dict), "invalid Helm release info")
+        return {**status, "info": {key: value for key, value in info.items() if key != "resources"}}
+
+    return release_fields(current) == release_fields(acknowledged["release"])
+
+
 def verify_installation_consumers(directory, release, kubeconfig, context, namespace):
     root, record = attempt(directory)
     current = json.loads(command(["helm", "status", release, "--kubeconfig", kubeconfig,
@@ -691,7 +702,8 @@ def verify_installation_consumers(directory, release, kubeconfig, context, names
     expected_revision = load(directory / "helm-started")["expectedRevision"]
     acknowledged = directory / "helm-recovery" / "acknowledged.json"
     if acknowledged.exists():
-        require(current == load(acknowledged)["release"], "Helm recovery changed before Installation verification")
+        require(matches_acknowledged_release(current, load(acknowledged)),
+                "Helm recovery changed before Installation verification")
         expected_revision += 1
     require(current["version"] == expected_revision and current["info"]["status"] == "deployed",
             "Installation consumers require the exact deployed candidate revision")
@@ -764,7 +776,8 @@ def verify_recovery(directory, release, kubeconfig, context, namespace):
             "Helm recovery evidence does not bind to the original submission")
     current = json.loads(command(["helm", "status", release, "--kubeconfig", kubeconfig,
                                   "--kube-context", context, "--namespace", namespace, "--output", "json"]))
-    require(current == acknowledged["release"] and current["version"] == intent["expectedRevision"]
+    require(matches_acknowledged_release(current, acknowledged)
+            and current["version"] == intent["expectedRevision"]
             and current["info"]["status"] == "deployed",
             "live Helm revision differs from the acknowledged recovery")
     release_matches(current, root / "rendered.yaml", root / "values.yaml", release, namespace)

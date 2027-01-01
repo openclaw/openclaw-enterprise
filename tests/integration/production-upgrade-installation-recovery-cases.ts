@@ -823,10 +823,17 @@ export function registerInstallationRecoveryCases({
     const pending = await loseHelmResponseWithCompletedHook(f);
     // The candidate adds the variable to the API. Its live Deployment omits the empty value.
     delete apiDirectory(pending).value;
+    const resources = {
+      "v1/Deployment": [mappingAt(pending.recoveryResources, "Deployment/openclaw-enterprise-api")],
+    };
+    mapping(pending.recoveryRelease.info).resources = resources;
     await writeFile(join(f.directory, "state.json"), JSON.stringify(pending));
     await runWithInjectedFault(f, "fail-rollout-api", ...recoverHelm);
     assert.equal((await f.state()).version, 3);
     assert.equal((await f.state()).rollbackSubmissions, 1);
+    const receipt = await f.readEvidence("helm-recovery", "acknowledged.json");
+    assert.deepEqual(mappingAt(JSON.parse(receipt), "release", "info").resources, resources);
+    assert.equal(existsSync(join(f.evidence, "installation-initializer.json")), false);
     const acknowledged = await f.state();
     const changed = structuredClone(acknowledged);
     apiDirectory(changed).value = "/other";
@@ -835,8 +842,14 @@ export function registerInstallationRecoveryCases({
       f.run("--resume"),
       /live environment differs from a changed candidate selection/,
     );
+    // Only Helm's live observation changes. Resume must still verify the switched consumers.
+    const live = mappingAt(acknowledged, "recoveryRelease", "info", "resources");
+    mappingAt(firstMapping(live["v1/Deployment"]), "metadata").resourceVersion = "2";
     await writeFile(join(f.directory, "state.json"), JSON.stringify(acknowledged));
     await f.run("--resume");
+    assert.equal(await f.readEvidence("helm-recovery", "acknowledged.json"), receipt);
+    const initializer = mapping(JSON.parse(await f.readEvidence("installation-initializer.json")));
+    assert.equal(initializer.podUid, pending.recoveryPod.metadata.uid);
     await assertImmutableInstallationRetained(f);
     assert.equal((await f.state()).helmSubmissions, 1);
     assert.equal((await f.state()).rollbackSubmissions, 1);
