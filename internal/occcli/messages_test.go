@@ -11,8 +11,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -228,8 +230,12 @@ func TestDeployNamesANewRevisionTheDeployerCannotRead(t *testing.T) {
 
 func TestOrdinaryDeployLostResponseAdvisesCheckingRevisions(t *testing.T) {
 	path := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
-	notices := runOCCWithDroppedReply(t, path, "--namespace", testNamespaceID, "agent", "deploy", testAgentID)
-	assertOrdinaryDeployRecovery(t, notices)
+	for _, proto := range []string{"HTTP/1.1", "HTTP/2.0"} {
+		t.Run(proto, func(t *testing.T) {
+			notices := runOCCWithDroppedReply(t, proto, path, "--namespace", testNamespaceID, "agent", "deploy", testAgentID)
+			assertOrdinaryDeployRecovery(t, notices)
+		})
+	}
 }
 
 func assertOrdinaryDeployRecovery(t *testing.T, notices string) {
@@ -428,7 +434,16 @@ func TestOrdinaryDeployRejectsUnconfirmedRevision(t *testing.T) {
 func TestNamespaceCreateLostResponseAdvisesCheckingNamespaces(t *testing.T) {
 	const name = "team-support"
 	const existing = "adopted-support"
-	notices := runOCCWithDroppedReply(t, "/namespaces", "namespace", "create", name, "--existing-namespace", existing)
+	for _, proto := range []string{"HTTP/1.1", "HTTP/2.0"} {
+		t.Run(proto, func(t *testing.T) {
+			notices := runOCCWithDroppedReply(t, proto, "/namespaces", "namespace", "create", name, "--existing-namespace", existing)
+			assertNamespaceCreateRecovery(t, notices, name, existing)
+		})
+	}
+}
+
+func assertNamespaceCreateRecovery(t *testing.T, notices, name, existing string) {
+	t.Helper()
 	for _, want := range []string{
 		"Namespace creation outcome is unconfirmed",
 		"Do not resend",
@@ -448,36 +463,188 @@ func TestNamespaceCreateLostResponseAdvisesCheckingNamespaces(t *testing.T) {
 	}
 }
 
-func runOCCWithDroppedReply(t *testing.T, path string, args ...string) string {
+func runOCCWithDroppedReply(t *testing.T, proto, path string, args ...string) string {
 	t.Helper()
 	var calls atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
 		if r.Method != http.MethodPost || r.URL.RequestURI() != path {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
 			http.NotFound(w, r)
 			return
 		}
-		// A server that received the request can commit it even if the reply is lost.
+		// Prove receipt, not a commit. Abort before headers on either protocol.
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			t.Error(err)
 			return
 		}
-		connection, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		_ = connection.Close()
+		calls.Add(1)
+		panic(http.ErrAbortHandler)
 	})
-	out, notices, err := runOCCAgainst(t, handler, append([]string{"--ca-bundle=", "--output", "json"}, args...)...)
-	if !errors.Is(err, io.EOF) || calls.Load() != 1 || out != "" {
+	out, notices, err := runOCCOverTLS(t, proto, handler, args...)
+	var requestErr *url.Error
+	if !errors.As(err, &requestErr) || requestErr.Err == nil || calls.Load() != 1 || out != "" {
 		t.Fatalf("error = %v, requests = %d, stdout = %q; want the transport error, one POST, and no output", err, calls.Load(), out)
+	}
+	if err.Error() != "OCC operation failed: "+requestErr.Error() || (proto == "HTTP/1.1" && !errors.Is(err, io.EOF)) {
+		t.Errorf("lost original transport failure: %v", err)
 	}
 	if strings.Contains(notices+err.Error(), "test-key") {
 		t.Error("the failure exposed the service key")
 	}
 	return notices
+}
+
+func runOCCOverTLS(t *testing.T, proto string, handler http.Handler, args ...string) (string, string, error) {
+	t.Helper()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Proto != proto {
+			t.Errorf("negotiated %s, want %s", r.Proto, proto)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	server.EnableHTTP2 = proto == "HTTP/2.0"
+	server.StartTLS()
+	defer server.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyFile := writeKeyFile(t, `{"data":{"key":"test-key"}}`)
+	options := []string{"--url", server.URL, "--service-key-file", keyFile, "--ca-bundle", ca, "--output", "json"}
+	return runOCCWithArgs(append(options, args...)...)
+}
+
+func TestMutationHTTPRepliesKeepTheirOutcome(t *testing.T) {
+	const agent = "/namespaces/" + testNamespaceID + "/agents/" + testAgentID
+	const deploy = "POST " + agent + "/deploy"
+	const status = "GET " + agent + "/deployments/" + testRevision1ID
+	const create = "POST /namespaces"
+	const modelURL = "https://models.example.test/v1"
+	const sourceID = "cs_44444444-4444-4444-8444-444444444444"
+	const admittedAt = "2026-10-01T12:05:00.000Z"
+	// Use raw replies even for the GET: fakeOCC's default envelope has no typed request ID.
+	responses := map[string]string{
+		deploy: fmt.Sprintf(`raw:202 {
+			"data": {
+				"id": %q, "namespaceId": %q, "agentId": %q, "revision": 1,
+				"backendId": null, "development": false, "gatewayManagedMode": true, "platformDrivers": [],
+				"configurationId": "cfg_55555555-5555-4555-8555-555555555555",
+				"configurationKind": "agent", "configurationGeneration": 1,
+				"configuration": {
+					"gateway": {"mode": "local", "bind": "lan", "controlUi": {"enabled": false},
+						"auth": {"password": {"source": "env", "provider": "default", "id": "OPENCLAW_GATEWAY_PASSWORD"}}},
+					"agents": {"defaults": {
+						"model": "openai/gpt-4.1", "models": {"openai/gpt-4.1": {"agentRuntime": {"id": "openclaw"}}},
+						"workspace": "/sandbox/oce/workspace", "sandbox": {"mode": "off"}
+					}, "entries": {"main": {"identity": {"name": "Support"}}}},
+					"models": {"providers": {"openai": {"baseUrl": %q, "api": "openai-responses",
+						"models": [{"id": "gpt-4.1", "name": "gpt-4.1"}]}}},
+					"tools": {"exec": {"applyPatch": {"workspaceOnly": true}, "mode": "full", "strictInlineEval": false}},
+					"logging": {"level": "info", "consoleLevel": "info", "consoleStyle": "json"},
+					"diagnostics": {"otel": {"logs": false}}
+				},
+				"compute": {"id": "compute-kubernetes", "implementation": "kubernetes"}, "sandboxDriverId": "openshell-sandbox",
+				"harness": {"id": "openclaw", "version": "1", "mode": "dedicated", "overrides": {},
+					"configuration": {"modelProvider": {"protocol": "openai-responses", "baseUrl": %q, "supportsStandaloneWebSearch": false}}},
+				"harnessAuth": {"method": "credential_source", "sourceId": %q},
+				"credentialSources": [{"sourceId": %q}], "createdAt": %q
+			},
+			"meta": {"requestId": "req_66666666-6666-4666-8666-666666666666"}
+		}`, testRevision1ID, testNamespaceID, testAgentID, modelURL, modelURL, sourceID, sourceID, admittedAt),
+		status: fmt.Sprintf(`raw:200 {
+			"data": {
+				"deploymentId": %q, "namespaceId": %q, "agentId": %q, "status": "queued",
+				"progress": {"lastAttempt": null, "nextAttemptAt": %q}, "cleanup": null, "error": null, "warnings": []
+			},
+			"meta": {"requestId": "req_77777777-7777-4777-8777-777777777777"}
+		}`, testRevision1ID, testNamespaceID, testAgentID, admittedAt),
+		create: fmt.Sprintf(`raw:201 {
+			"data": {"id": %q, "name": "team-support", "status": "provisioning", "createdAt": "2026-10-01T12:00:00.000Z"},
+			"meta": {"requestId": "req_88888888-8888-4888-8888-888888888888"}
+		}`, testNamespaceID),
+	}
+	for _, test := range []struct {
+		name     string
+		args     []string
+		requests []string
+		id       string
+	}{
+		// Only a successful deploy checks read access to the returned revision.
+		{"deploy", []string{"--namespace", testNamespaceID, "agent", "deploy", testAgentID}, []string{deploy, status}, testRevision1ID},
+		{"create", []string{"namespace", "create", "team-support"}, []string{create}, testNamespaceID},
+	} {
+		for _, proto := range []string{"HTTP/1.1", "HTTP/2.0"} {
+			t.Run(test.name+"/"+proto, func(t *testing.T) {
+				run := func(server *fakeOCC, want []string) (string, string, error) {
+					t.Helper()
+					out, notices, err := runOCCOverTLS(t, proto, server, test.args...)
+					server.mu.Lock()
+					defer server.mu.Unlock()
+					if !slices.Equal(server.requested, want) {
+						t.Errorf("requests = %v, want %v", server.requested, want)
+					}
+					return out, notices, err
+				}
+				out, notices, err := run(&fakeOCC{responses: responses}, test.requests)
+				if err != nil || notices != "" || !strings.Contains(out, test.id) {
+					t.Errorf("success: error = %v, stdout = %q, stderr = %q", err, out, notices)
+				}
+				const refusal = `raw:403 {
+					"error": {"code": "FORBIDDEN", "message": "The operation is not permitted."},
+					"meta": {"requestId": "req_99999999-9999-4999-8999-999999999999"}
+				}`
+				refused := &fakeOCC{responses: map[string]string{test.requests[0]: refusal}}
+				out, notices, err = run(refused, test.requests[:1])
+				var apiErr *occclient.APIError
+				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden ||
+					apiErr.Code != "FORBIDDEN" || apiErr.Message != "The operation is not permitted." ||
+					out != "" || notices != "" {
+					t.Errorf("refusal: error = %v, stdout = %q, stderr = %q", err, out, notices)
+				}
+			})
+		}
+	}
+}
+
+func TestLostMutationReplyWithWrappedNetworkError(t *testing.T) {
+	for _, test := range []struct {
+		op           string
+		wroteHeaders bool
+		want         bool
+	}{
+		{"remote error", true, true},
+		{"remote error", false, false},
+		{"dial", false, false},
+		{"read", false, true},
+		{"write", false, true},
+	} {
+		cause := &net.OpError{Op: test.op, Err: errors.New("transport stopped")}
+		request := &url.Error{Op: "Post", URL: "http://localhost", Err: cause}
+		err := fmt.Errorf("OCC operation failed: %w", request)
+		if got := lostMutationReply(err, test.wroteHeaders); got != test.want {
+			t.Errorf("op = %q, wroteHeaders = %t: lost reply = %t, want %t", test.op, test.wroteHeaders, got, test.want)
+		}
+	}
+}
+
+func TestUnsentMutationTransportErrorDoesNotSuggestRecovery(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request")
+	}))
+	defer server.Close()
+	// net/http rejects the header locally, but still returns a *url.Error.
+	keyFile := writeKeyFile(t, `{"data":{"key":"invalid\u0001"}}`)
+	for _, args := range [][]string{
+		{"--namespace", testNamespaceID, "agent", "deploy", testAgentID},
+		{"namespace", "create", "team-support"},
+	} {
+		options := []string{"--url", server.URL, "--service-key-file", keyFile, "--ca-bundle="}
+		out, notices, err := runOCCWithArgs(append(options, args...)...)
+		var requestErr *url.Error
+		if !errors.As(err, &requestErr) || out != "" || notices != "" {
+			t.Errorf("%v: error = %v, stdout = %q, stderr = %q; want only the local transport error", args, err, out, notices)
+		}
+	}
 }
 
 func TestOrdinaryDeployRefusalKeepsAPIError(t *testing.T) {
@@ -584,6 +751,7 @@ func TestUnreachableEndpointNamesTheURLAndTheCause(t *testing.T) {
 	keyFile := writeKeyFile(t, `{"data":{"key":"test-key"}}`)
 	for _, args := range [][]string{
 		{"installation", "get"},
+		{"namespace", "create", "team-support"},
 		{"--namespace", testNamespaceID, "agent", "deploy", testAgentID},
 		{"--namespace", testNamespaceID, "agent", "deploy-first", testAgentID, "--key", "review-1", "--configuration", "cfg_55555555-5555-4555-8555-555555555555", "--generation", "1"},
 	} {

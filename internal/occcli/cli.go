@@ -12,11 +12,14 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
@@ -194,9 +197,10 @@ func (app *application) namespaceCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			namespace, err := client.CreateNamespace(args[0], existingNamespace)
+			ctx, wroteHeaders := traceMutation(command.Context())
+			namespace, err := client.WithContext(ctx).CreateNamespace(args[0], existingNamespace)
 			if err != nil {
-				if lostMutationReply(err) {
+				if lostMutationReply(err, wroteHeaders()) {
 					notices := command.ErrOrStderr()
 					fmt.Fprintln(notices, "Namespace creation outcome is unconfirmed. Do not resend the create request.")
 					fmt.Fprintln(notices, "Keep the same connection options. Run occ namespace list, then use occ namespace get ID with the ID of a matching Namespace.")
@@ -727,9 +731,10 @@ func (app *application) agentCommand() *cobra.Command {
 					return err
 				}
 			}
-			revision, err := client.DeployAgent(namespace, args[0], overrides, development)
+			ctx, wroteHeaders := traceMutation(command.Context())
+			revision, err := client.WithContext(ctx).DeployAgent(namespace, args[0], overrides, development)
 			if err != nil {
-				return ordinaryDeployFailure(command.ErrOrStderr(), namespace, args[0], err)
+				return ordinaryDeployFailure(command.ErrOrStderr(), namespace, args[0], err, wroteHeaders())
 			}
 			if err := app.printItems(revision, false, []column{
 				{title: "ID", key: "id"},
@@ -1115,9 +1120,21 @@ func revisionSummary(client *occclient.Client, namespace, agentID, revisionID st
 	}
 }
 
-// A lost connection or interrupted request can leave a mutation unconfirmed.
-// Each command handles HTTP responses separately.
-func lostMutationReply(err error) bool {
+// Trace only the mutation, not any preceding reads. Hooks can run concurrently;
+// writing headers means the POST may have reached OCC, not that it committed.
+func traceMutation(ctx context.Context) (context.Context, func() bool) {
+	var wroteHeaders atomic.Bool
+	trace := &httptrace.ClientTrace{WroteHeaders: func() { wroteHeaders.Store(true) }}
+	return httptrace.WithClientTrace(ctx, trace), wroteHeaders.Load
+}
+
+func lostMutationReply(err error, wroteHeaders bool) bool {
+	// A written POST can lose its reply even if the nested network operation
+	// isn't a read or write. Client.Do also wraps local failures in *url.Error.
+	var requestErr *url.Error
+	if wroteHeaders && errors.As(err, &requestErr) {
+		return true
+	}
 	var op *net.OpError
 	if errors.As(err, &op) {
 		return op.Op == "read" || op.Op == "write"
@@ -1126,9 +1143,9 @@ func lostMutationReply(err error) bool {
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
-func ordinaryDeployFailure(notices io.Writer, namespace, agentID string, err error) error {
+func ordinaryDeployFailure(notices io.Writer, namespace, agentID string, err error, wroteHeaders bool) error {
 	var unconfirmed *occclient.UnconfirmedDeployError
-	if !errors.As(err, &unconfirmed) && !lostMutationReply(err) && !errors.Is(err, occclient.ErrInvalidDeploymentResponse) {
+	if !errors.As(err, &unconfirmed) && !lostMutationReply(err, wroteHeaders) && !errors.Is(err, occclient.ErrInvalidDeploymentResponse) {
 		return err
 	}
 	fmt.Fprintln(notices, "Deployment outcome is unconfirmed. Do not retry yet. Another deploy can create a second revision.")

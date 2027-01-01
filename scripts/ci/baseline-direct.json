@@ -192,6 +192,9 @@
       "TestArgumentCountRefusalsNameTheExpectedIDs": "cli/use-command",
       "TestWrongKindIDsNameTheExpectedPrefix": "cli/use-command",
       "TestUnreachableEndpointNamesTheURLAndTheCause": "cli/connect",
+      "TestMutationHTTPRepliesKeepTheirOutcome": "cli/connect",
+      "TestLostMutationReplyWithWrappedNetworkError": "cli/connect",
+      "TestUnsentMutationTransportErrorDoesNotSuggestRecovery": "cli/connect",
       "TestMissingNamespaceOffersTheKeyFileNamespace": "cli/connect"
     }
   },

@@ -1,7 +1,7 @@
 ---
 created: 2026-10-10
-updated: 2026-12-15
-last_updated_session: authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44
+updated: 2026-12-28
+last_updated_session: authoring-run/9f73e2e3-449d-49a7-8885-8aca13cddab3
 ---
 
 # CLI Agent metadata browsing flow
@@ -177,6 +177,14 @@ for each version, and that `--cursor` continues the history. See the PostgreSQL 
 
 ## Related docs
 
+**Lost POST replies.** If the connection or HTTP/2 stream ends after the CLI
+sends a POST but before any HTTP status arrives, the operator can start a
+separate read. [`occ agent deploy`](../guides/topics/agent-revisions.md#update-and-deploy)
+suggests `agent revisions` and `agent deployment-status`.
+[`occ namespace create`](../guides/deploy/production-agents.md#prepare-each-namespace)
+suggests `namespace list` and `namespace get`. Both return the original error
+without running the reads or repeating the POST.
+
 - [CLI command reference](../reference/cli.md)
 - [Unreadable Agent saved settings](../reference/agents.md#unreadable-saved-settings)
 - [PostgreSQL testing](../testing/postgresql.md)
@@ -188,6 +196,12 @@ for each version, and that `--cursor` continues the history. See the PostgreSQL 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 06:48: Separate optional recovery reads from the browsing trace. (authoring-run/9f73e2e3-449d-49a7-8885-8aca13cddab3 - f27d2ccd6c9df121c142ff7c152d4eb53ec934a3)
+
+- 2026-12-28 06:04: Clarify recovery when the POST is sent but no HTTP status arrives. (authoring-run/68992184-5c75-40ba-99ca-39a615204afc - a6a7dae86fccbcee356e86c89b3b02eac9c061e1)
+
+- 2026-12-28 05:44: Trace the read-only checks suggested after a lost CLI mutation reply. (authoring-run/8641f15b-5f8e-4cd5-a9af-f8d5a11d43c4 - 826c58775ee6ce27229cd377b94cef0a8155577f)
 
 - 2026-12-15 11:55: Show when the CLI writes the selection notice and when it returns without printing status. (authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44 - fb0ce1468eebf45dfa82b4d4f2e23bc74e8a466c)
 
