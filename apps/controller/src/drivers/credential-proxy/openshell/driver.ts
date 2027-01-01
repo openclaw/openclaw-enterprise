@@ -563,14 +563,22 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       return recipients;
     };
     await listAuthorizedRecipients();
+    const beforeWrite = new Map<string, OpenShellSandboxResponse>();
     const result = await updateOccTokenServiceProviderCopy(input, async () => {
-      await listAuthorizedRecipients();
+      for (const { sandbox, sandboxId } of await listAuthorizedRecipients()) {
+        beforeWrite.set(sandboxId, sandbox);
+      }
     });
     if (!result) {
       return;
     }
     const { provider, update } = result;
-    const targets: { sandboxId: string; sandboxName: string; receiptId?: string }[] = [];
+    const targets: {
+      sandboxId: string;
+      sandboxName: string;
+      receiptId?: string;
+      providerEnvRevision?: unknown;
+    }[] = [];
     if (update) {
       if (!update.mutationId || !Array.isArray(update.targetReceipts)) {
         throw new OpenShellCredentialDeliveryRefusedError();
@@ -597,6 +605,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           sandboxId: target.sandbox_id,
           sandboxName: target.sandbox,
           receiptId: receipt.receipt_id,
+          providerEnvRevision: target.provider_env_revision,
         });
       }
     } else {
@@ -609,7 +618,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const expectedKind = update
       ? "PROVIDER_MUTATION_KIND_UPDATE"
       : "PROVIDER_MUTATION_KIND_OBSERVE";
-    for (const { sandboxId, sandboxName, receiptId: mutationReceiptId } of targets) {
+    for (const target of targets) {
+      const { sandboxId, sandboxName } = target;
       const readTarget = async () => {
         const sandbox = await client.getSandbox({ workspace, name: sandboxName }, signal);
         if (
@@ -624,45 +634,67 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         }
         return sandbox;
       };
-      let sandbox = await readTarget();
-      if (sandbox.configurationActivated === false) {
+      if ((await readTarget()).configurationActivated === false) {
         continue;
       }
-      let receiptId = mutationReceiptId;
+      let receiptId = target.receiptId;
       const readStatus = () =>
         client.getSandboxProviderStatus(workspace, sandboxName, provider.name, signal, receiptId);
-      let status = await readStatus();
+      const initial = await readStatus();
       if (!receiptId) {
-        receiptId = status.receipt?.receiptId;
-        if (!receiptId || status.receipt?.kind !== expectedKind) {
+        receiptId = initial.receipt?.receiptId;
+        if (!receiptId || initial.receipt?.kind !== expectedKind) {
           throw new OpenShellCredentialDeliveryRefusedError();
         }
       }
-      while (
-        status.state === "PROVIDER_READINESS_STATE_PENDING" ||
-        status.state === "PROVIDER_READINESS_STATE_PERSISTED"
-      ) {
+      const confirmDelivery = async (status: OpenShellSandboxProviderStatus) => {
+        if (
+          status.state === "PROVIDER_READINESS_STATE_PENDING" ||
+          status.state === "PROVIDER_READINESS_STATE_PERSISTED"
+        ) {
+          return;
+        }
+        const sandbox = await readTarget();
+        const admission = sandbox.configurationAdmission;
+        if (admission?.state !== ADMISSION_ACCEPTED) {
+          throw new OpenShellCredentialDeliveryRefusedError();
+        }
+        const desired = assertProviderStatusReady(status, {
+          kind: expectedKind,
+          workspace,
+          sandboxId: sandbox.id,
+          sandboxName: sandbox.name,
+          provider,
+          receiptId,
+          attachmentEpoch: sandbox.spec?.provider_attachment_epoch,
+          providerEnvRevision: target.providerEnvRevision ?? admission.provider_env_revision,
+          configRevision: admission.config_revision,
+          policyHash: admission.policy_hash,
+          mainProcessInstanceId: sandbox.mainProcessInstanceId,
+        });
+        if (admission.provider_env_revision === desired.providerEnvRevision) {
+          return { sandbox, desired };
+        }
+        // OpenShell publishes supervisor readiness separately from Sandbox admission.
+        // Only the unchanged pre-write admission can still be catching up to this UPDATE.
+        const previous = beforeWrite.get(sandboxId);
+        if (
+          previous?.name !== sandboxName ||
+          previous.mainProcessInstanceId !== sandbox.mainProcessInstanceId ||
+          previous.spec?.provider_attachment_epoch !== desired.attachmentEpoch ||
+          admission.error ||
+          !positiveRevision(admission.provider_env_revision) ||
+          !isDeepStrictEqual(previous.configurationAdmission, admission)
+        ) {
+          throw new OpenShellCredentialDeliveryRefusedError();
+        }
+      };
+      let confirmed = await confirmDelivery(initial);
+      while (!confirmed) {
         await delay(250, undefined, { signal });
-        status = await readStatus();
+        confirmed = await confirmDelivery(await readStatus());
       }
-      sandbox = await readTarget();
-      const admission = sandbox.configurationAdmission;
-      if (admission?.state !== ADMISSION_ACCEPTED) {
-        throw new OpenShellCredentialDeliveryRefusedError();
-      }
-      const desired = assertProviderStatusReady(status, {
-        kind: expectedKind,
-        workspace,
-        sandboxId: sandbox.id,
-        sandboxName: sandbox.name,
-        provider,
-        receiptId,
-        attachmentEpoch: sandbox.spec?.provider_attachment_epoch,
-        providerEnvRevision: admission.provider_env_revision,
-        configRevision: admission.config_revision,
-        policyHash: admission.policy_hash,
-        mainProcessInstanceId: sandbox.mainProcessInstanceId,
-      });
+      const { sandbox, desired } = confirmed;
       if (repositoryProvider) {
         if (!client.getSandboxConfig || !client.getSandboxPolicyStatus) {
           throw new OpenShellCredentialDeliveryRefusedError();

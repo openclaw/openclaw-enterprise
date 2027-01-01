@@ -221,8 +221,12 @@ deploy a new revision under the same registration. See
 [managed model key replacement](../../guides/deploy/credential-lifecycle.md#replace-an-occ-tokenservice-managed-model-key).
 
 **OpenShell with OCC custody** can update delivery copies while an Agent runs.
-TokenService commits the replacement before notifying Credential Proxy. If
-delivery fails after commit, PATCH returns `503 DEPENDENCY_UNAVAILABLE`.
+TokenService commits the replacement before notifying Credential Proxy.
+The Provider can report `READY` before the Sandbox records the new environment.
+The Proxy waits for agreement only while the target and its admission still
+match the snapshot from before the write. It rechecks the same receipt and
+Sandbox within the request without resending the key.
+If delivery fails after commit, PATCH returns `503 DEPENDENCY_UNAVAILABLE`.
 The replacement stays in custody. Some copies may already have it.
 For a transient failure, correct the cause and
 [retry delivery](../credential-sources.md#retry-credential-delivery) without
