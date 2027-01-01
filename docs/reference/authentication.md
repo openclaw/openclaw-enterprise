@@ -13,7 +13,7 @@ and owns [authorization](authorization.md).
 See [administrator sign-in](authentication/service-api-keys.md#sign-in-as-a-human-administrator),
 [service keys](authentication/service-api-keys.md) and [OIDC sign-in](../guides/deploy/oidc-sign-in.md).
 The [Console](console.md) at `/console/` uses the session endpoints under `/api/auth/`.
-OCC offers no public signup or Controller API bearer authentication.
+Public signup and bearer authentication on the main listener are disabled.
 [SCIM](../guides/deploy/scim-users.md) accepts a directory bearer only under `/scim/v2`.
 
 ## Installation and account ownership
@@ -289,10 +289,9 @@ See the [request example](../guides/topics/iam.md#add-a-person) and
 
 ## Authorization and failures
 
-For each protected request, OCC resolves the session user or service-key
-principal through the selected IAM Driver and authorizes the exact resource
-operation. Each identity lookup
-and authorization decision loads current IAM policy, so account and permission
+For each protected request, OCC resolves the caller through the selected IAM
+Driver and authorizes the exact resource operation. Each identity lookup and
+authorization decision loads current IAM policy, so account and permission
 changes are visible across controller instances. Caller-supplied identity
 headers and bearer credentials are not authorization evidence.
 
@@ -307,7 +306,10 @@ Anonymous session inspection returns `200` with `data: null`.
 
 ## Automation credentials
 
-Non-Agent automation uses `x-api-key` with an existing IAM ServicePrincipal. [Service API keys](authentication/service-api-keys.md) defines issuance, credential precedence, exact scope, revocation, audit behavior, and failures. Keys do not inherit their issuer’s permissions or create human sessions.
+Automation uses [service API keys](authentication/service-api-keys.md) with a non-Agent ServicePrincipal. Keys cannot inherit their issuer’s permissions or create human sessions.
+
+Agents can use [Agent access tokens](authentication/agent-workloads.md)
+to fetch their own metadata with an explicit IAM grant.
 
 ## Evidence and related references
 

@@ -13,6 +13,7 @@ last_verified: "2026-10-27"
   - [`id`](#property-id)
   - [`implementation`](#property-implementation)
   - [`capability`](#property-capability)
+  - [`workloadIdentity`](#property-workload-identity)
   - [`supportsHarnessExecutionMode`](#property-supports-harness-execution-mode)
   - [`facets`](#property-facets)
   - [`harnessHome`](#property-harness-home)
@@ -61,6 +62,7 @@ The [exported interface](../../../packages/contracts/src/drivers/sandbox/index.t
 | ----------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation`  | Required    | Identify the selected Driver and its implementation.                                                                                                         |
 | <a id="property-capability"></a>`capability`                                        | Required    | Must be `"sandbox"`.                                                                                                                                         |
+| <a id="property-workload-identity"></a>`workloadIdentity`                           | Optional    | Verify the instance and delegates for [Agent access tokens](../authentication/agent-workloads.md).                                                           |
 | <a id="property-supports-harness-execution-mode"></a>`supportsHarnessExecutionMode` | Required    | OpenClaw mode support set during Driver construction. See [mode support](#harness-mode-support).                                                             |
 | <a id="property-facets"></a>`facets`                                                | Required    | Declare at least one distinct [containment facet](#containment-facets). Startup rejects unknown, duplicate, or empty declarations.                           |
 | <a id="property-harness-home"></a>`harnessHome`                                     | Optional    | Normalized absolute Harness user home. Compute uses it for Harness-local paths. Default: `/home/node`.                                                       |

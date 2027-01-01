@@ -16,6 +16,7 @@ import {
   requireConfiguration,
   validateSandboxDeploymentNetworkGrants,
   type AgentRevision,
+  type AgentWorkloadIdentity,
   type CredentialDeploymentConfiguration,
   type CredentialDeploymentContext,
   type CredentialDeploymentTarget,
@@ -77,6 +78,7 @@ import {
   awaitingLauncher,
   listenerCertificate,
   livePod,
+  observeExecution,
   observeHarnessState,
   podReady,
   probeReadiness,
@@ -113,7 +115,11 @@ import {
   transportCredential,
 } from "./provisioning.ts";
 import { executionRelease, launcherStatus, verifyExecutionRelease } from "./release.ts";
-import { strandsBoxStaticNetworkPolicySpec, type StrandsBoxGateway } from "./resources.ts";
+import {
+  strandsBoxStaticNetworkPolicySpec,
+  type StrandsBoxGateway,
+  type AgentMetadataCaller,
+} from "./resources.ts";
 
 export { configurationSchema, validateConfiguration, type StrandsBoxOptions } from "./options.ts";
 
@@ -205,6 +211,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     }),
   });
   readonly implementation = "strands-box";
+  readonly workloadIdentity?: AgentWorkloadIdentity;
+  private readonly agentMetadata?: AgentMetadataCaller;
   readonly maintenanceIntervalMs = 60_000;
   readonly harnessHome = "/home/node";
   readonly id: string;
@@ -255,6 +263,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     options: StrandsBoxOptions,
     selection: {
       readonly managed?: boolean;
+      readonly agentMetadata?: AgentMetadataCaller;
       readonly excludedCidrs: readonly string[];
       readonly id: string;
       readonly authentication: KubernetesAuthentication;
@@ -274,6 +283,32 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     this.id = selection.id;
     this.authentication = immutableCopy(selection.authentication);
     const launcher = options.kubernetes.stockLauncher;
+    if (launcher && selection.agentMetadata) {
+      this.agentMetadata = immutableCopy(selection.agentMetadata);
+      this.workloadIdentity = {
+        verifyExecution: async ({ revision, installationId, trustDomain, signal }) => {
+          if (revision.sandboxDriverId !== this.id || revision.harness.mode !== "dedicated") {
+            return;
+          }
+          const namespace = { id: revision.namespaceId, name: launcher.namespace };
+          const { podUid } = await observeExecution(
+            this.id,
+            () => this.observerClient(),
+            { namespace, revision, signal },
+            true,
+          );
+          if (!podUid) {
+            return;
+          }
+          // One dedicated workload. SPIRE restricts issuance to its trusted companion.
+          return {
+            assignmentId: podUid,
+            instanceId: podUid,
+            workloadSpiffeId: `spiffe://${trustDomain}/occ/${installationId}/pod/${podUid}`,
+          };
+        },
+      };
+    }
     if (selection.managed && !launcher) {
       throw new Error("drivers.credential_proxy is incompatible with the selected Sandbox.");
     }
@@ -682,6 +717,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       hasStrandsBoxPublicGitReads(context.revision.sandboxPolicy?.defaults),
       executionGrants(context.revision, this.excludedCidrs),
       this.excludedCidrs,
+      !!this.agentMetadata,
     );
     if (
       !config ||
@@ -948,6 +984,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     this.requireHarness(context.revision.harness);
     return provisionHarnessResources(
       {
+        ...(this.agentMetadata && { agentMetadata: this.agentMetadata }),
         driverId: this.id,
         options: this.options,
         excludedCidrs: this.excludedCidrs,

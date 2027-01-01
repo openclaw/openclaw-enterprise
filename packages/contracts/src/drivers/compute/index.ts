@@ -1,3 +1,4 @@
+import type { AgentWorkloadIdentity } from "../workload-identity.ts";
 import type {
   NamespaceEnsureResult,
   NamespaceDeleteResult,
@@ -271,6 +272,7 @@ export interface ComputeDriver extends Driver {
     existing?: AgentRevision,
   ): Promise<readonly import("../platform/index.ts").PlatformSnapshot[]>;
 
+  readonly workloadIdentity?: AgentWorkloadIdentity;
   /** Read existing owner evidence without adopting, refreshing, or verifying a live execution. */
   repositoryWorkerRestartDisposition?(
     revision: Readonly<AgentRevision>,

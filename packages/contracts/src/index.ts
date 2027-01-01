@@ -1830,6 +1830,7 @@ export type {
   SandboxHarnessRestart,
   SandboxHarnessObservation,
 } from "./drivers/sandbox/index.ts";
+export type { AgentWorkloadEvidence, AgentWorkloadIdentity } from "./drivers/workload-identity.ts";
 export {
   canonicalPluginPackageContent,
   pluginReleaseSummary,

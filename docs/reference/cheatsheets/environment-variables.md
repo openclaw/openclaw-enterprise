@@ -1,8 +1,8 @@
 # Environment variables cheat sheet
 
-The controller reads its environment and does not load `.env` automatically.
+The controller does not load `.env` automatically.
 See [configuration precedence](../settings.md) and [test variables](../../testing/README.md).
-This page omits undocumented variables generated for Agent containers and development tools.
+Generated container and development variables are omitted.
 
 ## CLI
 
@@ -26,9 +26,8 @@ For the [CLI installer](../../guides/cli.md#install-the-cli-and-start-a-local-st
 
 - `OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER` — Helm sets the [Google workload identity provider](../../guides/console/google-workload-identity.md) on the API container outside GKE. Omit on GKE.
 
-See the [production settings](../settings/production.md) or
-[development settings](../settings/development.md) for required inputs. The browser
-console uses the current origin and has no separate environment settings.
+Required inputs: [production](../settings/production.md) and [development](../settings/development.md).
+The console uses the current origin without separate settings.
 
 - `NODE_ENV` — Required mode: `development` or `production`; shared with the worker and bootstrap.
 - `OCC_HOST` — API bind address: one explicit Pod IP in production; loopback for host-process development.
@@ -37,6 +36,7 @@ console uses the current origin and has no separate environment settings.
 - `OCC_CONSOLE_THEME_DIR` — Optional absolute directory for the API's public [console theme bundle](../console/theming.md); applied at startup.
 - `OCC_CONFIG_PATH` — Absolute path to trusted Installation YAML. Required in production.
 - `OCC_INSTALLATION_CHECKSUM` — Optional lowercase SHA-256 hex digest of the [exact startup file](../configuration.md#installation-startup-configuration). Helm uses `controlPlane.installationChecksum`.
+- `OCC_AGENT_WORKLOAD` — [Agent access token](../authentication/agent-workloads.md) JSON for production API and worker. Default: off.
 - `OCC_AUTH_SECRET` — Signs sessions and provides key material for device-login handles and challenges. Production requires a high-entropy secret. Development has a local-only fallback.
 - `OCC_AUTH_BASE_URL` — Authentication, cookie, and exact development browser origin; required in production; default in development: `http://127.0.0.1:3000`.
 - `OCC_AUTH_RECOVERY_USER_ID` — Existing local password administrator protected for recovery when Google or OIDC sign-in is enabled.

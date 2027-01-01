@@ -112,6 +112,7 @@ import {
   type StrandsBoxOptions,
 } from "../drivers/sandbox/strands-box/driver.ts";
 import { ManagedOpenShellSandbox } from "../drivers/sandbox/openshell/managed.ts";
+import { agentWorkloadPolicy, agentWorkloadSettings } from "./agent-workload.ts";
 import {
   isScimGroupName,
   refuseRewrittenIpv4Host,
@@ -382,6 +383,7 @@ export type ServiceAccountDriverFactory = (
 
 export interface InstallationRuntimeDrivers {
   readonly platformDrivers?: readonly PlatformBinding[];
+  readonly agentWorkload?: ReturnType<typeof agentWorkloadSettings>;
   readonly channelDrivers?: readonly ChannelProviderDriver[];
   readonly defaultPresets?: readonly PresetDraftDefinition[];
   /** Bundled defaults replaced by a same-named `presets.files` entry; startup warns once each. */
@@ -1116,6 +1118,10 @@ async function composeInstallationConfiguration(
   loaded: { externalOwner?: InstalledDriver },
 ): Promise<InstallationRuntimeDrivers | undefined> {
   const environment = options.environment ?? process.env;
+  const workload = environment.OCC_AGENT_WORKLOAD;
+  if (workload !== undefined && options.mode !== "production") {
+    throw new Error("OCC_AGENT_WORKLOAD requires production mode.");
+  }
   if (environment.OCC_INSTALLATION_ID !== undefined) {
     throw new Error("OCC_INSTALLATION_ID is unsupported; the Installation is a singleton.");
   }
@@ -1772,6 +1778,7 @@ async function composeInstallationConfiguration(
         {
           id: sandbox.id,
           managed: managedBox,
+          ...(workload !== undefined && { agentMetadata: agentWorkloadPolicy(workload).caller }),
           excludedCidrs: kubernetes.network.excludedCidrs,
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,
@@ -2130,9 +2137,14 @@ async function composeInstallationConfiguration(
       "Production Compute Drivers must implement activateRevision, deactivateRevision, and stopRevision.",
     );
   }
+  const agentWorkload =
+    workload === undefined
+      ? undefined
+      : agentWorkloadSettings(workload, options.processRole ?? "api", computeDriver, sandboxDriver);
   const { repositoryPolicy: _repositoryPolicy, ...repositoryServices } = repositoryRuntime ?? {};
   return Object.freeze({
     platformDrivers,
+    ...(agentWorkload && { agentWorkload }),
     channelDrivers,
     defaultPresets: Object.freeze(defaultPresets),
     shadowedDefaultPresets: Object.freeze(shadowedDefaultPresets),

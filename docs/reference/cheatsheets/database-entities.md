@@ -118,6 +118,12 @@ For new revisions, `admitted_spec` records the selected Sources and any
 - `admitted_spec` includes optional `harness.modelProviderId`, requested `harness.overrides`, resolved `harness.configuration` and private `system_prompt.addition` (rendered text).
 - `admitted_at`
 
+### `agent_workload_assignments`
+
+Maps Agent revisions to verified workloads and delegates.
+[Retirement](../authentication/agent-workloads.md#retire-before-changing-proxies)
+invalidates assignment tokens but preserves IAM grants.
+
 ### `workspace_setups`
 
 Holds private initial workspace input for one exact Namespace and Agent. Activation

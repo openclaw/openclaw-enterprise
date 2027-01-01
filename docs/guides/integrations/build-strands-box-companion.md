@@ -72,6 +72,17 @@ docker buildx build --builder default --platform "linux/$arch" --network=none --
   --tag "$image" "$ctx"
 ```
 
+### Optional Agent identity
+
+For [Agent access tokens](../../reference/authentication/agent-workloads.md#stock-strands-box),
+add a verified SPIRE 1.15.3 Linux `spire-agent` executable for the target
+architecture to `$ctx/spire-agent`. The companion runs its Workload API
+client commands only. Add `--target agent-identity` to the build above.
+For Linux amd64, the executable in the 1.15.3 musl distribution has SHA-256
+`3f2f2a7ed936ab13b763b05ce77286d2a30dd68fc57014f0f499c30607730ca6`.
+Compare the installed `/opt/oce/strands-box/spire-agent` with the verified
+input before deploying. The default build omits this executable.
+
 ## Check the installed files
 
 Inspect a stopped container so you can check the files without starting Box.

@@ -1,3 +1,4 @@
+import type { AgentWorkloadIdentity } from "../workload-identity.ts";
 import type { SandboxDeploymentNetworkGrant } from "../../sandbox-deployment-network.ts";
 import type { RepositoryNetworkPolicy } from "../../repository-network-policy.ts";
 import type {
@@ -256,6 +257,7 @@ export interface SandboxNetworkPolicyScope {
 }
 
 export interface SandboxDriver extends Driver {
+  readonly workloadIdentity?: AgentWorkloadIdentity;
   /**
    * OpenClaw mode support, set in the constructor from Driver identity and Installation settings.
    * Refusal reasons contain only the setting name and a corrective action.

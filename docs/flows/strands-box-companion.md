@@ -14,13 +14,13 @@ allowed requests, [the Proxy can forward an opaque placeholder](../reference/dri
 
 ## Entry Points
 
-Configure [Kubernetes Compute and Strands Box](../reference/drivers/strands-box.md). Compute passes the revision, namespace and workload requirements through [`apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts:SandboxHarnessRuntime.prepare`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts).
+[Kubernetes Compute](../reference/drivers/strands-box.md) supplies the revision, namespace and requirements through [`apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts:SandboxHarnessRuntime.prepare`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts).
 
-[Build the companion](../guides/integrations/build-strands-box-companion.md) for the target OCE runtime architecture with reviewed `strands-box`, `strands-box-sock-alias` and `strands-box-contain-trampoline` binaries, matching modules in `bridge/`, and [its Dockerfile](../../deploy/runtime/strands-box/Dockerfile). The image runs as `node`.
+[Build the companion](../guides/integrations/build-strands-box-companion.md) with reviewed Box binaries and matching OCE modules. Run as `node`.
 
 ## Flow
 
-Discovery checks the Harness Service even before workload readiness.
+Discovery checks the Harness Service before readiness.
 
 ```mermaid
 graph TD
@@ -105,7 +105,7 @@ Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting
    before appending unchanged Box allowances.
 2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.ts)
    for the exact image, ReplicaSet controller ServiceAccount and
-   `request.namespace`. Use the same namespace in the
+   `request.namespace`. Use that namespace in the
    [stock launcher configuration](../reference/drivers/strands-box.md#stock-launcher-preview)
    with its required Compute settings. Use the managed `oce-<15-hex>` name or
    a pre-created Restricted namespace registered via `existingNamespace`.
@@ -140,6 +140,11 @@ and exits 0 without starting the Harness.
 On either signal, the [launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
 stops the version probe or cancels connection and skips Box startup; after launch
 it forwards shutdown to Box. Loss of supervision ends the workload.
+
+### Agent metadata
+
+The [optional socket](../reference/authentication/agent-workloads.md#stock-strands-box) serves active revisions through the
+[authenticated companion](agent-workload-identity.md).
 
 ### Managed Source startup
 
@@ -329,6 +334,8 @@ Inspect revision and Pod status. Exclude bearer headers and Secret values from l
 - 2026-12-22 19:26: Trace reviewed seccomp baseline acceptance. (authoring-run/c79e8bfa-67a3-41ad-a3ba-17752b972c28 - 7afc89f015d7dafb80900972217b143041037d4f)
 
 - 2026-12-18 23:26: Include Google token delivery. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
+
+- 2026-12-17 11:35: Link the optional metadata read. (authoring-run/67133ab8-267d-4c2a-abcf-0c14ca966fe8 - 89c81c7e7f8417f355b87a55c4c85e7dbd3ac72f)
 - 2026-12-16 19:38: Trace private addresses shared across approved Box routes. (authoring-run/eb1b331e-5a41-41a3-8ae1-738bbaf36a90 - 2f8e9e4b2a7a41823ad1c05d60ba3e5024d603a8)
 
 - 2026-12-15 22:57: Distinguish bound credential injection from forwarding a placeholder. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)

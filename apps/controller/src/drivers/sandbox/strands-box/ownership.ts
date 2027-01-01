@@ -22,6 +22,10 @@ export const PROJECTION_ANNOTATION = "openclaw.dev/strands-box-projection";
 export type ExecutionContext = SandboxNamespaceContext &
   Pick<CredentialDeploymentContext, "revision" | "dispatchStagedWrite">;
 
+export type RevisionScope = Pick<SandboxHarnessContext, "revision"> & {
+  readonly namespace: Pick<SandboxNamespaceContext["namespace"], "id" | "name">;
+};
+
 export function isPodUid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f-]{36}$/u.test(value);
 }
@@ -30,10 +34,7 @@ export function resourceName(namespaceId: string, agentId: string, revisionId: s
   return `strands-${sha256Hex(JSON.stringify([namespaceId, agentId, revisionId]), 32)}`;
 }
 
-export function harnessResourceRef(
-  driverId: string,
-  context: Pick<SandboxHarnessContext, "namespace" | "revision">,
-): SandboxResourceRef {
+export function harnessResourceRef(driverId: string, context: RevisionScope): SandboxResourceRef {
   if (
     context.revision.namespaceId !== context.namespace.id ||
     context.revision.sandboxDriverId !== driverId
@@ -50,7 +51,7 @@ export function harnessResourceRef(
 
 export function revisionLabels(
   driverId: string,
-  context: Pick<SandboxHarnessContext, "namespace" | "revision">,
+  context: RevisionScope,
 ): Readonly<Record<string, string>> {
   return {
     [MANAGED]: sha256Hex(driverId, 20),
@@ -88,7 +89,9 @@ export function owned(resource: KubernetesObject, namespaceId: string, driverId:
   }
 }
 
-export function api(context: SandboxNamespaceContext): KubernetesObjectApi {
+type ClientContext = Pick<SandboxNamespaceContext, "kubernetes" | "signal">;
+
+export function api(context: ClientContext): KubernetesObjectApi {
   if (!(context.kubernetes instanceof KubernetesObjectApi)) {
     throw new Error("Strands Box requires Compute's Kubernetes object client.");
   }
@@ -131,7 +134,7 @@ export async function namespaceIsAbsent(context: SandboxNamespaceContext): Promi
 }
 
 export async function read(
-  context: SandboxNamespaceContext,
+  context: ClientContext,
   ref: KubernetesObject,
 ): Promise<KubernetesObject | undefined> {
   try {

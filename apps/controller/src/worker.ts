@@ -1,5 +1,6 @@
 import { OpenShellCredentialProxyDriver } from "./drivers/credential-proxy/openshell/driver.ts";
 import { runtimeAuditReference } from "@openclaw-enterprise/audit";
+import { enrollAgentWorkloads } from "./worker/agent-workload.ts";
 import {
   admitGitHubRepositoryCredentials,
   publicRepositoryMetadataRequests,
@@ -1542,6 +1543,8 @@ const MAX_STOPPED_PREDECESSOR_RECORDS = 4_096;
 const MAX_AUDITED_PENDING_LIFECYCLE_RECORDS = 4_096;
 
 export class ControllerWorker {
+  private readonly enrollWorkloads: ((installationId: string) => Promise<void>) | undefined;
+  private workloadEnrollment: Promise<void> | undefined;
   private readonly metrics: OccMetrics | undefined;
   private passOutcome: WorkOutcome = "error";
   /** The revision this pass asked Compute to prepare, if any. */
@@ -1671,6 +1674,18 @@ export class ControllerWorker {
       "Worker convergence timeout",
     );
     const drivers = options.drivers;
+    const settings = drivers?.agentWorkload;
+    this.enrollWorkloads = settings
+      ? (installationId) =>
+          enrollAgentWorkloads(
+            settings,
+            options.pool,
+            this.state,
+            installationId,
+            this.abort.signal,
+            this.emit,
+          )
+      : undefined;
     this.driverConfigurations = installationDriverConfigurations(drivers?.installation);
     for (const definition of this.driverConfigurations) {
       this.configurations.register(definition);
@@ -1998,6 +2013,7 @@ export class ControllerWorker {
       ...(this.sandbox === undefined ? {} : { sandboxDriverId: this.sandbox.id }),
     });
     this.loop = this.run();
+    this.workloadEnrollment = this.enrollWorkloads?.(installation.id);
     this.authenticationStateCleanup = this.expireAuthenticationStates(provisioning);
     const collector = this.auditOtlp;
     if (collector !== undefined) {
@@ -2028,7 +2044,12 @@ export class ControllerWorker {
       this.stopping = true;
       this.abort.abort();
     }
-    await Promise.all([this.loop, this.authenticationStateCleanup, this.auditOtlpLoop]);
+    await Promise.all([
+      this.loop,
+      this.workloadEnrollment,
+      this.authenticationStateCleanup,
+      this.auditOtlpLoop,
+    ]);
     // A claim's heartbeat starts health checks that the loop does not await.
     await this.pendingHealth;
   }

@@ -1943,6 +1943,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -4009,6 +4010,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preAgentWorkloads"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4604,6 +4606,12 @@ test(
           const selectedRepositories =
             prefix === 94 || history === "preRepositoryTokenSources" ? 1 : 0;
           await assertCompletedHistory(db, receipts, selectedRepositories, policyVersion);
+          if (history === "preAgentWorkloads") {
+            assert.equal(
+              (await db.app.query("SELECT 1 FROM occ.agent_workload_assignments LIMIT 1")).rowCount,
+              0,
+            );
+          }
           // The network policy fixture contains several historical revisions.
           // It probes the runtime filter separately after the upgrade.
           if (!beforeNetwork) {
@@ -7074,6 +7082,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7331,6 +7340,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preAgentWorkloads"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -8191,6 +8201,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8271,6 +8282,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [163, "CREATE TRIGGER"],
                 [162, "CREATE FUNCTION"],
                 [161, "ALTER TABLE"],
                 [160, "GRANT"],

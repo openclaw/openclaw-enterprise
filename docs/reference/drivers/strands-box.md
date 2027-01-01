@@ -271,6 +271,8 @@ it for cleanup, rotate or revoke retired keys, and use a fresh Agent and key.
 Omit `stockLauncher` for the receiver (its processes can read the key);
 enable development mode per deployment and redeploy for a replacement.
 
+[Metadata access](../authentication/agent-workloads.md#stock-strands-box) requires ServicePrincipal `read` on its Agent.
+
 ### Use a managed OpenAI Source
 
 [Retire managed revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)

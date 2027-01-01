@@ -59,6 +59,7 @@ import {
   strandsBoxService,
   strandsBoxStaticNetworkPolicySpec,
   STRANDS_STATUS_PORT,
+  type AgentMetadataCaller,
   type StrandsBoxEndpointEgressRule,
   type StrandsBoxGateway,
 } from "./resources.ts";
@@ -78,6 +79,7 @@ export interface PolicyRefreshParams {
 }
 
 export interface ProvisionHarnessParams extends PolicyRefreshParams {
+  readonly agentMetadata?: AgentMetadataCaller;
   readonly dns: KubernetesWorkloadPeer;
   readonly routing: KubernetesGatewayRoutingOptions;
   readonly resolveGatewayRoute: (
@@ -540,6 +542,7 @@ export async function provisionHarnessResources(
       routing,
       context.revision.sandboxPolicy,
       context.revision.credentialDeployment?.networkAccessPolicy,
+      ...(params.agentMetadata ? [params.agentMetadata] : []),
     ]),
   );
   const labels = revisionLabels(driverId, context);
@@ -585,6 +588,7 @@ export async function provisionHarnessResources(
     gateway,
     inputs,
     endpointEgress,
+    params.agentMetadata,
   );
   // Preflight all names before creating any object. Revalidate the object actually
   // found when creating or adopting each name because another writer may have arrived.

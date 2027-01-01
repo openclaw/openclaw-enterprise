@@ -87,15 +87,11 @@ ServiceAccount and can project a short-lived, audience-scoped ServiceAccount
 token into that Agent's version Pods. The token is credential evidence for the
 Agent's existing ServicePrincipal, not another platform principal.
 
-That evidence comes from its issuing cluster and ServiceAccount; it is not a
-portable OCE Agent identity, so a Gateway and dedicated Harness in different
-cluster trust domains cannot share one cluster's ServiceAccount identity. OCC
-token verification, identity exchange, and ServicePrincipal workload
-authentication through the controller API remain deferred: a future path must
-verify each environment's local evidence, exchange it for a short-lived
-credential scoped to the existing Agent ServicePrincipal and version, and authenticate the Gateway and Harness
-independently. Until OCC has that verifier, exchange, authorization, and a
-runtime client, the projected token does not authenticate an Agent request.
+OCC does not exchange projected Kubernetes tokens. When a Driver verifies
+the running workload, OCC can exchange its JWT-SVID for an
+[Agent access token](authentication/agent-workloads.md).
+The Agent's ServicePrincipal needs an explicit `read` grant. The token
+can only fetch that Agent's metadata, even if the principal has broader grants.
 
 An unknown identity is denied. Email addresses, display names, caller-supplied
 identity headers, or membership in another Namespace do not grant access.
