@@ -112,6 +112,16 @@ function emptyFileResult(path: string, issues: RunnerIssue[]) {
   };
 }
 
+function abandonedSetupResult(path: string) {
+  return emptyFileResult(path, [
+    issue(
+      "setup-abandoned",
+      `not started: an earlier file's preparation or cleanup did not finish: ${path}`,
+      { file: path },
+    ),
+  ]);
+}
+
 function imageDigests(env: NodeJS.ProcessEnv) {
   const names = {
     controller: "OCC_TEST_PRODUCTION_CONTROLLER_IMAGE",
@@ -176,24 +186,21 @@ async function runFile(
     return emptyFileResult(relativePath, issues);
   }
 
-  // An abandoned preparation or cleanup most likely still holds the CI state lock. This file's
-  // preparation would wait for it until the deadline and then report a prepare-timeout of its own.
+  // An abandoned step may still hold the CI state lock.
   if (abandonedSteps > 0) {
-    issues.push(
-      issue(
-        "setup-abandoned",
-        `not started: an earlier file's preparation or cleanup did not finish: ${relativePath}`,
-        { file: relativePath },
-      ),
-    );
-    return emptyFileResult(relativePath, issues);
+    return abandonedSetupResult(relativePath);
   }
 
   const inputs = fileInputEnv(lane, file);
   const modelInputs = mergeEnv(inputs, file.env);
   if (prepareFile) {
     try {
-      const prepare = () => {
+      const prepare = async () => {
+        // A cleanup can time out while this file waits in the queue. Check again
+        // after withinLimit admits the step, before touching the lane state.
+        if (abandonedSteps > 0) {
+          return null;
+        }
         requireJournal?.(true);
         const options = {
           lane: { name: lane.name, env: lane.env, requiredEnv: lane.requiredEnv },
@@ -205,9 +212,12 @@ async function runFile(
           },
           requireJournal,
         };
-        return prepareFile(options);
+        return (await prepareFile(options)) ?? {};
       };
-      const result = (await setup(() => withinLimit(prepare, prepareLimitMs()))) ?? {};
+      const result = await setup(() => withinLimit(prepare, prepareLimitMs()));
+      if (result === null) {
+        return abandonedSetupResult(relativePath);
+      }
       const cleanup = optionalReporterField(result, "cleanup") ?? null;
       if (cleanup !== null && !isFileCleanup(cleanup)) {
         throw new Error("prepareFile cleanup must be a function");

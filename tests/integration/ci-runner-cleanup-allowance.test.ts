@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 import {
@@ -28,7 +28,10 @@ interface RunnerSummary {
     status: string;
     counts: { passed: number; total: number };
     issues: RunnerIssue[];
-    cleanup?: { status: string };
+    nodeExitCode: number | null;
+    startOffsetMs: number;
+    wallDurationMs: number;
+    cleanup: { status: string } | null;
   }[];
 }
 
@@ -37,6 +40,69 @@ interface RunnerSummary {
 const hangForever = "new Promise(() => setInterval(() => {}, 1_000))";
 
 const passingLaneFixture = 'import test from "node:test";\ntest("runs", () => {});\n';
+
+async function writeQueuedCleanupLane(root: string, hang: boolean) {
+  const files: string[] = [];
+
+  // The first test waits for its peer. Its cleanup then lets the peer finish.
+  for (const [name, gate] of [
+    ["first", "second"],
+    ["second", "first-cleanup"],
+    ["queued", "second-cleanup"],
+  ] as const) {
+    const path = `tests/integration/${name}.test.mjs`;
+    files.push(path);
+    await writeFile(
+      join(root, path),
+      `
+import { existsSync, writeFileSync } from "node:fs";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+
+writeFileSync("state/${name}", "");
+test("runs", async () => {
+  while (!existsSync("state/${gate}")) { await delay(10); }
+});
+`,
+    );
+  }
+  await writeRunnerManifest(root, {
+    lanes: {
+      queue: { fileConcurrency: 2, parallelFiles: files, files: files.map((path) => ({ path })) },
+    },
+  });
+
+  // Wait for both real children to close, not a guessed shutdown delay. The second
+  // cleanup then gets the queue before the first slot can prepare the next file.
+  await writeFile(
+    join(root, "scripts/ci/prepare.ts"),
+    `
+import { subscribe } from "node:diagnostics_channel";
+import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+import { basename } from "node:path";
+
+const closed = [];
+subscribe("child_process", ({ process }) => closed.push(once(process, "close")));
+const mark = (name) => writeFileSync(new URL("../../state/" + name, import.meta.url), "");
+
+export function prepareFile({ file }) {
+  const name = basename(file.path, ".test.mjs");
+  if (name === "queued") {
+    mark("queued-prepare");
+    return;
+  }
+  return {
+    cleanup() {
+      mark(name + "-cleanup");
+      return name === "first" ? Promise.all(closed) : ${hang ? hangForever : "undefined"};
+    },
+  };
+}
+`,
+  );
+  return files;
+}
 
 describe("runner cleanup allowances", { concurrency: true }, () => {
   test("run gives up on a hung cleanup after its allowance, ends its commands and starts no later file", async (t) => {
@@ -115,6 +181,67 @@ describe("runner cleanup allowances", { concurrency: true }, () => {
     // after the runner had listed its processes (finding 2182).
     await processTree.assertExited();
   });
+
+  // The short lane has only 600 ms left at timeout, below the one-second start margin.
+  for (const [cleanup, laneMs, expected] of [
+    ["timely", 30_000, "passed"],
+    ["hung", 30_000, "setup-abandoned"],
+    ["hung", 2_000, "lane-deadline"],
+  ] as const) {
+    test(`run reports ${expected} for a file queued behind a ${cleanup} cleanup`, async (t) => {
+      const root = await createRunnerFixture(t);
+      const { statePath, resultsPath } = runnerArtifactPaths(root, "queue");
+      const hang = cleanup === "hung";
+      const files = await writeQueuedCleanupLane(root, hang);
+
+      // Start both budgets at the second cleanup, regardless of child startup time.
+      const started = Date.now();
+      const result = await runRunnerAsync(
+        laneArgs(root, "queue", statePath, resultsPath),
+        {
+          CI_RUNNER_FILE_CONCURRENCY: "2",
+          CI_RUNNER_CLEANUP_TIMEOUT_MS: "1400",
+          CI_RUNNER_DEADLINE_MS: String(started + laneMs),
+        },
+        { timeout: 60_000, execArgv: heldClock(started, [join(root, "state/second-cleanup")]) },
+      );
+      assert.equal(result.error, undefined, result.stderr);
+      assert.equal(result.status, hang ? 1 : 0, result.stderr);
+      const summary: RunnerSummary = JSON.parse(await readFile(resultsPath, "utf8"));
+      const [first, second, queued] = summary.files;
+      assert.ok(first && second && queued);
+      assert.deepEqual(
+        summary.files.map((file) => file.path),
+        files,
+      );
+      assert.equal(first.status, "passed");
+      assert.equal(second.counts.passed, 1);
+      const markers = (await readdir(join(root, "state"))).filter((name) =>
+        name.startsWith("queued"),
+      );
+      assert.deepEqual(markers.sort(), hang ? [] : ["queued", "queued-prepare"]);
+      if (!hang) {
+        assert.equal(queued.status, "passed");
+        assert.equal(queued.counts.passed, 1);
+        return;
+      }
+
+      // The queued file took the free slot while the second file still owned cleanup.
+      assert.ok(queued.startOffsetMs < second.startOffsetMs + second.wallDurationMs);
+      assert.deepEqual(second.cleanup, { status: "timeout", timeoutMs: 1400 });
+      assert.deepEqual(
+        summary.issues.map(({ code, file }) => [code, file]),
+        [
+          ["cleanup-timeout", second.path],
+          [expected, queued.path],
+        ],
+      );
+      assert.equal(queued.status, "failed");
+      assert.equal(queued.nodeExitCode, null);
+      assert.equal(queued.counts.total, 0);
+      assert.equal(queued.cleanup, null);
+    });
+  }
 
   test("run ends the cleanups of files the deadline stopped together one allowance past it", async (t) => {
     const root = await createRunnerFixture(t);
