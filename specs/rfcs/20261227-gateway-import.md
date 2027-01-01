@@ -21,22 +21,18 @@ author: roboclaw-bot
 Contributor recommendations for maintainer confirmation:
 
 - **Pilot:** Disposable k3d, [Embedded development mode](../../docs/reference/agents/deployment.md#development-mode), channels disabled. Require informed consent that tools acting on imported history and approved instructions can copy the dedicated model credential. Revoke it at the provider after the run.
-- **Intake:** Only a cluster administrator can opt in the designated Installation with the proposed Helm value `gatewayImport.pilot: true`. Default off. Namespace requests cannot enable it.
+- **Intake:** Only the cluster administrator can set `gatewayImport.pilot: true` at install time; it defaults off and cannot change during the Installation’s lifetime. To end the pilot, the administrator deletes the disposable Installation and its k3d cluster.
 - **Credentials:** Report provider profiles, channel tokens and device keys as “not carried”. A saved sign-in does not block import. Execution rules, stored approvals and grants do.
 - **Restore:** Use upstream OpenClaw, never direct database writes. Keep Apply disabled until the lifecycle rules below are documented and a pinned image proves restore, preflight, Doctor, credential omission and fresh SQLite binding without history loss. The [current pin](../../deploy/runtime/openclaw-source.json) lacks [SQLite replacement support](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/infra/client-credential-migration.ts#L346-L396).
 - **Storage:** Keep the archive, extraction and omitted secrets in memory-only upload staging. Only verified credential-free inputs reach separate memory scratch. Retain approved state on the Agent’s own Gateway claim.
-- **Disposal:** The API deletes each staged archive at the first of refusal, expiry, abandonment or Apply completion (success or failure). Compute deletes scratch when the restore Job ends. Pod removal is the backstop.
+- **Disposal:** The API deletes each staged archive at the first of refusal, expiry, abandonment or Apply completion (success or failure). The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, OCE deletes the owned Job with foreground propagation and confirms its Pods are gone before declaring memory-backed `emptyDir` scratch disposed.
 - **Failure:** Never start partial state or overwrite a completed restore. Preserve completed state if first start fails.
 
 ## Installation admission
 
 Before acknowledging or accepting any archive bytes, OCC verifies the enabled Installation, Namespace authority, explicit development consent and protected staging. Bind the preview to that Installation, policy, archive, image and approved inventory. New Apply work requires the same enabled pilot.
 
-During an idle [Helm rollout](../../deploy/helm/openclaw-enterprise/templates/deployments.yaml), Helm writes `gatewayImport.pilot` in the administrator-controlled `openclaw-enterprise-import-policy` ConfigMap in the Installation’s release namespace before replacing any Pod; that write is the policy cutoff. The API reads this key directly from the Kubernetes API at preview and new Apply admission, and every worker does so immediately before first activation, even during API replacement. Off, missing, mismatched or unreadable means no new work or activation: the Agent stays stopped, the import fails and terminal cleanup runs.
-
-Before new-work admission, reauthorize the original actor for the same Installation, Namespace and request. A matching committed Apply returns its recorded result regardless of pilot state. It creates nothing. Cleanup and authorized status remain available.
-
-The outgoing API cancels reserved uploads at shutdown. Uncommitted imports are cancelled and residual staging disappears with the Pod.
+Namespace requests cannot enable the pilot. Reauthorize the original actor for the same Installation, Namespace and request. A matching committed Apply returns its recorded result without creating work. Cleanup and authorized status remain available.
 
 ## Interface changes
 
@@ -48,7 +44,7 @@ Preview inspects the archive and both snapshots before offering Apply. Confirm o
 
 ### IAM
 
-Limit API and worker policy access to `get` on that ConfigMap. Require Namespace Agent and Configuration creation rights, exact Source and deployment permissions, and authorized deletion. Reauthorize dispatch and result reads. Audit outcomes and denials without contents.
+Require Namespace Agent and Configuration creation rights, exact Source and deployment permissions, and authorized deletion. Reauthorize dispatch and result reads. Audit outcomes and denials without contents.
 
 ### Database entities
 
@@ -82,7 +78,7 @@ flowchart LR
 
 - **AC-1:** Import a real `openclaw backup create --verify` archive with approved files and old sessions. Continue one with a real model reply. Verify continuity after Pod replacement.
 - **AC-2:** Report both versions. Support older stores or explain refusal. Preserve the original.
-- **AC-3:** Prove pilot isolation, credential omission, approval refusal and authorized replay after disablement. No duplicate Agent or archived channel traffic.
+- **AC-3:** Prove pilot isolation, credential omission, approval refusal and authorized replay after reply loss. No duplicate Agent or archived channel traffic.
 - **AC-4 (future Attach):** Detach without data loss.
 - **AC-5:** Match approved file digests. Omitted content never enters the live workspace.
 - **AC-6:** Verify exclusive access, memory limits, temporary-data disposal and the [failure outcomes](../plans/20261227-gateway-import.md#operator-outcomes).

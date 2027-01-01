@@ -18,13 +18,13 @@ rfc: ../rfcs/20261227-gateway-import.md
 
 ## Pilot boundary
 
-Only the administrator enables `gatewayImport.pilot: true` on the designated disposable Installation. Require Embedded consent and Namespace authority before upload. New Apply work requires a passing preview and qualified image.
+The administrator sets `gatewayImport.pilot: true` only at installation. The setting is fixed until the administrator deletes the disposable Installation and its k3d cluster.
 
-Disable only when idle. Helm updates `gatewayImport.pilot` in the release namespace’s `openclaw-enterprise-import-policy` ConfigMap before Pod replacement. From that write, live Kubernetes API reads govern preview, new Apply and first activation; workers cannot use cached permission. Off, missing, mismatched or unreadable means no start and terminal cleanup. The outgoing API cancels uploads at shutdown.
+Require Embedded consent and Namespace authority before upload. New Apply work requires a passing preview and qualified image. Authorized replay returns the recorded result without creating work.
 
-The API deletes staged archives per import on the earliest of refusal, expiry, abandonment or Apply completion, including failure. Compute deletes scratch at Job end. Neither waits for Pod removal.
+The API deletes each staged archive at the first of refusal, expiry, abandonment or Apply completion, including failure.
 
-Authorized matching replay of a committed Apply returns the saved result even when disabled. It creates nothing. Preserve cleanup and authorized status reads.
+The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, OCE deletes the owned Job with foreground propagation and confirms its Pods are gone before declaring memory-backed `emptyDir` scratch disposed.
 
 ## Operator outcomes
 
@@ -38,15 +38,17 @@ Authorized matching replay of a committed Apply returns the saved result even wh
 
 ## Acceptance checks
 
-The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
+The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import archive disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
 
-Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Show zero unauthorized bytes, cancellation during upload, no activation by an old worker after the ConfigMap changes or becomes unreadable, and authorized replay after disablement without duplication. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove a saved sign-in is omitted and the fresh client identity works with the new Source. Repeat on main.
+Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Verify zero bytes accepted outside the pilot, no duplicate work after reply loss and no surviving restore Pods after a crash. Process exit alone is not disposal. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove a saved sign-in is omitted and the fresh client identity works with the new Source. Repeat on main.
 
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Fix pilot scope at installation and verify restore Pod removal. Supersedes the live policy proposal in `43d8dba26340`.
 
 - 2027-01-01: Name the pilot ConfigMap and policy cutoff. Revises `9ca0f1808928`.
 
