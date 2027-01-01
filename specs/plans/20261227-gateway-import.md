@@ -31,9 +31,29 @@ The refusal test checks that a rejected preview sends no archive bytes. It does 
 
 One final PR owns the [bundled Kubernetes Driver](../../apps/controller/src/drivers/compute/kubernetes/index.ts) and its restore-specific integration coverage. No other PR changes that entry point.
 
+**Blocked:** The [pinned runtime](../../deploy/runtime/openclaw-source.json) cannot give restored SQLite state a fresh client identity. Keep bundled Apply unavailable. Before implementing activation, identify a supported upstream operation and image that meet the [final-path binding requirement](../rfcs/20261227-gateway-import.md#restore-state-before-first-start). Doctor alone cannot supply it.
+
 - Reserve one non-restarting staging owner. Keep the archive and verifier scratch encrypted, quota-limited and off the host filesystem outside the protected allocation. Check the original owner and mounted backing through Apply. Only the authenticated transfer endpoint communicates with the recipient. Offline archive tools receive neither model credentials nor network access.
-- Give the restore Job a fresh Agent-owned Gateway claim and the destination Gateway image. Bind delivery to the writer UID, claim, live work, digest and deadline. Transfer the verified archive once into encrypted scratch, not the staging mount.
-- Follow [restore state before first start](../rfcs/20261227-gateway-import.md#restore-state-before-first-start). Run `openclaw backup restore FILE --target DIR` with an empty directory on the claim. Map state and custom Agent directories from `manifest.json`. Activate only the reviewed settings and workspace. Run `openclaw doctor` before startup. Report incompatible stores. OCE does not convert history or write the session database.
+- Bind the restore Job to the destination Gateway image, writer Pod UID, fresh claim UID, work, digest and deadline. Mount separately keyed, encrypted per-Job storage at `/scratch`. Never extract the archive onto the claim. Do not deliver until the mount and quota match.
+
+Use these commands in order. After extraction, resolve `state_asset` from the verified manifest below `/scratch/restored`. Use reviewed offline configuration mapping `main` to its extracted `agentDir`. The extraction root is not the state asset.
+
+```sh
+openclaw backup restore "$verified_archive" --target /scratch/restored
+export OPENCLAW_STATE_DIR="$state_asset"
+openclaw backup sqlite create --global --repository /scratch/snap --json
+openclaw backup sqlite create --agent main --repository /scratch/snap --json
+```
+
+Use the returned `snapshotPath` values for `global_snapshot` and `agent_snapshot`. When versions differ, run `openclaw database preflight "$global_snapshot/database.sqlite" --json`. Report incompatible or indeterminate results. Stop before writing if either snapshot could carry excluded authority. Never copy raw databases.
+
+```sh
+export OPENCLAW_STATE_DIR=/home/node/.openclaw
+openclaw backup sqlite restore "$global_snapshot" --target "$OPENCLAW_STATE_DIR/state/openclaw.sqlite"
+openclaw backup sqlite restore "$agent_snapshot" --target "$OPENCLAW_STATE_DIR/agents/main/agent/openclaw-agent.sqlite"
+```
+
+- Copy only approved files to `/home/node/.openclaw/workspace`. Map `manifest.json` entries by `assets[].sourcePath` and `archivePath`. Never copy source credentials. Require upstream binding of a fresh `/home/node/.openclaw/client/credentials.sqlite` at the final paths. Run `openclaw doctor` with the final state root and reviewed Configuration before startup.
 - Verify original session IDs, messages, branches, timestamps, file digests and the new local identity. Record completion against the Agent, revision, claim UID, volume, image, archive and manifest. Never replay a completed write.
 - Stop on owner loss before commit. Isolate partial targets and require a fresh preview. On success, failure, death or expiry, the allocator verifies scratch drain, key absence and destruction independently of the writer. Block Gateway creation until the receipt and cleanup evidence match. Keep stale or uncertain resources for recovery.
 - Use the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml). Delete only the owning Job with a UID precondition and foreground propagation. Confirm its Pods are gone by owner UID. No direct Pod deletion or added worker grant. On redeploy verify the original claim, volume and receipt. Preserve replacements during cleanup.
@@ -48,11 +68,11 @@ OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes OCC_DEVELOPMENT_CONTROL_PLANE=kubernet
 occ dev check
 ```
 
-Stock startup alone proves neither encryption nor exclusive storage. Use the [test CSI class](https://github.com/kubernetes-csi/csi-driver-host-path/blob/bfacf5a315e76cbfe428bb2f1a2be8f3c97095f9/examples/csi-storageclass.yaml) for the separate Gateway claim. Require a scheduler conflict for a second writer. The fixture must supply independently verified, bounded encrypted temporary storage. Observe the actual mounts, quota, original identities and key disposal, not just PVC deletion. No inspection Job or commissioning step is required.
+Stock startup alone proves neither encryption nor exclusive storage. Use the [test CSI class](https://github.com/kubernetes-csi/csi-driver-host-path/blob/bfacf5a315e76cbfe428bb2f1a2be8f3c97095f9/examples/csi-storageclass.yaml) for the separate Gateway claim. Require a scheduler conflict for a second writer. The fixture must supply independently verified, bounded encrypted temporary storage. Verify the extraction mount and quota before delivery. After foreground Job deletion, prove its Pods, scratch backing and key are gone while the original Gateway claim, approved files and history remain readable. PVC deletion or unlinking alone is insufficient. No inspection Job or commissioning step is required.
 
 1. Create ordinary Gateway sessions, a non-default setting and workspace files. Stop source writes. Run `openclaw backup create --verify`. Keep the source stopped through cutover.
 2. Verify and apply through the CLI to a new Agent. Show the carry report: settings kept, overridden or omitted and why. Verify Source metadata, not values. Confirm no credentials in Configuration and no archived sign-ins or grants. Check restoration before the first Gateway start.
-3. Match the old sessions and workspace after startup and Pod replacement. Continue an imported session. Record a real provider reply with an authorized disposable key. No reply means the proof is incomplete.
+3. At first start prove a distinct destination client identity and matching receipt without exposing keys. Confirm it persists with the old sessions and workspace after Pod replacement. Continue an imported session. Record a real provider reply with an authorized disposable key. No reply means the proof is incomplete.
 4. Exercise the [failure criteria](../rfcs/20261227-gateway-import.md#acceptance-criteria), including owner loss and cleanup with the actual worker permissions. Record commands, redacted results, commit and skipped work. Run `occ dev down` for that Installation and release its lease.
 
 ## Delivery record
@@ -64,6 +84,8 @@ Stock startup alone proves neither encryption nor exclusive storage. Use the [te
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Specify scratch extraction and SQLite snapshot restore. Block activation pending supported client binding. Revises `b1aeb95a9c60`.
 
 - 2027-01-01: Use upstream restore, consolidate implementation in #9102 and require installed proof before the writer merges. Revises `849160ed1d25`.
 
