@@ -15,7 +15,7 @@ author: roboclaw-bot
 
 ## Summary
 
-On a disposable pilot Installation, an administrator restores one backup archive from a stopped standalone OpenClaw Gateway into a new Embedded Agent and continues an old conversation there. OCE adds one thing: an **import** that attaches to the Agent's guarded first deployment. The rest is existing Agent lifecycle. Upstream OpenClaw commands do the restore. Saved sign-ins are not carried. The source stays untouched.
+On a disposable pilot Installation, an administrator restores one synthetic backup archive from a stopped, disposable standalone OpenClaw test Gateway into a new Embedded Agent and continues an old conversation there. OCE adds one thing: an **import** that attaches to the Agent's guarded first deployment. The rest is existing Agent lifecycle. Upstream OpenClaw commands do the restore. Saved sign-ins are not carried. The source stays untouched.
 
 ## Motivation
 
@@ -23,7 +23,7 @@ A new Agent starts without its predecessor's history. Copying a whole Gateway ho
 
 ## Goals
 
-- Import a real `openclaw backup create --verify` archive and continue a restored session with a real model reply.
+- Import a real `openclaw backup create --verify` archive of synthetic data and continue a restored session with a real model reply.
 - Carry only what the operator reviewed. Never carry saved credentials or source grants.
 - Never start a Gateway on a partial restore.
 - Add no access rule, no provisioning mode and no IAM Driver change.
@@ -38,7 +38,7 @@ Production import. Dedicated or isolated execution. Installed IAM Drivers. Conte
 
 All four hold, or OCC refuses before it reads any archive byte:
 
-1. The cluster administrator installed with Helm value `gatewayImport.pilot: true`. It defaults off and cannot change during the Installation's lifetime. To end the pilot, delete the Installation and its k3d cluster.
+1. At first bootstrap, OCC records the Helm value `gatewayImport.pilot` in the Installation record. It defaults off. No later upgrade can set or change it. With `gatewayImport.pilot: true`, the chart fixes the pilot profile: one API replica with memory-backed, size-limited staging. OCC verifies both the recorded opt-in and the running API profile before reading any body byte. Production Installations must never set this value. To end the pilot, delete the Installation and its k3d cluster.
 2. The Installation uses [native IAM](../../docs/reference/drivers/iam.md).
 3. The caller holds Installation `administer`.
 4. The target is a stopped Embedded Agent with no revision history, on a Compute Driver that declares import support for its pinned Gateway image.
@@ -60,9 +60,9 @@ Solid arrows exist today. Dashed arrows are proposed.
 
 1. **Create.** The operator creates a Configuration and a stopped Embedded Agent with the ordinary API, with [browser chat enabled](../../docs/reference/agent-native-admin.md#enable-during-creation). The `occ` CLI can propose the Configuration from the archive's settings, read locally, without channel or plugin settings. The Agent names a static Credential Source made for this import. No server behavior here is new.
 2. **Start import.** The operator runs the `occ` import command for that Agent. OCC checks the pilot boundary and the declared size from the request headers. Only then does it accept the archive into staging. The import is bound to the caller, Agent, Configuration generation, archive digest and Gateway image. An Agent has at most one import.
-3. **Review.** OCC returns a report and a review digest. The report lists what is carried, not carried and blocking, without values, and shows two notices (below). A blocked import ends here.
-4. **Admit.** The operator calls [`deploy-first`](../../docs/reference/agents/deployment.md#guarded-first-deployment) with `development: true`, the import ID and the review digest. Presenting the digest is the acknowledgement. One transaction consumes the import, records the existing receipt and queues the deployment. After a lost reply the operator reads the receipt back. Nothing runs twice.
-5. **Restore and start.** Before the Gateway first starts, Compute restores once and writes completion evidence. The worker starts the Gateway only when the recorded import and the on-volume evidence match. Start, schema maintenance and the model check are the existing ones.
+3. **Review.** OCC returns a report and a review digest. The report lists what is carried, not carried and blocking, without values, and shows two notices (below). A blocked import ends here. Otherwise the operator submits a subset of the eligible workspace paths, defaulting to none. OCC returns a new review digest covering the report and the exact selected paths and file digests. Each new selection invalidates the previous review digest.
+4. **Admit.** The operator calls [`deploy-first`](../../docs/reference/agents/deployment.md#guarded-first-deployment) with `development: true`, the import ID and the latest review digest. Presenting the digest is the acknowledgement. One transaction consumes the import, records the existing receipt and queues the deployment. After a lost reply the operator reads the receipt back. Nothing runs twice.
+5. **Restore and start.** Before the first restore effect, including on recovered dispatch, the worker rechecks the admitting actor’s current Installation `administer` and exact Agent `deploy`. If either is missing, the import fails with that reason and the Agent stays stopped. Cleanup does not require those grants. Before the Gateway first starts, Compute restores once and writes completion evidence. The worker starts the Gateway only when the recorded import and the on-volume evidence match. Start, schema maintenance and the model check are the existing ones.
 
 ### What is carried
 
@@ -118,7 +118,9 @@ The restore runs at most once per import, with no retry in place. To try again, 
 | --- | --- | --- |
 | Added | Create import for one Agent, with archive upload | Checks the pilot boundary and declared size before reading the body. |
 | Added | Read import | Returns state, report, notices and review digest to the creating caller. No archive contents. |
-| Changed | `deploy-first` | Optional import ID and review digest, both bound into the receipt. Refuses a consumed, expired, blocked or mismatched import before any revision exists. |
+| Added | Select workspace files after review | The creating caller submits eligible paths (default none). Return the updated report and replacement review digest. |
+| Changed | `deploy-first` | Optional import ID and latest review digest, both bound into the receipt. Refuses a consumed, expired, blocked or mismatched import before any revision exists. |
+| Changed | `deploy-first` recovery GET | Repeat the original query with `importId` and `reviewDigest` for imports. Match both against the admitted receipt even after archive deletion. |
 | Changed | Deploy | Refused for an Agent whose admitted import has no matching completion evidence. |
 
 Guided provisioning and the Console are unchanged.
@@ -127,8 +129,9 @@ Guided provisioning and the Console are unchanged.
 
 | Operation | Required permission | What changes |
 | --- | --- | --- |
-| Create or read import | Installation `administer`, exact Agent `deploy`, exact Configuration `read` | Reused. No new action. |
+| Create or read import, or select files | Installation `administer`, exact Agent `deploy`, exact Configuration `read` | Reused. No new action. |
 | `deploy-first` with import | Its existing permissions plus Installation `administer` | Reused. |
+| Recover an import receipt | Current exact Agent `deploy`, reviewed Configuration `read` and Installation `administer` | Reused. |
 
 OCC audits created, refused, admitted, completed and failed imports without contents.
 
@@ -136,7 +139,8 @@ OCC audits created, refused, admitted, completed and failed imports without cont
 
 | Entity | Change | Persistence |
 | --- | --- | --- |
-| `gateway_import` | New. Caller, Agent, Configuration generation, image, archive digest and size, review digest, deadline, state, failure reason, completion identity. | No archive bytes and no credentials. Removed with the Agent, like the workspace setup record. |
+| Installation | Record the pilot value at first bootstrap. | Immutable for the Installation lifetime. |
+| `gateway_import` | New. Import ID, caller, Agent, Configuration generation, image, archive digest and size, selected paths and file digests, review digest, deadline, state, failure reason, completion identity. | Keep the import ID and admitted review digest after archive deletion for receipt recovery. No archive bytes and no credentials. Removed with the Agent, like the workspace setup record. |
 
 ### Driver contracts
 
@@ -160,11 +164,11 @@ No infrastructure simplifications elsewhere.
 
 The restore PR proves these on disposable k3d with a qualified image before it merges. The [plan](../plans/20261227-gateway-import.md#acceptance-checks) maps each to a check.
 
-- **AC-1:** Given a real `openclaw backup create --verify` archive with old sessions and approved files, the administrator imports it. In browser chat they open a known restored session, see its old messages and get a real model reply. The session is still there after Pod replacement.
+- **AC-1:** Given a real `openclaw backup create --verify` archive with synthetic sessions and approved test files, the administrator imports it. In browser chat they open a known restored session, see its old messages and get a real model reply. The session is still there after Pod replacement.
 - **AC-2:** The report names both OpenClaw versions. An older archive starts after existing startup maintenance or fails with a named reason. A newer archive is refused at review. The source archive is unchanged.
 - **AC-3:** Outside the pilot boundary OCC accepts zero archive bytes. Saved credential stores are absent from the claim. An archive with stored approvals is refused at review. Admission without the review digest is refused. Replay after a lost reply returns the same receipt and creates nothing. No archived channel sends traffic.
 - **AC-4 (future Attach):** Not part of this pilot. The ID stays reserved.
-- **AC-5:** Approved files match their digests. Unapproved files never enter the live workspace.
+- **AC-5:** Approve one of two eligible files. Only the approved file enters the live workspace and matches its digest.
 - **AC-6:** Every row of [Outcomes](#outcomes) is shown. After each final state the staged archive and the restore Pod are gone. A failed import's Agent cannot start, and deleting it removes its claim.
 
 ## Delivery and verification
@@ -184,18 +188,12 @@ Waiting for isolated execution is safer, but it delays any evidence that upstrea
 
 ## Unresolved questions
 
-One decision belongs to the maintainers of openclaw-enterprise. The author cannot settle it.
+**Pilot decision (reviewer-recommended option 1): synthetic archives only.** The pilot and its installed proof use real `openclaw backup create --verify` archives from disposable test Gateways with synthetic sessions, files and saved sign-ins. Never use a person's Gateway or archive. Require install-time opt-in, an administrator caller, a dedicated static Credential Source revoked at the provider after the run, no channels and acknowledgement of both notices.
 
-**May the pilot handle real archives with these three exposures?**
+These exposures apply to the test data:
 
 1. Tools in the Embedded Gateway can read the model credential. [Development mode](../../docs/reference/agents/deployment.md#development-mode) already permits this with opt-in. New here: restored history and approved instruction files can steer those tools.
 2. Restored content is not scanned. Pasted secrets in it can reach the model provider.
 3. Restored data is ordinary Agent data. Every binding in the Readers notice applies, including the bootstrap ServicePrincipal. Bootstrap policy is not narrowed.
 
-| Option | Consequence |
-| --- | --- |
-| **A. Accept for the disposable pilot (recommended).** Conditions: install-time opt-in, administrator caller, a dedicated static Credential Source revoked at the provider after the run, no channels, both notices acknowledged. | The chain proceeds as written. |
-| **B. Synthetic archives only.** | #9102 and the restore PR prove the path. Operator documentation waits. |
-| **C. Wait for isolated execution.** | This RFC stays open and #9102 stays a draft. |
-
-Under every option the pilot value defaults off and nothing is accepted outside the pilot boundary. A maintainer records the choice in a comment on #9062. The author then replaces this section with the decision and a link to that comment.
+**Later:** May the pilot accept real operator archives only after isolated execution is available, or earlier with explicit maintainer acceptance?

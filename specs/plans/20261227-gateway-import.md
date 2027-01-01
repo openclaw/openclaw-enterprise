@@ -10,7 +10,7 @@ rfc: ../rfcs/20261227-gateway-import.md
 - **Authority:** [Proposed Gateway import](../rfcs/20261227-gateway-import.md), [PR #9062](https://github.com/openclaw/openclaw-enterprise/pull/9062)
 - **Source baseline:** `07802cb5848936e59f9f8fae0d38c2a42daadbcc`
 
-The RFC owns the design, the [outcomes](../rfcs/20261227-gateway-import.md#outcomes) and the [open maintainer decision](../rfcs/20261227-gateway-import.md#unresolved-questions). This plan owns order, fixture and checks. Mechanism belongs to the two code PRs.
+The RFC owns the design, the [outcomes](../rfcs/20261227-gateway-import.md#outcomes) and the [synthetic pilot scope and later question](../rfcs/20261227-gateway-import.md#unresolved-questions). This plan owns order, fixture and checks. Mechanism belongs to the two code PRs.
 
 ## Landing order
 
@@ -23,8 +23,10 @@ The RFC owns the design, the [outcomes](../rfcs/20261227-gateway-import.md#outco
 The author checks this list against the #9102 diff before marking it ready.
 
 - Attach the import to an existing stopped Embedded Agent and to `deploy-first`. Remove the guided provisioning handoff. Guided provisioning and the Console stay as on main.
-- Before reading the body, check the pilot value, native IAM, Installation `administer`, the Agent's state, the Compute capability and the declared size. Keep the existing zero-byte refusal proof.
-- Return the report, the Readers and Content notices and the review digest. Bind the digest into the `deploy-first` receipt.
+- Record the pilot value once at first bootstrap. Upgrades cannot enable it. The chart fixes one API replica and size-limited memory staging for the pilot. Installation instructions must tell production operators never to set the value. Before reading the body, check the bootstrap record, the running API profile, native IAM, Installation `administer`, the Agent's state, the Compute capability and the declared size. Keep the existing zero-byte refusal proof.
+- Return the report, the Readers and Content notices and the review digest. After review, accept the operator’s subset of eligible file paths (default none). Issue a new digest for the report and exact selection by path and file digest. Invalidate the old digest. Bind the import ID and latest digest into the `deploy-first` receipt.
+- Retain both values in `gateway_import` after archive deletion. The recovery GET repeats them as `importId` and `reviewDigest` alongside the original inputs. Require current Installation `administer` in addition to the existing recovery permissions.
+- Before any restore effect, including recovered dispatch, recheck the admitting actor’s Installation `administer` and exact Agent `deploy`. On denial, fail the import with the reason and leave the Agent stopped. Cleanup remains available without those grants.
 - Give each import one deadline. Delete the staged archive at every final state.
 - Refuse any deployment of an Agent whose admitted import has no matching completion evidence.
 - Drop work that this design does not need: a Console page, audience checks, automatic Agent deletion and retry states.
@@ -37,7 +39,7 @@ The restore PR's disposable k3d test owns the fixture.
 - API staging and restore scratch are separate size-limited `emptyDir` volumes with `medium: Memory`. Verify mounts, limits, swap off and no disk fallback.
 - The Gateway claim uses stock `local-path` storage with Delete reclamation.
 - A dedicated static Credential Source holds a real model key. Revoke the key at the provider after the run.
-- The source archive comes from a real `openclaw backup create --verify` of a stopped standalone SQLite Gateway. It holds a saved sign-in, old sessions, approved files and a harmless pasted marker in one message. A second archive holds a stored execution approval. A third is newer than the image.
+- Use only synthetic archives, never a person’s Gateway. Run a real `openclaw backup create --verify` on a stopped, disposable standalone SQLite test Gateway with a test sign-in, synthetic sessions, two eligible test files and a harmless pasted marker in one message. A second archive holds a stored execution approval. A third is newer than the image.
 
 ## Acceptance checks
 
@@ -46,13 +48,14 @@ Each check names its [RFC criterion](../rfcs/20261227-gateway-import.md#acceptan
 - **AC-1.** Import the source archive. The bootstrap human administrator opens a known restored session in browser chat, reads its old messages and gets a real reply in that session. Replace the Gateway Pod. The session and the reply are still there.
 - **AC-2.** The report shows the archive and image versions. The older archive either starts after startup maintenance or fails with a named reason. The newer archive is refused at review. The source archive digest is the same before and after.
 - **AC-3.**
-  - With the pilot value off, with a caller that lacks Installation `administer`, and with a Dedicated or already deployed Agent, OCC accepts zero body bytes.
+  - With the pilot value off at bootstrap, with an upgrade attempting to enable it, with the pilot flag on but the running API outside the required profile, with a caller that lacks Installation `administer`, and with a Dedicated or already deployed Agent, OCC accepts zero body bytes.
   - The claim holds none of the saved credential stores. The pasted marker survives unchanged. The Gateway's fresh identity works with the new Source.
   - The approvals archive is refused at review and its staged copy is deleted.
   - `deploy-first` without the review digest, or with a wrong one, is refused. Another caller cannot read or admit the import.
-  - Drop the `deploy-first` reply and recover the receipt. There is one revision and one restore.
+  - Drop the `deploy-first` reply. After archive deletion, recover the same receipt with the import ID and review digest. A mismatch or loss of Installation `administer` prevents recovery. There is one revision and one restore.
+  - Revoke Installation `administer` while keeping Agent `deploy` before worker dispatch. Repeat for recovered dispatch. Verify no restore, a stopped Agent, the recorded denial and successful cleanup.
   - No archived channel sends traffic.
-- **AC-5.** Approved files match their digests. An unapproved file from the archive is absent from the live workspace.
+- **AC-5.** Start with neither of two eligible files selected. Approve one by path. Verify `deploy-first` refuses the superseded digest. With the new digest only the approved file appears in the live workspace and matches its file digest.
 - **AC-6.** Show every outcome row:
   - Kill the restore Pod mid-restore. The import fails, the Agent cannot be deployed, and the restore Pod and the staged archive are gone.
   - Restart the API Pod before admission, then after admission and before restore. Both report lost staging.
