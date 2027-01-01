@@ -296,7 +296,11 @@ async function observeFailure(topology, agentId, revisionId, reason) {
       }
       const event = JSON.parse(line);
       return (
-        event.revisionId === revisionId && event.agentId === agentId && event.reason === reason
+        event.service === "occ-worker" &&
+        event.event === "fixture.restore.refused" &&
+        event.revisionId === revisionId &&
+        event.agentId === agentId &&
+        event.reason === reason
       );
     }),
     "missing worker refusal for " + revisionId,
@@ -408,7 +412,7 @@ export async function checkRefusedRestores(options, topology) {
   for (const [variant, reason] of [
     ["approval", "stored approval"],
     ["plugin", "unbundled plugin"],
-    ["interrupt", "interrupted restore"],
+    ["interrupt", "invalid restore markers"],
   ]) {
     const { agentId, revisionId } = await options.admitAnother(variant);
     const path = "/namespaces/" + namespaceId + "/agents/" + agentId;
@@ -422,21 +426,18 @@ export async function checkRefusedRestores(options, topology) {
         (error) => error,
       );
       assert.ok(refusal instanceof Error, "unsafe archive reached publication");
-      let observed = refusal;
       if (variant === "interrupt") {
         assert.match(refusal.message, /kill restore Pod after marker/u);
-        observed = await pod("inspect", name).then(
-          () => null,
-          (error) => error,
-        );
-        assert.ok(observed instanceof Error);
-      } else {
-        assert.deepEqual(await pod("inspect", name, "empty"), { empty: true });
+        await assert.rejects(pod("inspect", name), /interrupted restore/u);
+        // Bind the archive to the claim without supplying a refusal. On both
+        // deployments the worker must discover the missing completion marker.
+        return { archive: capture.archive };
       }
-      const category = ["stored approval", "unbundled plugin", "interrupted restore"].find(
-        (value) => observed.message.endsWith(value),
+      assert.deepEqual(await pod("inspect", name, "empty"), { empty: true });
+      const category = ["stored approval", "unbundled plugin"].find((value) =>
+        refusal.message.endsWith(value),
       );
-      assert.equal(category, reason, observed.message);
+      assert.equal(category, reason, refusal.message);
       return { archive: capture.archive, category };
     });
     await publishResult(target, claim, result.archive, result.category);

@@ -1812,7 +1812,7 @@ jobs:
             any(.expectedTests[]; . == "an embedded Agent continues a restored standalone session after Gateway replacement"))' scripts/ci/test-suites/gateway-routing.json)
           echo "required=$required" >> "$GITHUB_OUTPUT"
           if [[ "$required" == true ]]; then
-            echo "OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR=$RUNNER_TEMP/native-browser-evidence" >> "$GITHUB_ENV"
+            echo "OPENCLAW_CI_RESTORE_BROWSER_EVIDENCE_DIR=$RUNNER_TEMP/native-browser-evidence" >> "$GITHUB_ENV"
           fi
       - uses: ./.github/actions/run-ci-lane
         id: restore-browser-lane

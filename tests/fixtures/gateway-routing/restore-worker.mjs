@@ -101,7 +101,7 @@ async function beforeWorkloadStart(revision, _launch, signal) {
       assert.match(receipt.data.archive, /^[a-f0-9]{64}$/u);
       let reason = receipt.data.refusal;
       if (reason) {
-        assert.ok(["stored approval", "unbundled plugin", "interrupted restore"].includes(reason));
+        assert.ok(["stored approval", "unbundled plugin"].includes(reason));
       } else if (
         !(await checkClaimMarkers({
           core,

@@ -51,8 +51,15 @@ async function nativeMediaDirectory(scenario) {
   return mkdtemp(join(root, scenario + "-"));
 }
 
-async function recordNativeChatTurn(page, marker, frames, media, clip, existing) {
-  if (!process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR) {
+async function recordNativeChatTurn(
+  page,
+  marker,
+  frames,
+  media,
+  clip,
+  { existing, record = Boolean(process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR) } = {},
+) {
+  if (!record) {
     return submitChatTurnWithAssistantProof(page, marker, frames, waitFor, undefined, existing);
   }
   let recording;
@@ -1993,23 +2000,26 @@ async function checkRestoredGateway(topology, pod, selected) {
 }
 
 export async function runRestoreScenario(context) {
-  const artifacts = await mkdtemp(join(tmpdir(), "openclaw-restore-"));
-  // Both Advisory and Full Integration glob the evidence tree. Keep even a
-  // failed screencast outside it. A sibling allows one atomic directory rename.
-  const root = process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR;
-  const media = await mkdtemp(join(root ? dirname(resolve(root)) : tmpdir(), "native-restore-"));
+  const root =
+    process.env.OPENCLAW_CI_RESTORE_BROWSER_EVIDENCE_DIR ||
+    process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR;
+  // Stage outside the upload tree. Promote only checked media, never the ingress TLS files.
+  const artifacts = await mkdtemp(
+    join(root ? dirname(resolve(root)) : tmpdir(), "openclaw-restore-"),
+  );
   try {
-    await runPrivateRestoreScenario(context, artifacts, media);
+    const media = await mkdtemp(join(artifacts, "native-restore-"));
+    await runPrivateRestoreScenario(context, artifacts, media, Boolean(root));
     if (root) {
       await mkdir(root, { recursive: true });
       await rename(media, join(root, basename(media)));
     }
   } finally {
-    await rm(media, { recursive: true, force: true });
+    await rm(artifacts, { recursive: true, force: true });
   }
 }
 
-async function runPrivateRestoreScenario(context, artifacts, media) {
+async function runPrivateRestoreScenario(context, artifacts, media, record) {
   const nativeDomain = process.env.OCC_TEST_NATIVE_ADMIN_DOMAIN ?? "native.example.test";
   const ingress = await createNativeIngress(context, { artifacts, nativeDomain });
   let restored;
@@ -2068,13 +2078,16 @@ async function runPrivateRestoreScenario(context, artifacts, media) {
     process.env.OPENAI_API_KEY,
   ];
   await assertNoNativeCredentialLeak(chat, protectedValues);
-  await recordNativeChatTurn(chat, marker, frames, media, "restored-session", previous);
+  await recordNativeChatTurn(chat, marker, frames, media, "restored-session", {
+    existing: previous,
+    record,
+  });
   const transcript = chat.getByRole("log");
   await transcript.getByText(marker, { exact: true }).waitFor({ timeout: 60000 });
   await assertNoNativeCredentialLeak(chat, protectedValues);
   await chat.screenshot({ path: join(media, "restored-session.png"), fullPage: true });
   await assertNoNativeCredentialLeak(chat, protectedValues);
-  if (process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR) {
+  if (record) {
     for (const extension of ["webm", "png"]) {
       const artifact = await stat(join(media, "restored-session." + extension));
       assert.ok(artifact.isFile() && artifact.size > 0, "missing restore browser " + extension);
