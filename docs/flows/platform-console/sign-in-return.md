@@ -1,16 +1,16 @@
 ---
 created: 2026-10-15
-updated: 2026-12-07
-last_updated_session: authoring-run/56f72f53-2fe7-44d3-a532-68faac5bd104
+updated: 2026-12-16
+last_updated_session: authoring-run/2f79bfe2-798e-4474-ba34-552dd1323b36
 ---
 
 # Console sign-in and destination recovery
 
 ## Overview
 
-The console authenticates a browser session and restores a requested supported
-page when the user can still access it. Agent recovery resolves an opaque key
-only after session admission and ends at ordinary Agent detail.
+The Console confirms the browser session before restoring a requested page.
+A native Agent link can offer chat or administration even when the user
+cannot read the Namespace or Agent details.
 
 ## Entry Points
 
@@ -30,13 +30,16 @@ graph TD
   A -->|Cannot confirm| C["Show sign-in"]
   B -->|Missing or changed| C
   B -->|Valid| D["Resolve the destination"]
-  D --> E["Check access and<br/>show the page"]
+  D --> E["Check page access"]
+  E -->|Allowed| F["Show the page"]
+  E -->|Native return without<br/>Namespace or Agent read| G["Check browser access"]
+  G -->|Available| H["Offer a launch"]
+  G -->|Denied or disabled| I["Show the page refusal"]
 ```
 
 If the session check is unavailable or the reply is malformed, **Retry**
-repeats that check before any private reads. For an Agent link, the Console
-resolves the key after confirming the session. If it cannot open the Agent,
-it falls back to the Agents list.
+repeats that check before any private reads. If the Console cannot resolve a
+native Agent key, it opens the Agents list.
 
 ## Execution Trace
 
@@ -148,13 +151,14 @@ destination. Sign-in checks access again. It never restores drafts or
 replays a mutation. A `403` on a private read remains an access denial.
 The login page accepts no return URL.
 
-A native Agent recovery link can supply a 32-character lowercase hexadecimal key
-in the console root fragment. `loadPage` removes the fragment before sign-in and
-retains it across a failed session check, and resolves it only after session
-confirmation with `GET /native-admin/return/:key`.
-A valid authorized response routes to ordinary Agent detail; failed or malformed
-responses open Agents, and a failed lookup says so once. The [native Agent host](../agent-native-admin.md) redirects
-a qualifying root or chat navigation here. Opening native chat still requires a separate user action.
+The [native Agent host](../agent-native-admin.md) can redirect a browser to
+the Console root with a 32-character lowercase hexadecimal key in the fragment.
+`loadPage` strips the fragment before sign-in. It keeps the key across a failed
+session check. After session confirmation, `GET /native-admin/return/:key`
+resolves the key. A valid response identifies the Namespace and Agent, clears
+the cached native status denial for that Agent and opens its Console URL.
+If the Agents list is available, it shows a failed lookup warning once.
+
 The callback message directs a disabled account to an administrator.
 For a provider or service outage, it suggests trying later. The
 [authentication flow](../local-password-authentication.md#3-construct-session-authentication)
@@ -175,8 +179,24 @@ Sign-out calls `requireSessionMutationOrigin`. It requires the configured
 `apps/controller/src/console/console.mts:loadPage` confirms the account and
 session binding before loading readable Namespaces or opening the requested
 page. Agent and Namespace reads then follow their usual authorization rules.
-An inaccessible resource remains unavailable. A foreground recheck of an open
-Agent also confirms the session before refreshing private reads.
+A foreground recheck of an open Agent also confirms the session before
+refreshing private reads.
+
+If the Namespace is absent from the readable list or the Agent detail read
+returns `403`, `console.mts:showNativeReturnOrRefusal` checks the user, explicit
+Namespace and Agent against the resolved return. Only a match can show
+`apps/controller/src/console/agents/native-return.mts:renderNativeReturnAccess`.
+Other read failures keep their usual handling.
+
+The [native status check](../../reference/agent-native-admin.md#authorization-and-availability)
+controls the launch. The user must choose **Open chat** or **Open Agent UI**.
+A denied or disabled response restores the page refusal, including after
+**Refresh access**. The same account can sign in again for this destination.
+A provider sign-in carries the destination with the validated attempt.
+A different account loses the resolved destination.
+Reloading the resolved Console URL loses the return. Reopen the original
+native link to check access again.
+
 When the Namespace read fails after the session resolved, the page offers **Sign
 out** beside **Retry**, so an account refused with `403` is not stranded.
 A session or Namespace read that does not reach the API (the browser is offline,
@@ -195,9 +215,13 @@ go Back through the provider to the original login before reloading. Only
 discovery should run in that login. The second tab must still read its Agent.
 With storage reads blocked, check that a new Agent or native link survives
 password sign-in. After a temporary session failure, **Retry** must keep
-the destination and any expected key without another exchange. These tests
-simulate provider responses and native recovery. They cannot verify a
-deployed provider or native gateway.
+the destination and any expected key without another exchange.
+
+The Linux browser case with Namespace read and no Agent read uses the
+Controller and fixture Compute Driver. Expect Agent detail `403`, **Open chat**
+and no automatic launch. Revoke `interact` and choose **Refresh access**.
+Expect **Access denied**. The other recovery cases simulate native responses
+and provider redirects. They do not verify a deployed provider or Gateway.
 
 The registered case “a session reply missing its binding blocks private reads
 until Retry” in `tests/browser/console-refocus-focus.test.ts` checks that a
@@ -214,6 +238,8 @@ reads. After **Retry**, Namespace and Agent reads carry the confirmed binding.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 13:52: Trace native access after a Namespace or Agent read refusal. (authoring-run/2f79bfe2-798e-4474-ba34-552dd1323b36 - 11a98dce12fcd60188b968a9dfae6a97fca3b207)
 
 - 2026-12-07 13:00: Show the sign-in and session checks before destination recovery. (authoring-run/56f72f53-2fe7-44d3-a532-68faac5bd104 - 0db22fdc29a8c44d3ced669fc738caf3f8830b3c)
 
