@@ -43,7 +43,7 @@ export interface ConsolePageContext extends Pick<Navigation, "navigate" | "pageU
   ): Promise<unknown>;
   mutationVersion(): number;
   isCurrent(): boolean;
-  onResume(handler: () => void): void;
+  onResume(handler: () => void): () => void;
   onRevalidate(check: () => Promise<unknown>): () => void;
   /** Run when Installation administration settles as ended while this page is mounted. */
   onAdministrationEnded?(handler: () => void): void;

@@ -401,7 +401,7 @@ interface MountedTab {
   refresh?(): void;
   servingChanged?(): void;
   applyOperate?(allowed: boolean | undefined): void;
-  applyLogVisibility?(): void;
+  logs?: ReturnType<typeof renderAgentLogs>;
   nodes?: ChildNode[];
 }
 
@@ -2851,7 +2851,7 @@ export async function renderAgentDetail(
       }
     }
     setLayoutShape();
-    mountedTab?.applyLogVisibility?.();
+    mountedTab?.logs?.applyLogVisibility();
     if (
       focused instanceof HTMLElement &&
       (!focused.isConnected || focused.hidden || focused.closest("[hidden]"))
@@ -3121,7 +3121,7 @@ export async function renderAgentDetail(
     renderDetailHeading();
     renderVersionNotice();
     versionRecord?.renderDiagnostics();
-    logsServingChange?.(servingChange());
+    mountedTab?.logs?.showServingChange(servingChange());
     restoreVerticalPosition(action?.top ?? stripTop, action?.link);
     return servingChanged;
   }
@@ -3238,7 +3238,6 @@ export async function renderAgentDetail(
     // after admission and can neither hold admission open nor report a Sandbox refusal.
     void rereadServing(recheck).catch(() => {});
   });
-  let clearLogsRunningVersion: (() => void) | null = null;
   async function runningVersion() {
     servingReread ??= rereadServing().finally(() => {
       servingReread = null;
@@ -3259,7 +3258,6 @@ export async function renderAgentDetail(
   // viewed version that was selected for service. The view shows it only for a version the reader
   // cannot read, whose runtime status it does not read: the stop showed only in the summary, off
   // screen at phone width (finding 3012). It says no more than the summary does.
-  let logsServingChange: ((text: string | null) => void) | null = null;
   function servingChange() {
     if (selected !== currentRevisionId && !formerCurrent.has(selected)) {
       return null;
@@ -3278,12 +3276,23 @@ export async function renderAgentDetail(
   // The recovery card's failure in one line, and the open Logs view that repeats it in place
   // (finding 2993).
   let recoveryLine: ReturnType<typeof recovery.show> = null;
-  let logsFailure: ((line: typeof recoveryLine) => void) | null = null;
+  function showLogsFailure() {
+    mountedTab?.logs?.showDeploymentFailure(
+      recoveryLine && {
+        ...recoveryLine,
+        link: versionLink(
+          `View ${recoveryLine.version} deployment`,
+          recoveryLine.revisionId,
+          "deployment",
+        ),
+      },
+    );
+  }
   function showRecovery(failure: Parameters<typeof recovery.show>[0]) {
     recoveryLine = recovery.show(failure);
     recoveryRevisionId = failure?.latest.id ?? null;
     versionRecord?.setFailureShownAbove(recoveryRevisionId === selected);
-    logsFailure?.(recoveryLine);
+    showLogsFailure();
   }
 
   // The selected version can still have a permission-dependent failure after a newer success.
@@ -3910,7 +3919,7 @@ export async function renderAgentDetail(
                     agentUpdates += 1;
                     agentUpdatedAt = performance.now();
                     agentRereadFailed = true;
-                    clearLogsRunningVersion?.();
+                    mountedTab?.logs?.clearRunningVersion();
                   }
                 },
               };
@@ -5994,6 +6003,9 @@ export async function renderAgentDetail(
         // Its editor's block note returns with it, not the last built tab's (finding 1962).
         mountedTab.showBlock = showDraftEditorNavigationBlock;
         retainedTabs.set(mountedTab.id, mountedTab);
+      } else {
+        // A tab switch discards Logs. Leaving the whole page keeps it for Back.
+        mountedTab.logs?.dispose();
       }
       mountedTab = null;
     }
@@ -6293,18 +6305,9 @@ export async function renderAgentDetail(
         },
         runningVersion,
       });
-      state.applyLogVisibility = logs.applyLogVisibility;
-      logsFailure = (line) =>
-        logs.showDeploymentFailure(
-          line && {
-            ...line,
-            link: versionLink(`View ${line.version} deployment`, line.revisionId, "deployment"),
-          },
-        );
-      logsFailure(recoveryLine);
-      clearLogsRunningVersion = logs.clearRunningVersion;
-      logsServingChange = logs.showServingChange;
-      logsServingChange(servingChange());
+      state.logs = logs;
+      showLogsFailure();
+      logs.showServingChange(servingChange());
       content.append(logs.section);
       state.loading = false;
       // Reserve the previous panel height until the first Logs view is ready.
@@ -6337,6 +6340,9 @@ export async function renderAgentDetail(
       // Finish the overview layout and the Logs view's first reads before bringing this
       // version's output into view, so nothing above it grows afterwards (finding 1413).
       await Promise.all([details, revealed, logs.firstView]);
+      if (mountedTab !== state) {
+        return;
+      }
       // Lay the view out in one frame and scroll in the next: content below that moves in the
       // frame that scrolls counts as shifted (finding 1413).
       await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));

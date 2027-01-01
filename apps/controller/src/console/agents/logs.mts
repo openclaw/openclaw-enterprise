@@ -38,7 +38,7 @@ interface AgentLogsContext {
   view?: Element;
   isCurrent(): boolean;
   onExpired(): void;
-  onResume?(resume: () => void): void;
+  onResume?(resume: () => void): () => void;
   onRevalidate?(check: () => Promise<void>): () => void;
   request(path: string, options: RuntimeReadOptions): Promise<unknown>;
 }
@@ -346,11 +346,15 @@ export function renderAgentLogs(
   // output down after the page scrolled to it (finding 1413).
   const section = element("section", { className: "agent-logs agent-logs-pending" });
   let firstLogRead: Promise<void> | null = null;
+  let disposed = false;
   let markFirstView: () => void;
   const firstView = new Promise<void>((resolve) => {
     markFirstView = resolve;
   });
   function showFirstView() {
+    if (disposed) {
+      return;
+    }
     clearTimeout(firstViewTimer);
     if (section.classList.contains("agent-logs-pending")) {
       section.classList.remove("agent-logs-pending");
@@ -645,7 +649,7 @@ export function renderAgentLogs(
   let permissionsAsked = false;
   let lastStream: LogStreamView | null = null;
 
-  const current = () => context.isCurrent();
+  const current = () => !disposed && context.isCurrent();
   // Runtime reads are live and audited: a view restored by Back resumes them instead of
   // having the console replay every one of them to revalidate the cached view.
   // Answers Back's check already read, taken once by the resumed view's first reads.
@@ -1012,7 +1016,11 @@ export function renderAgentLogs(
     // not read would only be refused: an audited denial on each Logs visit, shown with a Request
     // ID. The strip says why in words and sends no status read; log text, which needs no
     // version read, still shows (finding D794).
-    if ((await versionRead) === false) {
+    const readable = await versionRead;
+    if (disposed) {
+      return;
+    }
+    if (readable === false) {
       if (!current() || superseded()) {
         return;
       }
@@ -1440,6 +1448,9 @@ export function renderAgentLogs(
         }
         return;
       }
+      if (disposed) {
+        return;
+      }
       const response: unknown = await read(`${base}/logs?${query}`);
       if (!current() || restartPending || logsDenied || runtimeOnly()) {
         restoreShownStatus();
@@ -1622,7 +1633,7 @@ export function renderAgentLogs(
   const logsPath = `${base}/logs?`;
   const forgetCheck = context.onRevalidate?.(async () => {
     checked.clear();
-    // A Logs view left for another tab is no longer part of the page.
+    // The page can also replace its panels when the Agent enters deletion.
     if (!context.view?.contains(section)) {
       forgetCheck?.();
       return;
@@ -1665,7 +1676,7 @@ export function renderAgentLogs(
   });
   // Timers that fired while Back's cache held this view stopped; pick both polls up again.
   // The page Back's check read is shown, followed or not: it is an audited view (finding 1564).
-  context.onResume?.(() => {
+  const forgetResume = context.onResume?.(() => {
     if (current()) {
       pane.scrollTop = paneAtBottom ? pane.scrollHeight : paneScrollTop;
       void loadStatus();
@@ -1677,6 +1688,18 @@ export function renderAgentLogs(
     }
     checked.clear();
   });
+  function dispose() {
+    disposed = true;
+    forgetResume?.();
+    forgetCheck?.();
+    timeColumn.disconnect();
+    clearTimeout(statusTimer);
+    clearTimeout(followTimer);
+    clearTimeout(retryHintTimer);
+    clearTimeout(firstViewTimer);
+    // Release the page's first-view wait even if a read is still in flight.
+    markFirstView();
+  }
   applyFilters();
   void loadStatus()
     .then(() => firstLogRead)
@@ -1700,6 +1723,7 @@ export function renderAgentLogs(
   return {
     section,
     firstView,
+    dispose,
     showDeploymentFailure,
     showServingChange,
     clearRunningVersion,

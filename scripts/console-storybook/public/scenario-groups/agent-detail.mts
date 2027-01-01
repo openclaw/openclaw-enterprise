@@ -4046,6 +4046,7 @@ export function createAgentDetailScenarios({
           "With Following on, scroll up in the log. Check that the hint says updates are paused and the line you are reading stays in place. Scroll to the bottom to resume. Scroll up again, focus the log and press End to resume. Repeat at 320px and check that the full hint is readable.",
           "At the bottom, drag across a word and hold until new lines arrive. The word should stay under the pointer. Release without scrolling away. Follow should catch up on the next poll.",
           "Select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
+          "Turn Follow on again. When the next line appears, open Namespaces and use Back. Check that Following stays on. Switch to Configuration and back to Logs twice. Each new pane starts with Follow off.",
           "At 1440 px and 390 px, wheel to the bottom of the page outside the log pane. Click Filter and type runtime.startup_phase. Add a letter that matches no line. Check that the pointer stays over Filter and the match count stays visible. Clear Filter with the keyboard.",
         ],
         gap: "Runtime records and refreshes are simulated UI evidence; source reads, filtering, and following require real backend verification.",
@@ -4075,6 +4076,7 @@ export function createAgentDetailScenarios({
         steps: [
           "Focus Logs and press Enter. While runtime status is loading, press Shift+Tab until Viewing version has focus. When the output appears, focus stays on Viewing version and the page stays at the same scroll position.",
           "Reset the story, open Logs again, and leave focus on the tab. When the output appears, Logs keeps focus and the panel scrolls into view if needed.",
+          "Reset the story. Open Logs, switch to Configuration before the status arrives, then reopen Logs. Check that the late response does not replace the new output or move focus.",
         ],
       },
       runtimeLogsStartupWarnings: {
