@@ -16,43 +16,53 @@ author: roboclaw-bot
 
 Recommend **Migrate** for one SQLite `main` Agent with the default workspace on disposable k3d. The operator imports a verified backup into a new Agent and continues an old conversation. Use upstream OpenClaw to restore session history. OCE never writes the session database.
 
-Land [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062) first. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102) currently tests preview refusal and includes unmerged prerequisites. Consolidate the CLI, API, PostgreSQL, preview, Apply, admission and provisioning handoff there before it lands. One final PR adds the Kubernetes restore Job. It must prove [SQLite activation](#restore-state-before-first-start). No other draft must land.
+Land [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062) (RFC and plan), then [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102) (consolidated CLI, API, PostgreSQL, preview, Apply, admission and provisioning handoff), then one Kubernetes restore PR. No other draft must land.
 
 ## Motivation
 
 [Provisioning](../../docs/flows/agent-provisioning.md) creates an Agent without the old sessions. Copying a Gateway home also copies sign-ins and grants. The [Embedded Gateway](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage) already mounts both the Agent database and workspace from its own claim. Use that boundary instead of adding a second runtime or handing a writable mount between Pods.
 
+## Decisions
+
+Contributor recommendations for maintainer confirmation:
+
+- **Restore:** Use upstream OpenClaw, not direct database writes or version-specific conversion. Require a qualified image before Apply and installed proof before the writer merges.
+- **Pilot:** Disposable k3d only. Require [Embedded development mode](../../docs/reference/agents/deployment.md#development-mode) and explicit consent that tools acting on restored history and approved instructions can copy the model credential. Use a dedicated Credential Source per import. Revoke the credential at the provider after the trial. Disable channels.
+- **Credentials:** Omit sign-ins. Refuse approvals and grants before Apply.
+- **Storage:** Use separate memory volumes for staging and scratch. Retain approved state on the Agent’s own claim.
+- **Failure:** Never start partial state. Clean incomplete imports without blocking the worker. Preserve completed state if first start fails.
+- **Intake:** Only a cluster administrator can enable the pilot for a specific Installation. Development consent alone is insufficient.
+
 ## Goals and limits
 
-Milestone 1 is a disposable k3d pilot in [Embedded development mode](../../docs/reference/agents/deployment.md#development-mode). Require explicit consent that tools acting on restored history and approved instructions can copy the model credential. Use a dedicated, revocable Credential Source per import. Revoke the credential after the trial. Keep channels disabled. Apply requires a qualified image. Production and isolated deployments are out of scope.
-
-Keep [one Gateway per Agent](../../docs/design.md#details). Do not adopt, overwrite or run the source alongside the destination. Do not merge histories. Dedicated execution and Attach are later work.
+Keep [one Gateway per Agent](../../docs/design.md#details). Do not adopt, overwrite or merge source histories. Keep the source stopped through cutover. Production and isolated execution are out of scope.
 
 ## Proposal
 
-### Pre-upload target inspection: deferred
+### Installation admission
 
-Pre-upload inspection cannot identify the restoring image. Omit inspection Jobs, commissioning and version-check queues.
+The proposed [Helm value](../../deploy/helm/openclaw-enterprise/values.yaml) `gatewayImport.pilot` defaults to `false`. Only the cluster administrator sets `gatewayImport.pilot: true` at installation for the verified disposable k3d pilot. OCC requires the live Installation ID to match the administrator’s designated pilot, never a request flag. Namespace operators cannot enable it through the API.
+
+Preview and Apply first require the enabled Installation and Embedded development mode. Otherwise return “Gateway import requires the disposable Embedded pilot.” Bind the preview to the Installation ID and pilot configuration. Recheck both at Apply and dispatch. Disablement or drift stops in-flight intake, invalidates unused previews and prevents activation. Cleanup and authorized result reads remain available.
 
 ### Migrate: preview before creating an Agent
 
-1. Stop writes before `openclaw backup create --verify`; consistency is per database. Keep it stopped through cutover; retain for recovery.
-2. `occ agent import --archive FILE --name NAME` shows the destination and requests consent. Send only headers until Namespace authorization, protected memory reservation and OCC's HTTP 103 with exactly one `x-occ-import-ready: reserved`. Reject URLs and server paths. Cap upload, expansion, entries and retention per Installation; check each destination volume.
-3. Run `openclaw backup verify` offline in the isolated, digest-pinned destination Gateway image. Bind the verified manifest, archive digest, source `runtimeVersion` and image digest to the preview. Recheck them before restore. Refuse drift, incomplete SQLite inventories, unsafe or duplicate paths, links, config-only or local-companion backups and PostgreSQL. Never load archived plugins or resolve host secrets.
-4. Compare the source and destination OpenClaw versions, not the OCE version. Report both. Refuse unknown versions and archives from newer releases. A compatible older store can migrate when OpenClaw opens it. Report an upstream refusal without changing the source.
-5. Inspect the verified archive and both database snapshots in protected preview. Apply the two rules below before offering Apply. Report categories and reasons, never values. A refusal creates no provisioning work, Configuration or Agent.
-6. Inventory files, embedded payloads and detached transcripts independently of database references. Count verified duplicates once. Refuse missing history or unverifiable ownership. Bind the passing result to the archive, snapshots, inventory and image digests.
-7. Propose a [Configuration](../../docs/reference/configuration.md) from recognized nonsecret settings and includes. Apply schema and Driver checks. Replace `gateway.bind` and `gateway.auth`. Report settings kept, overridden or omitted, with reasons and remedies. Confirm omissions before Apply. No unresolved credential references.
+1. Stop source writes before `openclaw backup create --verify`. Preserve the source for recovery.
+2. The CLI shows the destination and requests consent. Before acknowledging upload or reading any archive bytes, OCC checks pilot eligibility, consent, Namespace authority and protected memory availability. Only HTTP 103 with exactly one `x-occ-import-ready: reserved` authorizes the CLI body, never HTTP 100 or timeout. Reject early bodies without staging or spooling them. No pre-upload inspection Job or commissioning.
+3. Bound upload and expansion. Verify the full SQLite archive offline. Reject unsafe paths, links, incomplete inventories, unverifiable ownership and missing history. Include detached transcripts and verified duplicates counted once. Compare source and destination OpenClaw versions. Report both and reject unknown or newer sources.
+4. Inspect the archive and both snapshots before offering Apply. Bind the result to the verified content, inventory and image digests. Report categories and reasons without values.
 
-**Not carried.** A saved sign-in does not block import. List provider auth profiles, channel tokens, device keys and other archived credentials as “not carried”. Never use them, offer them for selection or write them to the destination. Omit separate [credential assets](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#full-archives) completely. [Provider sign-ins](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/concepts/oauth.md#L77-L95) also reside in shared and Agent SQLite stores. Qualification must prove upstream OpenClaw can exclude those records while preserving history. Skipping files alone is insufficient. Only the new Credential Source supplies model access.
+**Not carried.** Omit provider profiles, channel tokens, device keys and other credentials. A saved sign-in does not block import. [Provider sign-ins](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/concepts/oauth.md#L77-L95) can reside in either SQLite store. Qualification must prove upstream omission without history loss. Never use source credentials.
 
-**Blocking.** Refuse execution approval rules, stored approvals, grants or other policy that would authorize actions in the new Agent. [Snapshot sanitization](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/state/openclaw-state-snapshot-sanitizer.ts#L35-L70) can retain these rules. Identify each blocking category and remedy. A missing or inconclusive inspection cannot pass. Operator confirmation cannot override a refusal.
+**Blocking.** Refuse execution approval rules, stored approvals, grants and other policy that authorizes actions. [Snapshot sanitization](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/state/openclaw-state-snapshot-sanitizer.ts#L35-L70) can retain them. Identify the blocking categories and remedy. Inconclusive inspection cannot pass.
+
+Propose a [Configuration](../../docs/reference/configuration.md) from recognized nonsecret settings and includes. Never load archived plugins or resolve host secrets. Replace Gateway binding and authentication. Report kept, overridden and omitted settings. Require confirmation and resolved destination credentials.
 
 ### Protect the archive and every temporary copy
 
-The restore PR’s disposable k3d integration test supplies separate size-limited, memory-backed `emptyDir` volumes for upload staging and restore scratch. Verify each mount and limit before delivery. Disable swap. Keep the uploaded archive, [verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167), full extraction and snapshot repository in memory. Only approved SQLite publication copies may be temporary on the claim. No disk fallback, proxy spooling or content logs.
+Treat every incoming archive as secret before classification. The restore PR’s k3d fixture supplies separate size-limited memory `emptyDir` volumes with swap disabled. Confine the original archive, full extraction, [verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167) and omitted secrets to upload staging. No disk fallback, content logs or proxy buffering. Only verified, credential-free restore inputs may reach the restore Job’s memory scratch. Never transfer the raw archive or share a writable staging mount.
 
-Bind each allocation to its original Pod and import. Do not transfer a writable mount. Losing staging before completion ends the attempt. At the end of each allocation’s use, including refusal, expiry or interruption, retire its Pod. A restart is not disposal. The fixture verifies actual mount removal. Keep uncertain cleanup visible. Only approved output may reach the separate Gateway claim.
+Bind each allocation to its import and original Pod. Retire staging on preview refusal, expiry, abandonment or Apply completion, including failure. Retire scratch when its writer finishes or stops. A container restart is not disposal. The fixture verifies mount removal. Hold uncertain cleanup.
 
 ### Review the workspace separately
 
@@ -75,11 +85,9 @@ trust extensions. Files and history never authorize access or tool use.
 
 ### Apply the reviewed result
 
-Bind a ready [Credential Source](../../docs/reference/credential-sources.md) through `harnessAuth`. Enroll a fresh model key with TokenService, never from archived credentials. Reconfirm after rebinding. Keep values out of Configuration, work, receipts, reports, audit and logs. Use [normal startup delivery](../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw) only in the destination Gateway, not the restore process.
+Use a fresh [Credential Source](../../docs/reference/credential-sources.md) through `harnessAuth`. Only the destination Gateway receives the new model credential through [normal delivery](../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw). Keep it out of the restore Job, Configuration, audit, reports and logs. Reconfirm after rebinding. Never activate archived channel settings or network grants.
 
-Keep channels disabled. Omit channel settings, never import credentials and refuse archived network grants. Closing the user route does not stop [Slack Socket Mode](../../docs/reference/drivers/slack-channel.md#credential-validation). No channel connection may start during import. Later channel deployment is outside the pilot.
-
-Use `occ agent import --apply PREVIEW_ID --receipt FILE --development`. Show proposed settings, omissions and destinations. Require the matching local archive to review any startup file before approval. Persist the private request receipt before submission. After reply loss, `--resume FILE` replays only the same request against the original destination, not the archive.
+Apply requires explicit review of omissions and destinations. After reply loss, resume the original request without uploading the archive again.
 
 Dashed arrows are proposed. The solid arrow is existing provisioning.
 
@@ -136,7 +144,7 @@ Verify old sessions, generations, branches, events, timestamps, files and bindin
 
 Only incomplete, never-started work with live staging can retry from a clean destination. Expiry, abandonment, loss of staging or exhausted retries end that attempt. Resolve uncertain completion before any destructive action. A failed first start preserves completed state.
 
-On terminal failure, OCC records `failed-cleaning` independently of the Agent, requests [authorized deletion](../../docs/reference/agents.md#deletion) of the new stopped Agent if created, and releases the import work claim without waiting for deletion. The [worker](../../apps/controller/src/worker.ts) must be free to run that work. Keep the result available after Agent deletion. Report `failed-clean` only after temporary Pod retirement and a later observation that the original Agent and persistent volume claim (PVC) are gone or were never allocated. Preserve replacements. A lost reply does not prove absence. Denial, uncertain ownership or incomplete cleanup stays visible and blocks reuse.
+On terminal failure of admitted work, OCC records `failed-cleaning` independently of the Agent, requests [authorized deletion](../../docs/reference/agents.md#deletion) of the new stopped Agent if created, and releases the import work claim without waiting for deletion. The [worker](../../apps/controller/src/worker.ts) must be free to run that work. Keep the result available after Agent deletion. Report `failed-clean` only after temporary Pod retirement and a later observation that the original Agent and persistent volume claim (PVC) are gone or were never allocated. Preserve replacements. A lost reply does not prove absence. Denial, uncertain ownership or incomplete cleanup stays visible and blocks reuse.
 
 Require a StorageClass with `reclaimPolicy: Delete`. The storage owner reclaims the underlying volume. The [worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml) checks the namespaced PVC, not the cluster-scoped persistent volume (PV). `failed-clean` reports Agent and PVC removal, not physical erasure. The disposable cluster administrator verifies the original PV disappears during qualification.
 
@@ -153,13 +161,13 @@ unknown. Detach revokes access but preserves files and service.
 
 ### APIs
 
-`POST /namespaces/:namespaceId/agents/import-preview` takes archive, name, model and Source IDs. Report credential categories as “not carried” and list blocking approval or grant categories separately. Refusal yields no usable preview. On success return the preview ID, frozen Source IDs, expiry, redacted report, archive SHA-256 and private inventory with a digest over files, option IDs, destinations and actions. `GET /:previewId` reauthorizes actor, Installation and Namespace before repeating the unexpired response. Never return contents.
+`POST /namespaces/:namespaceId/agents/import-preview` requires explicit development consent in the request headers before the archive body. It takes name, model and Source IDs. Report credential categories as “not carried” and list blocking approval or grant categories separately. Refusal yields no usable preview. On success return the preview ID, frozen Source IDs, expiry, redacted report, archive SHA-256 and private inventory with a digest over files, option IDs, destinations and actions. `GET /:previewId` reauthorizes actor, Installation and Namespace before repeating the unexpired response. Never return contents.
 
 `POST /namespaces/:namespaceId/agents/provision` adds
 `{kind: "gatewayImport", requestId, previewId, inventoryDigest, optionIds, development}`.
 Reject extra fields; fingerprint the whole body. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts), authorize, then look up Namespace, actor and request ID first. Reauthorize replays: return existing work or its retained terminal import result. Changes conflict. Never enqueue twice.
 
-For new Apply requests, require an unused, unexpired preview with a passing authority check bound to the same inputs. Before consuming it or queuing work, require the [qualified image](../plans/20261227-gateway-import.md#1-verify-and-provision) bound to it. Unknown or changed digests, older runtimes, missing commands, unsupported credential omission or missing identity binding leave the preview unused and create no work, Configuration or Agent. Resolve frozen name, Configuration, development mode and `harnessAuth` server-side. Recheck owner, grants, archive digest, Sources, choices and policy. Reject drift, missing, duplicate or unknown choices. Atomically bind choices, consume and enqueue. Set a separate cleanup deadline.
+For new Apply requests, require an unused, unexpired preview from the same enabled pilot with a passing authority check and unchanged inputs. Before consuming it or queuing work, require the [qualified image](../plans/20261227-gateway-import.md#1-verify-and-provision) bound to it. Unknown or changed digests, older runtimes, missing commands, unsupported credential omission or missing identity binding leave the preview unused and create no work, Configuration or Agent. Resolve frozen name, Configuration, development mode and `harnessAuth` server-side. Recheck owner, grants, archive digest, Sources, choices and policy. Reject drift, missing, duplicate or unknown choices. Atomically bind choices, consume and enqueue. Set a separate cleanup deadline.
 
 ### IAM
 
@@ -171,7 +179,7 @@ before effects. Audit actor, destination, result and denials without content.
 
 ### Database entities
 
-Persist preview owner, expiry and opaque staging references in PostgreSQL. On consumption bind the request ID, actor, Namespace and fingerprint to the preview. Retain this nonsecret replay result independently of Agent deletion and staging expiry. Keep manifests and contents, including approved instructions, in protected staging, never `initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields, `workspace_setups` or the bootstrap Secret. Only the destination retains approved files after cleanup. Retain restore status and volume identities. Bind the opaque nonsecret Configuration receipt to its provisioning effect, outside public status.
+Persist pilot identity, preview owner, expiry and opaque staging references in PostgreSQL. On consumption bind the request ID, actor, Namespace and fingerprint to the preview. Retain this nonsecret replay result independently of Agent deletion and staging expiry. Keep manifests and contents, including approved instructions, in protected staging, never `initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields, `workspace_setups` or the bootstrap Secret. Only the destination retains approved files after cleanup. Retain restore status and volume identities. Bind the opaque nonsecret Configuration receipt to its provisioning effect, outside public status.
 
 ### Driver contracts
 
