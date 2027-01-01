@@ -15,7 +15,7 @@ author: roboclaw-bot
 
 ## Summary
 
-This RFC is delivered in phases. Phase 1 is a proof with no product surface. One restore-proof PR adds a restore stage to Kubernetes Compute and one end-to-end test in the existing k3d suite. The test makes a real backup of a throwaway test Gateway. It restores the history into a new Embedded Agent with upstream OpenClaw commands and continues an old conversation in browser chat. Saved credentials are not carried.
+This RFC is delivered in phases. Phase 1 is a proof with no product surface. One restore-proof PR adds an end-to-end test and its restore wiring to the existing k3d suite. Shipped Kubernetes Compute and ordinary Gateway startup do not change. The test makes a real backup of a throwaway test Gateway. It restores the history into a new Embedded Agent with upstream OpenClaw commands and continues an old conversation in browser chat. Saved credentials are not carried.
 
 Phase 1 adds no API, no CLI command, no Helm value, no upload and no import record. No Installation can ingest an archive. A product intake is Phase 2. It is future work and needs a maintainer decision first.
 
@@ -48,11 +48,11 @@ Also out: production import, Dedicated or isolated execution, channels and plugi
 
 | Part | Owner | Who can reach it |
 | --- | --- | --- |
-| Restore stage | Kubernetes Compute, inside the first deployment | Only a Driver constructed with a restore source. Only test code passes one. |
-| Start guard | Kubernetes Compute, before OpenClaw starts | Every Gateway. It can only refuse a start. |
+| Restore stage | Test worker entry and k3d fixture | Only the restore test |
+| Completion gate | Same test-only wiring | Only the test Agent, including redeployments |
 | Restore test | The `gateway-routing` lane of the k3d suite | Test runs |
 
-The **restore source** tells the Driver which Agent receives which archive. It exists only as an argument in code, passed when the Driver is constructed. It is not in the Driver's configuration schema, and that schema rejects unknown properties. So no configuration file, environment variable, Helm value or API request can set it. The production API and worker entry points never pass one, and a check in the restore PR fails if that changes. The test passes one through a worker entry that the test owns.
+The **restore source** identifies the test Agent and archive. Only the test worker entry supplies it to the fixture. Neither the shipped Driver nor its configuration accepts a restore source.
 
 ### Flow
 
@@ -73,11 +73,11 @@ Solid arrows exist today. Dashed arrows are proposed.
 1. **Source.** The test starts a throwaway standalone Gateway from the [pinned image](../../deploy/runtime/openclaw-source.json). It adds synthetic sessions, two workspace files and an inert saved sign-in. It stops the Gateway and runs `openclaw backup create --verify`.
 2. **Agent.** The test creates a Configuration with no channels and a stopped Embedded Agent through the ordinary API. The Agent uses a static Credential Source, as the suite does today.
 3. **Deploy.** The test calls the existing [`deploy-first`](../../docs/reference/agents/deployment.md#guarded-first-deployment) with development consent. Nothing in the request names a restore.
-4. **Restore.** The worker calls `prepareRevision` as today. The Driver creates the Agent's Gateway claim as today. This Driver has a restore source for this Agent, so it runs the restore stage before it creates the Gateway workload. The stage reports pending while it runs, like any [unfinished preparation](../../docs/reference/drivers/compute.md#production-revision-stages).
+4. **Restore.** The worker calls `prepareRevision` as today. The Driver creates the Agent's Gateway claim. The test-only wiring runs the restore after claim creation and holds Gateway workload creation until the restore completes. While it runs, preparation remains [pending](../../docs/reference/drivers/compute.md#production-revision-stages).
 5. **Start.** With completion evidence on the claim, the existing start, schema maintenance and model check run.
 6. **Proof.** The bootstrap human administrator opens browser chat. They see the old sessions and get a real model reply in one of them. The test replaces the Gateway Pod and checks again.
 
-No claim exists before the first deployment. So the restore is a Driver stage, not a step before `deploy-first`.
+No claim exists before the first deployment. The fixture therefore restores during `deploy-first`, not before it.
 
 ### Restore stage
 
@@ -88,9 +88,9 @@ No claim exists before the first deployment. So the restore is a Driver stage, n
 5. **Evidence.** The stage writes a restore marker to the claim before its first state write. It writes completion evidence, naming the archive digest, after its last. Both sit outside every path that the Gateway mounts, so a running Gateway cannot change them.
 6. **Once.** One restore Pod runs per claim, with a time limit. Matching evidence skips the stage on a later deployment, like the [workspace setup marker](../../docs/flows/workspace-files.md). When the Pod has ended and the claim holds a marker without evidence, the stage fails for good. A claim that already holds OpenClaw state and no marker also fails the stage.
 7. **Isolation.** The restore Pod gets no model credential, no ServiceAccount token and no network access.
-8. **Disposal.** The Driver finishes the stage, in success or failure, only after it has seen the restore Pod gone. Process exit is not enough.
+8. **Disposal.** The fixture finishes the stage, in success or failure, only after it has seen the restore Pod gone. Process exit is not enough.
 
-**Start guard.** Kubernetes Compute does not start OpenClaw on a claim that holds a restore marker without matching completion evidence. The check reads only the claim. So it holds after a worker restart and for every later deployment of that Agent. On a claim with no marker, nothing changes.
+**Completion gate.** Before allowing the test Gateway workload, the fixture checks the claim for the restore marker and matching completion evidence. Missing or mismatched evidence blocks startup, including after a test worker restart or redeployment. Ordinary Gateways have no new startup check.
 
 ### What upstream documents today
 
@@ -104,7 +104,7 @@ A candidate sequence is: full restore in scratch, a secret-excluding Git backup 
 
 One gap is known. At the pinned commit the client store records the shared database by path and inode. Ordinary startup does not rebind it. The documented Doctor repair for a missing client store covers PostgreSQL state only. So rule 4 may need an upstream change.
 
-If documented commands cannot meet every rule, the restore PR does not merge. The author reports the gap upstream. OCE does not work around it.
+If documented commands cannot meet every rule, the restore PR does not merge. The author records the failing rule and command output locally and reports the gap upstream only after human approval. OCE does not work around it.
 
 ### What is carried
 
@@ -118,7 +118,7 @@ The model credential comes only from the new Credential Source.
 
 ### Channels
 
-The test Configuration has no channels. While a Driver has a restore source for an Agent, it refuses to prepare any revision of that Agent with an enabled channel. That covers the first deployment and a redeploy after a failed first start. Phase 1 never enables a channel. When channels may be added is a Phase 2 question.
+The test Configuration has no channels. The test worker refuses every revision of the restore target with an enabled channel. That covers the first deployment and a redeploy after a failed first start. Phase 1 never enables a channel. When channels may be added is a Phase 2 question.
 
 ### Outcomes
 
@@ -129,7 +129,7 @@ The test Configuration has no channels. While a Driver has a restore source for 
 | First start failed after a complete restore | Ordinary deployment failure | Restored state kept. Redeploy without a second restore. |
 | Success | Running Agent | Evidence on the claim. Restore Pod gone. |
 
-Any deployment of the Agent passes the same stage and guard. So no competing deployment can start the Gateway first.
+Every deployment of the test Agent uses the same fixture and completion gate, including competing deployments.
 
 ### Custody and access
 
@@ -153,22 +153,13 @@ No changes.
 
 ### Driver contracts
 
-The `ComputeDriver` interface does not change. There is no new property, method or worker call. The restore runs inside the existing `prepareRevision`.
-
-Kubernetes Compute changes, proposed for human review before implementation:
-
-- A restore source accepted only at construction, outside the configuration schema.
-- The restore stage after the existing claim stage, for an Embedded Agent on a claim with no OpenClaw state.
-- The start guard.
-- Refusal of enabled channels for an Agent with a restore source.
-
-The Helm chart, the Driver configuration schema, and the IAM, Configuration, Sandbox and Secret Drivers: No changes.
+No changes. Phase 1 adds no stage, start check or restore argument to the shipped Kubernetes Compute Driver. The test worker entry and k3d fixture own the experiment. Moving the restore or its completion gate into shipped code requires a successful feasibility run and a supported caller agreed in the Phase 2 RFC amendment.
 
 ## Simplifications
 
 This revision removes the whole intake surface: upload, archive digest list, bootstrap record, pilot profile, import record, review digest, file selection API, worker reauthorization, receipt recovery for imports, and the Readers and Content notices. Each existed only to bound who could ingest what.
 
-A test-only helper with no Driver change would be simpler. It cannot work, because the Driver creates the claim during the first deployment and owns the start decision.
+The fixture tests the real first deployment without adding a permanent startup check for an operation that no supported caller can request.
 
 No infrastructure simplifications elsewhere.
 
@@ -182,7 +173,7 @@ The restore PR proves these on disposable k3d before it merges. The [plan](../pl
 - **AC-4 (future Attach):** Not part of this RFC's Phase 1. The ID stays reserved.
 - **AC-5:** Of two workspace files, the test selects one. Only that file is in the live workspace, and it matches its digest.
 - **AC-6:** Every row of [Outcomes](#outcomes) is shown, including an archive with a stored approval and a restore Pod killed after the marker. A redeploy with an enabled channel is refused.
-- **AC-7:** The configuration schema rejects a restore source. The production entry points pass none. The PR changes no API route, migration, chart value or CLI command. Ordinary deployments behave as on main.
+- **AC-7:** The production entry points, shipped Drivers, configuration schemas, API routes, migrations, chart values and CLI commands do not change. Ordinary deployments run without the fixture or a completion check.
 
 ## Delivery and verification
 

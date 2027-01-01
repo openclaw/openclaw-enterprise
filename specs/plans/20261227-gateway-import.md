@@ -15,7 +15,7 @@ The RFC owns the design, the [restore rules](../rfcs/20261227-gateway-import.md#
 ## Landing order
 
 1. [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062): RFC and plan. Documentation only.
-2. One restore-proof PR: the Kubernetes Compute restore stage, the start guard and the k3d test. It merges only with a passing run in its own proof.
+2. One restore-proof PR: the k3d test, its worker entry and test-only restore and completion checks. It merges only with a passing run in its own proof.
 
 Phase 1 ends there. Nothing else lands under it.
 
@@ -25,17 +25,17 @@ Phase 1 ends there. Nothing else lands under it.
 
 The author checks this list against the diff before marking the PR ready.
 
-- **Kubernetes Compute.** Add the restore source as a construction argument, the restore stage after the existing Gateway claim stage, the start guard, and refusal of enabled channels for an Agent with a restore source. Submit this change for human review before implementation.
-- **Tests.** Add the restore case to the `gateway-routing` lane and the checks under AC-7.
-- **Documentation.** Describe the restore marker and the start guard in [Gateway storage](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage). Add the case to [Kubernetes tests](../../docs/testing/kubernetes.md).
-- **Not changed.** `packages/occ`, `packages/contracts`, migrations, `deploy/helm`, the `occ` CLI, the Console, and the Driver configuration schema.
+- **Shipped Kubernetes Compute and ordinary Gateway startup.** No changes. Moving the restore or gate into shipped code requires a successful feasibility run and a supported caller agreed in the Phase 2 RFC amendment.
+- **Tests.** In the `gateway-routing` lane, use the test worker entry and fixture wiring to restore after claim creation, check completion before workload creation and refuse enabled channels for the test Agent. Add the AC-7 checks.
+- **Documentation.** Describe the fixture and its completion gate in [Kubernetes tests](../../docs/testing/kubernetes.md).
+- **Not changed.** The shipped Kubernetes Compute Driver, production entry points, `packages/occ`, `packages/contracts`, migrations, `deploy/helm`, the `occ` CLI, the Console, and the Driver configuration schema.
 
 ## Fixture
 
 The restore case owns its fixture. It uses the suite's existing parts.
 
 - **Cluster.** Disposable k3d with enforcing NetworkPolicies, as for the existing [real-runtime cases](../../docs/testing/kubernetes.md#kubernetes-model-turns-and-secrets). The lane installs no OCE Helm release.
-- **Control plane.** The browser journey runs the API and the worker in the cluster from the controller image, with the production worker entry. The restore case replaces only the worker's entry with a test-owned file that the test mounts into the Pod, as the suite already delivers its probe file to the API Pod. That entry builds the same worker and passes the restore source. The controller image is unchanged. The production entry cannot pass a restore source.
+- **Control plane.** The browser journey runs the API and the worker in the cluster from the controller image, with the production worker entry. The restore case replaces only the worker's entry with a test-owned file that the test mounts into the Pod, as the suite already delivers its probe file to the API Pod. The test entry builds the worker with the test-only restore source and completion gate. Neither is part of the controller image or production entry.
 - **Source Gateway.** A throwaway standalone Gateway from the pinned Gateway image with SQLite state. The test adds synthetic sessions, two workspace files, an inert saved sign-in and a harmless marker string in one message. It stops the Gateway and runs `openclaw backup create --verify`. A second archive adds a stored execution approval. A third enables a plugin that is not bundled.
 - **Target.** A Configuration with no channels and a stopped Embedded Agent with browser chat enabled. A static Credential Source holds the suite's model key.
 - **Storage.** The Gateway claim uses the suite's StorageClass. Restore scratch is a size-limited `emptyDir` with `medium: Memory`. The test checks the mount and the limit.
@@ -56,17 +56,17 @@ Each check names its [RFC criterion](../rfcs/20261227-gateway-import.md#acceptan
 - **AC-5.** Select one of the two workspace files. Only that file is in the live workspace. Its digest matches.
 - **AC-6.**
   - Use the approvals archive. The stage ends in scratch with the category. The claim has no marker and no OpenClaw state. No Gateway exists. Repeat with an archive whose configuration enables a plugin that is not bundled.
-  - Kill the restore Pod after the marker. The deployment fails. A redeploy is refused by the start guard. Restart the worker and redeploy. It is still refused.
+  - Kill the restore Pod after the marker. The deployment fails. The fixture’s completion gate refuses redeployment. Restart the worker and redeploy. It is still refused.
   - Make the first start fail after a complete restore. Redeploy the same Configuration. It starts with no second restore.
-  - Redeploy with a Configuration that enables a channel. The Driver refuses it.
+  - Redeploy with a Configuration that enables a channel. The test worker refuses it.
   - After each final state the restore Pod is gone. Delete the Agent. Its claim is gone.
 - **AC-7.**
   - Loading a Driver configuration that names a restore source fails schema validation.
-  - A check fails if the production API or worker entry passes a restore source.
+  - Neither the production API nor the production worker loads the restore fixture or its completion gate.
   - The PR diff touches none of the paths listed under "Not changed".
   - An ordinary Embedded deployment with no restore source creates no restore Pod and no marker. Existing cases pass unchanged.
 
-If a restore rule cannot be met with documented upstream commands at the pinned commit, stop. Record the failing rule and the upstream command output in the PR. Report the gap upstream. Do not merge.
+If a restore rule cannot be met with documented upstream commands at the pinned commit, stop. Record the failing rule and upstream command output locally. Report the gap upstream only after human approval. Do not merge.
 
 Repeat the proof on main after the PR lands.
 
