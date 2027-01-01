@@ -26,7 +26,7 @@ Phase 1 ends there. Nothing else lands under it.
 The author checks this list against the diff before marking the PR ready.
 
 - **Shipped Kubernetes Compute and ordinary Gateway startup.** No changes. Moving the restore or gate into shipped code requires a successful feasibility run and a supported caller agreed in the Phase 2 RFC amendment.
-- **Tests.** In the `gateway-routing` lane, use the test worker entry and fixture wiring to restore after claim creation, check completion before workload creation and refuse enabled channels for the test Agent. Add the AC-7 checks.
+- **Tests.** In the `gateway-routing` lane, use the test worker entry and fixture wiring to restore after claim creation and check completion before workload creation. The worker’s check for enabled channels is defensive only. Kubernetes Compute refuses the deployment at admission. Add the AC-7 checks.
 - **Documentation.** Describe the fixture and its completion gate in [Kubernetes tests](../../docs/testing/kubernetes.md).
 - **Not changed.** The shipped Kubernetes Compute Driver, production entry points, `packages/occ`, `packages/contracts`, migrations, `deploy/helm`, the `occ` CLI, the Console, and the Driver configuration schema.
 
@@ -58,7 +58,7 @@ Each check names its [RFC criterion](../rfcs/20261227-gateway-import.md#acceptan
   - Use the approvals archive. The stage ends in scratch with the category. The claim has no marker and no OpenClaw state. No Gateway exists. Repeat with an archive whose configuration enables a plugin that is not bundled.
   - Kill the restore Pod after the marker. The deployment fails. The fixture’s completion gate refuses redeployment. Restart the worker and redeploy. It is still refused.
   - Make the first start fail after a complete restore. Redeploy the same Configuration. It starts with no second restore.
-  - Redeploy with a Configuration that enables a channel. The test worker refuses it.
+  - Redeploy with a Configuration that enables a channel. Kubernetes Compute refuses the redeploy at admission with HTTP 400. The revision list, active revision and running workload stay the same. The worker still checks for channels as a defensive measure.
   - After each final state the restore Pod is gone. Delete the Agent. Its claim is gone.
 - **AC-7.**
   - Loading a Driver configuration that names a restore source fails schema validation.
@@ -75,6 +75,8 @@ Repeat the proof on main after the PR lands.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Name Kubernetes Compute admission as the channel refusal boundary (review on #9114).
 
 - 2027-01-01: Phase the work. Phase 1 proves the restore in the k3d suite with no import API, Helm value, upload or import record. Move the intake and #9102 to Phase 2. Revises `da89534e2aca`.
 
