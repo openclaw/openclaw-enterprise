@@ -18,10 +18,12 @@ Import one stopped standalone Gateway into a new Embedded OpenClaw Agent on disp
 
 ### 1. Verify and provision
 
-[The first code PR](https://github.com/openclaw/openclaw-enterprise/pull/9102) owns the CLI, Configuration, Credential Source selection, API, PostgreSQL and provisioning handoff. Use migrations 0166 for previews and 0167 for destination binding after main's 0165. Exclude the old inspection migrations.
+Land [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062) first. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102) currently tests preview refusal and includes unmerged prerequisites. Consolidate the CLI, API, PostgreSQL, preview, Apply, admission and provisioning handoff there before it lands. One final PR adds the Kubernetes restore Job. No other draft must land.
+
+The refusal test checks that a rejected preview sends no archive bytes. It does not prove successful Apply. Consolidation must include Configuration, Credential Source selection and destination binding. Use migrations 0166 for previews and 0167 for destination binding after main's 0165. Exclude the inspection migrations.
 
 - [The CLI](../../internal/occcli/cli.go) verifies a private snapshot. Send headers only until [OCC](../../apps/controller/src/http/agents.ts) authorizes the Namespace and Compute attests the protected reservation. HTTP 100 or timeout is not permission to send the archive. Require HTTP 103 with exactly one `x-occ-import-ready: reserved`. Bound streamed bytes even without Content-Length.
-- Use the [RFC staging requirements](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy). Compare versions before extraction. Evaluate settings without archived plugins, network or credentials. Review the omission report and exact file choices before Apply. Bind the static Source and explicitly select development mode. Do not read credentials from backup state.
+- Use the [RFC staging requirements](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy). Report source and destination versions. Reject newer archives; let OpenClaw migrate supported older stores. Evaluate settings without archived plugins, network or credentials. Review the omission report and exact file choices before Apply. Bind the static Source and explicitly select development mode. Do not read credentials from backup state.
 - Use the [provisioning request](../../packages/occ/src/agent-provisioning-requests.ts) to reauthorize the original actor and freeze the reviewed target, Source, image, archive and choices. Lock and consume the preview once. Store only opaque references and digests. Recover the same work after reply loss. Reject drift. Never extend an expired preview.
 - The [worker](../../packages/occ/src/agent-provisioning-worker.ts) creates the Configuration and stopped Agent. Preserve Configuration write receipts. Clean only unchanged, unrecorded effects under a live claim. Do not delete a recorded Agent's Configuration or shared Source. Keep the first deployment exclusive until activation or explicit recovery.
 
@@ -30,15 +32,16 @@ Import one stopped standalone Gateway into a new Embedded OpenClaw Agent on disp
 One final PR owns the [bundled Kubernetes Driver](../../apps/controller/src/drivers/compute/kubernetes/index.ts) and its restore-specific integration coverage. No other PR changes that entry point.
 
 - Reserve one non-restarting staging owner. Keep the archive and verifier scratch encrypted, quota-limited and off the host filesystem outside the protected allocation. Check the original owner and mounted backing through Apply. Only the authenticated transfer endpoint communicates with the recipient. Offline archive tools receive neither model credentials nor network access.
-- Create a fresh Agent-owned Gateway claim. Register separate encrypted scratch against the writer UID before delivery. Authenticate the writer against the claim, live work, digest and deadline. Do not give it the archive or the staging mount. Reject consumed authorizations and substitutions before delivery.
-- Rebuild the verified stores as specified in [restore state before first start](../rfcs/20261227-gateway-import.md#restore-state-before-first-start). Use the existing `state`, `client`, `agent` and `workspace` subpaths. Verify the original session IDs, messages, branches, clocks, file digests and new local identity. Record durable completion against the Agent, revision, claim UID, volume, image, archive and manifest. Never replay a completed write.
+- Give the restore Job a fresh Agent-owned Gateway claim and the destination Gateway image. Bind delivery to the writer UID, claim, live work, digest and deadline. Transfer the verified archive once into encrypted scratch, not the staging mount.
+- Follow [restore state before first start](../rfcs/20261227-gateway-import.md#restore-state-before-first-start). Run `openclaw backup restore FILE --target DIR` with an empty directory on the claim. Map state and custom Agent directories from `manifest.json`. Activate only the reviewed settings and workspace. Run `openclaw doctor` before startup. Report incompatible stores. OCE does not convert history or write the session database.
+- Verify original session IDs, messages, branches, timestamps, file digests and the new local identity. Record completion against the Agent, revision, claim UID, volume, image, archive and manifest. Never replay a completed write.
 - Stop on owner loss before commit. Isolate partial targets and require a fresh preview. On success, failure, death or expiry, the allocator verifies scratch drain, key absence and destruction independently of the writer. Block Gateway creation until the receipt and cleanup evidence match. Keep stale or uncertain resources for recovery.
 - Use the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml). Delete only the owning Job with a UID precondition and foreground propagation. Confirm its Pods are gone by owner UID. No direct Pod deletion or added worker grant. On redeploy verify the original claim, volume and receipt. Preserve replacements during cleanup.
 - Start with no archived channel configuration, Secret or egress. A stalled import must not open a Slack socket. Normal deployment delivers the approved model Source only to the Gateway. Embedded execution has no worker pairing phase.
 
 ## Verification
 
-The integration fixture owns the disposable cluster and protected allocations. Use the [Kubernetes-only profile](../../internal/occdev/profile.go) on a fresh Crabbox lease with in-cluster PostgreSQL:
+Before the final restore PR merges, install its candidate with the consolidated #9102 changes. Record the following end-to-end result on that PR. The integration fixture owns the disposable cluster and protected allocations. Use the [Kubernetes-only profile](../../internal/occdev/profile.go) on a fresh Crabbox lease with in-cluster PostgreSQL:
 
 ```sh
 OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes OCC_DEVELOPMENT_SANDBOX_DRIVER=none occ dev up
@@ -47,20 +50,22 @@ occ dev check
 
 Stock startup alone proves neither encryption nor exclusive storage. Use the [test CSI class](https://github.com/kubernetes-csi/csi-driver-host-path/blob/bfacf5a315e76cbfe428bb2f1a2be8f3c97095f9/examples/csi-storageclass.yaml) for the separate Gateway claim. Require a scheduler conflict for a second writer. The fixture must supply independently verified, bounded encrypted temporary storage. Observe the actual mounts, quota, original identities and key disposal, not just PVC deletion. No inspection Job or commissioning step is required.
 
-1. Create real sessions, a non-default setting and workspace files. Stop source writes. Run `openclaw backup create --verify`. Keep the source stopped through cutover.
-2. Verify and apply through the CLI. Compare saved settings and the omission report. Verify Source metadata, not values. Confirm no credentials in Configuration and no archived sign-ins or grants. Check restoration before the first Gateway start.
+1. Create ordinary Gateway sessions, a non-default setting and workspace files. Stop source writes. Run `openclaw backup create --verify`. Keep the source stopped through cutover.
+2. Verify and apply through the CLI to a new Agent. Show the carry report: settings kept, overridden or omitted and why. Verify Source metadata, not values. Confirm no credentials in Configuration and no archived sign-ins or grants. Check restoration before the first Gateway start.
 3. Match the old sessions and workspace after startup and Pod replacement. Continue an imported session. Record a real provider reply with an authorized disposable key. No reply means the proof is incomplete.
 4. Exercise the [failure criteria](../rfcs/20261227-gateway-import.md#acceptance-criteria), including owner loss and cleanup with the actual worker permissions. Record commands, redacted results, commit and skipped work. Run `occ dev down` for that Installation and release its lease.
 
 ## Delivery record
 
-[Earlier evidence](https://github.com/openclaw/openclaw-enterprise/pull/9062) establishes backup creation and offline conversion for a limited session catalog, not a running import. Record end-to-end evidence only after the chain lands.
+[Earlier evidence](https://github.com/openclaw/openclaw-enterprise/pull/9062) covers backup creation and limited experiments only. The restore PR cannot merge without its installed result above. Repeat the proof on `main` after landing.
 
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Use upstream restore, consolidate implementation in #9102 and require installed proof before the writer merges. Revises `849160ed1d25`.
 
 - 2026-12-31: Limit the first import to Embedded OpenClaw on disposable Kubernetes. Link #9102 and reserve one change for the bundled volume writer. Revises `dc414212d355`.
 

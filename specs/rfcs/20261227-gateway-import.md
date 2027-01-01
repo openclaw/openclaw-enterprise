@@ -8,13 +8,15 @@ author: roboclaw-bot
 
 - **ID:** RFC-20261227-gateway-import
 - **Created:** 2026-12-27
-- **Last updated:** 2026-12-31
+- **Last updated:** 2027-01-01
 - **RFC PR:** [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062)
 - **Implementation plan:** [Migrate a standalone Gateway](../plans/20261227-gateway-import.md)
 
 ## Summary
 
-Recommend **Migrate** for one SQLite `main` Agent with the default workspace on disposable k3d. The operator imports a verified backup into a new Agent and continues an old conversation. The first code change is [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102). A single follow-on change implements pre-start restore in bundled Kubernetes Compute.
+Recommend **Migrate** for one SQLite `main` Agent with the default workspace on disposable k3d. The operator imports a verified backup into a new Agent and continues an old conversation. Use upstream OpenClaw to restore session history. OCE never writes the session database.
+
+Land [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062) first. [#9102](https://github.com/openclaw/openclaw-enterprise/pull/9102) currently tests preview refusal and includes unmerged prerequisites. Consolidate the CLI, API, PostgreSQL, preview, Apply, admission and provisioning handoff there before it lands. One final PR adds the Kubernetes restore Job. No other draft must land.
 
 ## Motivation
 
@@ -36,13 +38,13 @@ Pre-upload inspection cannot identify the restoring image. Omit inspection Jobs,
 
 1. Stop writes before `openclaw backup create --verify`; consistency is per database. Keep it stopped through cutover; retain for recovery.
 2. `occ agent import --archive FILE --name NAME` shows the destination and requests consent. Send only headers until Namespace authorization, encrypted reservation and OCC's HTTP 103 with exactly one `x-occ-import-ready: reserved`. Reject URLs and server paths. Cap upload, expansion, entries and retention per Installation; check each destination volume.
-3. Before restore or database access, compare archived `runtimeVersion` with OpenClaw (not OCE) in the isolated digest-pinned Gateway image. Refuse missing/mismatched versions; show both on mismatch. Recommend matching the image or upgrading and backing up a separate copy.
-4. Run `openclaw backup verify` offline there. Bind versions to verified manifest, archive and image digests; recheck before restore. Refuse drift, incomplete SQLite inventories, unsafe/duplicate paths, links, config-only/local-companion backups, PostgreSQL and unsupported schemas. Never load archived plugins or resolve host secrets.
+3. Run `openclaw backup verify` offline in the isolated, digest-pinned destination Gateway image. Bind the verified manifest, archive digest, source `runtimeVersion` and image digest to the preview. Recheck them before restore. Refuse drift, incomplete SQLite inventories, unsafe or duplicate paths, links, config-only or local-companion backups and PostgreSQL. Never load archived plugins or resolve host secrets.
+4. Compare the source and destination OpenClaw versions, not the OCE version. Report both. Refuse unknown versions and archives from newer releases. A compatible older store can migrate when OpenClaw opens it. Report an upstream refusal without changing the source.
 5. Build a new [Configuration](../../docs/reference/configuration.md) from recognized nonsecret settings in `openclaw.json` and archived includes. Apply normal schema/Driver checks. Replace `gateway.bind` and `gateway.auth`. Report paths, decisions, reasons and remedies, not values. Flag host paths, plugins, missing files and excluded transcripts. Confirm omissions; block Apply on missing required data or unresolved credentials.
 
 ### Protect the archive and every temporary copy
 
-Use one isolated staging owner per import. Do not transfer its writable mount to a successor. Before upload, reserve bounded encrypted storage for the archive, [verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167), extraction, journals and conversion. Verify mount identity and quota, disable swap, use a read-only root and keep home, working directory, `TMPDIR`, `TMP`, `TEMP` and restore target inside protection. No API or proxy spooling, host fallback or content logs.
+Use one isolated staging owner per import. Do not transfer its writable mount to a successor. Before upload, reserve bounded encrypted storage for the archive, [verifier spool](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-verify-spool.ts#L167), extraction and journals. Verify mount identity and quota, disable swap, use a read-only root and keep home, working directory, `TMPDIR`, `TMP` and `TEMP` inside protection. Protect the separate restore directory on the new Gateway volume to the same standard until activation. No API or proxy spooling, host fallback or content logs.
 
 Bind the original allocation and writer to the Installation, Namespace UID, import, image and expiry. Keep cleanup evidence outside the workload. Only offline tools read the archive. Loss of the original owner before completion requires a fresh preview, not another mount. Fence further writes on termination. Verify writer and mount drain, key absence and destruction of temporary copies, including after expiry or a crash. Hold uncertain cleanup. Pod deletion alone is not proof.
 
@@ -116,24 +118,25 @@ flowchart TB
 
 ### Restore state before first start
 
-[Verified archives](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md)
-can retain shared and agent database sign-ins. Run `openclaw backup restore FILE --target DIR` only in private staging.
-Inventory every [full backup](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#cold-transcript-backups)
-independently of SQLite and SDK references: files, embedded payloads, detached cold transcripts, sessions, generations and events.
-Count verified duplicates once; compare with OpenClaw's reader. Refuse before provisioning if ownership, sessions or branches cannot be verified or preserved. Filenames prove no ownership.
+Compute creates a fresh Agent-owned `ReadWriteOncePod` Gateway claim. Bind its UID, volume and StorageClass to the first revision. Run one offline Job with the destination Agent's exact Gateway image before creating its Deployment. Authenticate delivery against the live work, writer Pod UID, claim UID, archive digest and deadline. Transfer the verified archive once into encrypted Job scratch. Never share the writable staging mount.
 
-Only stock SDK/Doctor rebuilds supported text and branches in clean stores. Prefer stock historical import when available: stock owns window semantics. [Doctor's importer](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/config/sessions/session-accessor.sqlite-import.ts#L39-L52) accepts transcript mtime, not the full historical window. Proposed Compute alternative:
+Use the [upstream full restore](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/cli/backup.md#restore-a-full-archive). The target is a new or empty private directory on that claim, outside any live state or Agent directory:
 
-- Bind the verified canonical source window to the protected packet, pinned version and schema, exact session key and incarnation. For non-derivable clocks, that record is authoritative for historical values only—not wall-clock truth, age, expiry, authorization or grants. Validate bounded typed instants, nullability, writer invariants and independent mirrors; independent samples need not match.
-- In both fresh, exclusively owned offline stores (trial and pre-start destination), Compute atomically restores only `created_at`, `updated_at`, `transcript_updated_at`, `transcript_observed_at`, `row_transcript_json` and `row_transcript_updated_at`. Independently [derive the summary](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/gateway/session-row-transcript-backfill.worker.ts#L145-L190) from canonical active events without consulting the archived cache. Compare with the packet before commit; refuse drift or unavailable proof.
-- Keep a fresh cursor generation. Independently reread without writes: require all original window, entry, clock, graph, SDK and branch comparisons, including IDs, parents, timestamps and content. Refuse unresolved lifecycle attribution; never omit events, reset versions or import source actors.
+```sh
+openclaw backup restore "$verified_archive" --target "$empty_directory"
+```
 
-Keep the new identity's [state and client database binding](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
-Never execute archived SQL/DDL, copy raw databases, write source/live stores, restore grants, sign-ins, deliveries, approvals or schedules, or replay jobs.
+[Restore verifies and extracts](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/commands/backup-restore.ts#L302-L342). Extraction alone does not establish compatibility or authorize activation. Keep the extracted tree outside the Gateway mounts.
 
-Compute creates a fresh Agent-owned `ReadWriteOncePod` claim. Bind its UID, volume and StorageClass to the first revision. A separate offline writer receives only the verified packet and approved files over an authenticated one-use stream, not the archive. Bind delivery to the live work, writer Pod UID, claim UID, digests and deadline. Never expose the staging mount to the writer.
+Use [`manifest.json`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#restore-a-full-archive) to locate the restored state and map custom `agentDir` roots into the new Agent's [Gateway subpaths](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage), never back to host paths. Use the reviewed Configuration and only approved workspace files.
 
-Restore the state, client and Agent stores and reviewed workspace to the [Gateway subpaths](../../docs/reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage). Verify the session graph, file digests and database binding before recording completion. Require independent disposal of the writer's encrypted scratch and absence of the writer before creating the Gateway Deployment. No partial start. Reuse committed receipts, never replay bytes. Verify the same claim on restart and redeploy. Never recreate a missing imported claim. On deletion drain writers, delete the original claim by UID and confirm absence before releasing the binding.
+A [full backup](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/install/backups.md#cold-transcript-backups) can retain credentials and pending work. Never activate archived sign-ins, grants, deliveries, approvals, schedules, plugins or channels. Require the destination identity and client binding. If supported OpenClaw operations cannot isolate history from that authority, refuse activation. Never edit database rows to make an archive eligible.
+
+Move the approved state into place or set `OPENCLAW_STATE_DIR` to its root. Run `openclaw doctor` offline in that environment before first start. Only OpenClaw may migrate older stores. Report newer or unsupported schema errors and stop.
+
+Before provisioning, inventory files, embedded payloads and detached cold transcripts independently of SQLite and SDK references. Include sessions, generations, branches, events and timestamps. Count verified duplicates once. Refuse unverifiable ownership or missing history. Before startup, compare OpenClaw's restored sessions, generations, branches, events and timestamps with that inventory. Verify file digests and database binding. Leave a failed or uncertain target isolated. Do not start an empty replacement.
+
+Record completion once. Require independent disposal of encrypted scratch, discarded payloads and the writer before Gateway creation. Never replay a committed restore. Verify the original claim on restart and redeploy. Never recreate a missing imported claim. On deletion drain writers, delete the claim by UID and confirm absence before releasing the binding.
 
 ### Attach: design only
 
@@ -178,12 +181,12 @@ After expiry, inspect and clean under a live claim only. Exclude recorded Config
 
 ## Simplifications
 
-Use one existing Gateway volume and normal model delivery. This removes the separate worker enrollment, Provider attachment and cross-Pod staging handoff from the first milestone. Keep provisioning authorization, private staging, cleanup and first-deployment ownership.
+Use one existing Gateway volume and normal model delivery. This removes the separate worker enrollment, Provider attachment and writable staging mount handoff from the first milestone. Keep provisioning authorization, private staging, cleanup and first-deployment ownership.
 
 ## Acceptance Criteria
 
 - **AC-1:** Import a real `openclaw backup create --verify` archive with old sessions, workspace files and non-default settings. Show the new Agent, its Credential Source binding and omission report. Verify state and workspace before first start. Continue an old session with a real model reply. Confirm history and files after Pod replacement. No synthetic model substitute.
-- **AC-2:** Show both versions on an older backup mismatch. Preserve the original on failure. Reject unverifiable or incomplete history before provisioning.
+- **AC-2:** Import a supported older backup or report why OpenClaw refused it. Reject a newer backup and show both versions. Preserve the original on failure. Reject unverifiable or incomplete history before provisioning.
 - **AC-3:** A repeated request returns the same work and Agent. Block competing deployments through activation. Interrupt restore and verify no Gateway starts with incomplete state. No archived channel traffic or credentials.
 - **AC-5:** Verify approved workspace digests and exclusions. Keep file contents out of work records, Secrets and audit. Preserve later edits on retry.
 - **AC-6:** Match the live staging Pod UID and backing to the original allocation. Deny competing writers. Reject reused delivery or a changed recipient before bytes or receipts. Kill sender and writer separately. Verify cleanup on failure, success and expiry, including scratch destruction before startup.
@@ -193,8 +196,11 @@ Use one existing Gateway volume and normal model delivery. This removes the sepa
 
 - **First supported placement?** Recommend the disposable Embedded profile because it already keeps the workspace on the Gateway volume. Require explicit development consent.
 - **Production storage and Dedicated launch?** Defer the privileged node broker, separate Sandbox workspace, process-bound Provider delivery and enrollment routing. These require separate review before production use. Never relax staging protection or grant mount privileges to Compute to compensate.
-- **Compatibility?** Require matching OpenClaw versions until upgrade pairs prove continuity. Defer pre-upload inspection and commissioning.
+
+## Later work / not planned
+
+Direct database writes and version-specific offline history conversion are not planned. The earlier six-field repair would make OCE responsible for upstream session semantics. If a supported restore cannot preserve ordinary history, report the gap upstream. Do not substitute a conversion or reset history.
 
 ## Delivery and verification
 
-[The plan](../plans/20261227-gateway-import.md) separates the CLI and provisioning change from the volume writer. Neither the proposal nor passing preparation checks establish an installed import.
+The [plan](../plans/20261227-gateway-import.md) requires installed end-to-end evidence on the final restore PR before merge. A refusal test does not prove a running import.
