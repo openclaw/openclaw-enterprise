@@ -278,7 +278,8 @@ export function createPresetFields(
     launch.applied ? element("option", { value: appliedId }, appliedName) : null,
     pendingOption,
   );
-  selector.value = retained?.id ?? appliedId;
+  let choiceId = retained?.id ?? appliedId;
+  selector.value = choiceId;
   const status = element(
     "p",
     { className: "hint", role: "status", id: `${selector.id}-status` },
@@ -420,6 +421,13 @@ export function createPresetFields(
     if (pendingOption?.value === selectedId) {
       return;
     }
+    // The browser already changed the select. Ask before clearing the previous choice's
+    // inputs or invalidating its read. Only an applied Preset needs a form reset.
+    if (!selectedId && appliedId && !launch.clear?.()) {
+      selector.value = choiceId;
+      return;
+    }
+    choiceId = selectedId;
     const version = ++loadVersion;
     const applyDefault = origin === "shortcut";
     origin = undefined;
@@ -441,15 +449,8 @@ export function createPresetFields(
     }
     applyButton.hidden = true;
     updateChoiceError();
-    // The form already holds the applied Preset's values: there is nothing to fill in or use.
-    if (selectedId === appliedId) {
-      return;
-    }
-    if (!selectedId) {
-      // No Preset empties the form the applied Preset filled, unless the reader keeps it.
-      if (!launch.clear?.()) {
-        selector.value = appliedId;
-      }
+    // Neither No Preset nor the Preset already in use needs a read.
+    if (!selectedId || selectedId === appliedId) {
       return;
     }
     status.textContent = "Loading Preset…";
@@ -621,7 +622,7 @@ export function createPresetFields(
       } else {
         pendingOption = undefined;
       }
-      selector.value = retained?.id ?? appliedId;
+      selector.value = choiceId;
       updateSelector();
       if (selector.value !== appliedId && !pendingOption) {
         selector.dispatchEvent(new Event("change"));

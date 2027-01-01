@@ -52,6 +52,7 @@ import {
 import {
   createConsoleAppFixture as createBaseConsoleAppFixture,
   backendFixtures,
+  fileConsoleApp,
 } from "../helpers/console-app.mjs";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { consoleStorage } from "../helpers/console-storage.ts";
@@ -101,6 +102,7 @@ import { responseTo } from "./console-action-helpers.ts";
 import {
   startedFetches,
   trackSettledFetches,
+  waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import { createNativeConsoleFixture, nativeBrowserSupported } from "./console-native-ingress.ts";
@@ -5403,11 +5405,15 @@ test("Create Agent without an installed default still offers the other Presets",
   assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "Custom Agent");
 });
 
-// A new form opens with No Preset and reads no Preset by itself; the status under Preset names
-// the default one (finding 2066). A Preset fills the form through Use Preset, or default-codex
-// in one action. No Preset empties the form again; a failed Preset read offers no Use Preset.
-test("the Preset chooser fills the form through Use Preset, and from the default Preset in one action", async (t) => {
-  const { fixture, namespace } = await presetNamespace(t, "Preset emphasis");
+// These chooser cases share the installation, but each changes only its own Namespace's catalog.
+const chooserApp = fileConsoleApp({
+  defaultPresets: [defaultCodexPreset],
+  dedicatedModelDelivery: () => "direct" as const,
+});
+
+async function openPresetChooser(t: TestContext, label: string) {
+  const fixture = await chooserApp(t);
+  const namespace = await fixture.createNamespace(label, { ready: true });
   const other = await createPreset(fixture, namespace.id, {
     name: "Team Preset",
     template: {
@@ -5415,12 +5421,20 @@ test("the Preset chooser fills the form through Use Preset, and from the default
       agent: { name: "{{ vars.agentName }}", executionMode: "embedded" },
     },
   });
-
   const starter = await defaultPresetSummary(fixture, namespace.id);
   const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
   await routeInstallationWithoutProvisioning(page, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  return { fixture, namespace, other, starter, page, requests };
+}
+
+// A new form opens with No Preset and reads no Preset by itself; the status under Preset names
+// the default one (finding 2066). A Preset fills the form through Use Preset, or default-codex
+// in one action. No Preset empties the form again; a failed Preset read offers no Use Preset.
+test("the Preset chooser fills the form through Use Preset, and from the default Preset in one action", async (t) => {
+  const { namespace, other, starter, page, requests } = await openPresetChooser(t, "Preset start");
   const use = page.getByRole("button", { name: "Use Preset" });
   const startDefault = page.getByRole("button", { name: "Start with default Preset" });
   await page
@@ -5535,25 +5549,12 @@ test("the Preset chooser fills the form through Use Preset, and from the default
 // A Preset chosen and not used is not in the draft. Create Agent asks the reader to use it or go
 // back, so it never saves an Agent that silently leaves the visible selection out.
 test("Create Agent asks the reader to use or leave a chosen Preset before it creates", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Preset unused", { ready: true });
-  const preset = await createPreset(fixture, namespace.id, {
-    name: "Team Preset",
-    template: {
-      variables: { agentName: { type: "string" } },
-      agent: { name: "{{ vars.agentName }}", executionMode: "embedded" },
-    },
-  });
-  const { page } = await newPage(t, fixture);
-  await routeInstallationWithoutProvisioning(page, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  const { other, page, requests } = await openPresetChooser(t, "Preset unused");
   await waitForCreateFormReads(page);
   const chooser = page.getByLabel("Preset", { exact: true });
   const name = page.getByLabel("Agent name", { exact: true });
   await name.fill("Draft without the Preset");
-  await chooser.selectOption(preset.id);
+  await chooser.selectOption(other.id);
   await page.getByRole("button", { name: "Use Preset" }).waitFor();
 
   // From another tab, Create Agent returns to the Preset and sends nothing.
@@ -5577,6 +5578,167 @@ test("Create Agent asks the reader to use or leave a chosen Preset before it cre
   await page.locator("#create-agent-form .field-error:visible").first().waitFor();
   assert.equal(await refusal.isVisible(), false);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+async function pendingTeamPreset(t: TestContext, label: string) {
+  const setup = await openPresetChooser(t, label);
+  const { page, other, namespace, requests } = setup;
+  const chooser = page.getByLabel("Preset", { exact: true });
+  const name = page.getByLabel("Agent name", { exact: true });
+  const variable = page.getByLabel("Agent Name", { exact: true });
+  const use = page.getByRole("button", { name: "Use Preset", exact: true });
+  const create = page.getByRole("button", { name: "Create Agent", exact: true });
+  const reminder = page.getByText(
+    "Select Use Preset to replace this draft, or choose default-codex to keep it.",
+    { exact: true },
+  );
+  const list = `/namespaces/${namespace.id}/presets`;
+  const detail = `${list}/${other.id}`;
+
+  await useDefaultPreset(page);
+  await waitForCreateFormReads(page);
+  await name.fill("Edited draft");
+  await chooser.selectOption(other.id);
+  await variable.fill("Next team");
+  await waitForIdleFetches(page);
+
+  async function chooseNone(answer: "accept" | "dismiss") {
+    let question = "";
+    page.once("dialog", (dialog) => {
+      question = dialog.message();
+      return dialog[answer]();
+    });
+    await chooser.selectOption("");
+    assert.equal(question, "Discard this draft and fill the form again?");
+  }
+
+  async function checkPendingChoice() {
+    await waitForCreateFormReads(page);
+    assert.equal(await chooser.inputValue(), other.id);
+    await use.waitFor();
+    assert.equal(await variable.inputValue(), "Next team");
+    assert.equal(await name.inputValue(), "Edited draft");
+    assert.ok(await page.getByText("From Preset · default-codex", { exact: true }).isVisible());
+    await create.click();
+    await reminder.waitFor();
+    assert.ok(await hasFocus(chooser));
+    await settlePageRequests(page);
+    assert.deepEqual(nonAuthWriteRequests(requests), []);
+  }
+
+  return {
+    ...setup,
+    chooser,
+    name,
+    variable,
+    use,
+    create,
+    reminder,
+    list,
+    detail,
+    chooseNone,
+    checkPendingChoice,
+  };
+}
+
+test("declining No Preset keeps the pending Preset and its variables across navigation", async (t) => {
+  const draft = await pendingTeamPreset(t, "Keep both Presets");
+  const { page, chooser, name, variable, use, requests } = draft;
+  const reads = () => requests.filter((request) => request.path.startsWith(draft.list)).length;
+  const before = reads();
+  await draft.chooseNone("dismiss");
+  await draft.checkPendingChoice();
+  assert.equal(reads(), before);
+  await reopenCreateAgent(page);
+  await draft.checkPendingChoice();
+
+  // Accepting the same prompt replaces both the edited form and the pending choice.
+  await draft.chooseNone("accept");
+  await waitForEnabled(chooser);
+  assert.equal(await chooser.inputValue(), "");
+  assert.equal(await name.inputValue(), "");
+  assert.equal(await variable.count(), 0);
+  assert.equal(await use.isVisible(), false);
+  assert.equal(await page.getByText(/^From Preset · /).count(), 0);
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+async function checkRestoredChoice(
+  t: TestContext,
+  slow: "list" | "detail",
+  action: "decline" | "reselect",
+) {
+  const draft = await pendingTeamPreset(t, `Preset ${action} during ${slow}`);
+  const { page, fixture, namespace, other, starter, chooser, name, create, list, detail } = draft;
+  await page.getByRole("link", { name: "← Agents" }).click();
+  // Change the catalog so the return rebuilds the chooser. Let access revalidation through;
+  // only the new chooser's own GET should wait.
+  await createPreset(fixture, namespace.id, { name: "Added while away", template: other.template });
+  const path = slow === "list" ? list : detail;
+  const lists = (await startedFetches(page, list)) + 2;
+  // Leaving the placeholder before the list arrives prevents the chooser's detail read.
+  const skipDetail = slow === "list" && action === "reselect";
+  const details = (await startedFetches(page, detail)) + (skipDetail ? 1 : 2);
+  const held = await holdPresetRead(t, page, fixture.origin + path);
+  await page.route(fixture.origin + path, (route) => route.continue(), { times: 1 });
+  let request: Request;
+  try {
+    await create.click();
+    request = await held.requested();
+    await waitForCreateFormReads(page);
+    if (action === "decline") {
+      await draft.chooseNone("dismiss");
+    }
+    assert.equal(await chooser.inputValue(), other.id);
+    assert.equal(
+      await chooser.locator("option:checked").textContent(),
+      slow === "list" ? "Previously selected Preset" : "Team Preset",
+    );
+    await create.click();
+    await page
+      .getByText("This Preset is not applied. Choose default-codex to keep this draft.")
+      .waitFor();
+    if (action === "reselect") {
+      await chooser.selectOption(starter.id);
+    }
+    await name.focus();
+  } finally {
+    held.release();
+  }
+  const response = await within(request.response(), "the released Preset response");
+  assert.equal(response?.status(), 200);
+  await waitForSettledFetches(page, path, slow === "list" ? lists : details);
+  if (action === "decline") {
+    await draft.reminder.waitFor();
+    assert.ok(await hasFocus(name));
+    await draft.checkPendingChoice();
+  } else {
+    // An explicit return to the applied Preset must win over the late response.
+    assert.equal(await chooser.inputValue(), starter.id);
+    assert.equal(await name.inputValue(), "Edited draft");
+    assert.equal(await draft.variable.count(), 0);
+    assert.equal(await draft.use.isVisible(), false);
+    assert.equal(await page.locator("#agent-preset-error").isVisible(), false);
+    assert.deepEqual(nonAuthWriteRequests(draft.requests), []);
+  }
+  assert.equal(await startedFetches(page, list), lists);
+  assert.equal(await startedFetches(page, detail), details);
+}
+
+test("declining No Preset keeps the restored choice while the Preset list loads", async (t) => {
+  await checkRestoredChoice(t, "list", "decline");
+});
+
+test("declining No Preset keeps the restored choice while its Preset details load", async (t) => {
+  await checkRestoredChoice(t, "detail", "decline");
+});
+
+test("reselecting the applied Preset dismisses the pending choice before the list arrives", async (t) => {
+  await checkRestoredChoice(t, "list", "reselect");
+});
+
+test("reselecting the applied Preset ignores late details for the pending choice", async (t) => {
+  await checkRestoredChoice(t, "detail", "reselect");
 });
 
 test("Saving a service account token waits for an unused Preset choice", async (t) => {
