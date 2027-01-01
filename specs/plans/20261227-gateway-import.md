@@ -40,7 +40,7 @@ The restore Job uses `backoffLimit: 0`. On success, failure, crash or deadline, 
 
 The restore PR’s disposable k3d test supplies separate size-limited `emptyDir` volumes with `medium: Memory` for API staging and restore scratch. Verify mounts, limits, swap off, no disk fallback and per-import archive disposal while the API Pod remains live. Only approved output reaches stock `local-path` storage with Delete reclamation.
 
-Verify preview says “importing operator only”, browser access stays off, import creates or copies no `agent:interact` or browser-access grants, and no other reader can access history until the operator grants access after activation.
+Verify the preview and effective access agree: only the importer can open [browser chat](../../docs/reference/agent-native-admin.md#enable-during-creation) through the normal exact-Agent Owner binding. After activation, select **Open chat** or **Open Agent UI**, select a known restored session, verify its prior messages and obtain a real model reply in that same session.
 
 Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance-criteria) and show all seven outcomes with one ordinary worker. Verify zero bytes accepted outside the pilot, no duplicate work after reply loss and no surviving restore Pods after a crash. Process exit alone is not disposal. Deny changed or unauthorized replay. The worker checks the PVC, not backing disposal. Only the fixture administrator verifies PV removal. Prove a saved sign-in is omitted and the fresh client identity works with the new Source. Repeat on main.
 
@@ -49,6 +49,8 @@ Before merge, run the [RFC checks](../rfcs/20261227-gateway-import.md#acceptance
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2027-01-01: Preserve creator ownership and verify browser continuation in a restored session. Revises `2b18621ff99b`.
 
 - 2027-01-01: Limit initial history access to the importer. Revises `1eb15fdec175`.
 
