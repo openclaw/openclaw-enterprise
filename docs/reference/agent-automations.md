@@ -2,8 +2,14 @@
 
 Use the Console or the Agent automation API to create and manage native
 OpenClaw cron jobs.
-The Agent must be running. Each request requires a human session with
-`operate` permission on that exact Agent. Service keys are not accepted.
+The Agent must be running. Every operation, including reading run history,
+requires `operate` on that Agent.
+
+- With a human session, send the trusted Console Origin for mutations.
+- With a [service API key](authentication/service-api-keys.md#use-a-service-key),
+  send `x-api-key`. The non-Agent ServicePrincipal needs `manage_automations`
+  and `operate` on the same Agent. The person who issues the key must also be
+  authorized for those grants. A Namespace key works only in its own Namespace.
 
 ## Manage automations in the Console
 
@@ -55,10 +61,10 @@ For PATCH, include it in the body with at least one of `name`, `enabled`,
 `schedule`, or `prompt`. For DELETE, pass it in the query. See the
 [HTTP API reference](api.md) for examples.
 
-An operator can manage all native jobs for the Agent, regardless of who created
-them. An operator can also create persistent trusted native runs that use the
-Agent's native tools. OCC privately uses a shared Gateway machine identity with
-`operator.admin`; it does not give that identity to the human. The API does not
+Authorized callers can manage all native jobs for the Agent, regardless of who
+created them. They can create persistent trusted native runs that use the
+Agent's native tools. OCC uses a shared Gateway machine identity with
+`operator.admin` and keeps its credentials private. The API does not
 enforce creator-only access or guarantee caller-equivalent execution authority.
 
 OCC does not store job definitions or creator ownership. Native cron owns
@@ -67,7 +73,7 @@ this API use `delivery.mode` of `none`. PATCH cannot change delivery.
 Check the job's run history. These routes do not add tool
 permission checks or qualify scheduled MCP use.
 
-Mutations use the existing Origin and CSRF protection. A stale revision returns
+Session mutations retain Origin and CSRF checks. A stale revision returns
 a conflict. A stopped or unavailable Agent cannot serve these requests.
 
 ## Unanswered automation mutations

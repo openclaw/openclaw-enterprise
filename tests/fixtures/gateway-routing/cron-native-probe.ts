@@ -83,10 +83,31 @@ try {
   assert.equal((await f.request("POST", base, { session: adminSession, body: input })).status, 403);
   assert.equal((await f.request("GET", siblingBase, { session: operatorSession })).status, 403);
   const service = await issueServiceKeyForNativeAgent({ fixture: f, namespace, agent });
+  const keyHeaders = { "x-api-key": service.key };
+  const machine = (method: string, path: string, body?: unknown) =>
+    f.request(method, path, { session: null, headers: keyHeaders, body });
+  assert.equal((await f.request("GET", base, { session: null })).status, 401);
+  assert.equal((await machine("GET", base)).status, 403);
+  // The operator's cookie cannot supply the service's missing operate permission.
   assert.equal(
-    (await f.request("GET", base, { session: null, headers: { "x-api-key": service.key } })).status,
-    401,
+    (await f.request("POST", base, { session: operatorSession, headers: keyHeaders, body: input }))
+      .status,
+    403,
   );
+  assert.ok(
+    f.auditSink.events.some(
+      (event) =>
+        event.kind === "authorization_denial" &&
+        event.actorId === service.principalId &&
+        event.details?.actorServiceKeyId === service.keyId &&
+        event.authorization?.action === "operate" &&
+        event.authorization.resource.id === agent.id,
+    ),
+  );
+  service.role.permissions.push({ action: "operate", resourceKind: "agent" });
+  assert.equal((await machine("GET", siblingBase)).status, 403);
+  const other = await f.createNamespace("Other cron Namespace", { ready: true });
+  assert.equal((await machine("GET", base.replace(namespace.id, other.id))).status, 403);
   const csrf = await f.rawRequest("POST", base, {
     headers: { cookie: operatorSession.cookie, origin: "https://untrusted.example.test" },
     body: input,
@@ -186,6 +207,65 @@ try {
     );
     assert.equal(successes.length, 1, `Expected one attributable ${action} success audit.`);
   }
+
+  // A key operates on the same native job store as the human operator.
+  const added = await machine("POST", base, { ...input, name: "Paused service job" });
+  assert.equal(added.status, 201, JSON.stringify(added.body));
+  const serviceJob = record(added.data);
+  assert.ok(typeof serviceJob.id === "string" && serviceJob.id);
+  const servicePath = `${base}/${encodeURIComponent(serviceJob.id)}`;
+  const page = await machine("GET", `${base}?offset=0&limit=10`);
+  assert.equal(page.status, 200);
+  assert.ok(
+    (page.data as { jobs: Array<{ id: string }> }).jobs.some((item) => item.id === serviceJob.id),
+  );
+  const current = record((await machine("GET", servicePath)).data);
+  assert.equal(current.id, serviceJob.id);
+  const edited = await machine("PATCH", servicePath, {
+    expectedConfigRevision: current.configRevision,
+    name: "Renamed service job",
+  });
+  assert.equal(edited.status, 200);
+  assert.equal(record((await call("GET", servicePath)).data).name, "Renamed service job");
+  const history = await machine("GET", `${servicePath}/runs`);
+  assert.equal(history.status, 200);
+  assert.deepEqual(record(history.data).entries, []);
+  const serviceRevision = record(edited.data).configRevision;
+  assert.ok(typeof serviceRevision === "string" && serviceRevision);
+  assert.equal(
+    (
+      await machine(
+        "DELETE",
+        `${servicePath}?expectedConfigRevision=${encodeURIComponent(serviceRevision)}`,
+      )
+    ).status,
+    204,
+  );
+  assert.equal((await call("GET", servicePath)).status, 404);
+  for (const action of ["create", "update", "delete"]) {
+    const mutations = f.auditSink.events.filter(
+      (event) =>
+        event.action === `openclaw.agents.automations.${action}` &&
+        event.outcome === "success" &&
+        event.actorId === service.principalId,
+    );
+    assert.equal(mutations.length, 1);
+    assert.equal(mutations[0]?.details?.actorServiceKeyId, service.keyId);
+    assert.deepEqual(mutations[0]?.resource, {
+      kind: "agent",
+      id: agent.id,
+      namespaceId: namespace.id,
+    });
+  }
+  assert.equal(JSON.stringify(f.auditSink.events).includes(service.key), false);
+  assert.equal((await f.request("DELETE", `/api/auth/service-keys/${service.keyId}`)).status, 200);
+  const afterRevoke = { endpointRequests, keyRequests };
+  assert.equal((await machine("GET", base)).status, 401);
+  assert.equal(
+    (await f.request("GET", base, { session: operatorSession, headers: keyHeaders })).status,
+    401,
+  );
+  assert.deepEqual({ endpointRequests, keyRequests }, afterRevoke);
 
   // Damage only the reply to a real write. Read the stored job through the direct route.
   let changeReply: (job: Record<string, unknown>) => Record<string, unknown> | undefined = () =>

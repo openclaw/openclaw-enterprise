@@ -64,6 +64,8 @@ export interface ActiveAgentRevisionSelection {
   readonly predecessorPhase?: "pre-stop" | "stopping";
 }
 
+type AgentRevisionAccess = PermissionAction | "service_automation";
+
 interface AgentQueryDependencies {
   readonly transactions: Pick<ControllerTransactions, "read">;
   readonly authority: Pick<
@@ -233,11 +235,16 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
     principalId: string,
     namespaceId: string,
     agentId: string,
-    action: PermissionAction | "browser",
+    action: AgentRevisionAccess | "browser",
   ): Promise<PermissionAction> {
     namespaceIdentity(namespaceId);
     requireAgentIdentity(agentId);
     const resource: ResourceRef = { kind: "agent", id: agentId, namespaceId };
+    // Check both permissions before looking up the Agent, including when it does not exist.
+    if (action === "service_automation") {
+      await authorize(principalId, "manage_automations", resource);
+      action = "operate";
+    }
     if (action === "browser") {
       if ((await authorizationDecision(principalId, "administer", resource)).decision.allowed) {
         return "administer";
@@ -554,14 +561,14 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
     principalId: string,
     namespaceId: string,
     agentId: string,
-    action: PermissionAction,
+    action: AgentRevisionAccess,
   ): Promise<ActiveAgentRevisionSelection>;
 
   async function getAuthorizedActiveAgentRevision(
     principalId: string,
     namespaceId: string,
     agentId: string,
-    access: PermissionAction | "browser",
+    access: AgentRevisionAccess | "browser",
   ) {
     const action = await authorizeAgentAccess(principalId, namespaceId, agentId, access);
     const browserAccess = access === "browser";

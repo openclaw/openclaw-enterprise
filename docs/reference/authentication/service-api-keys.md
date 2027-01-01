@@ -98,6 +98,12 @@ send the credential in `x-api-key`, not `Authorization: Bearer`. A supplied
 `x-api-key` takes precedence over a session cookie; an invalid key cannot fall
 back to the cookie.
 
+For [Agent automations](../agent-automations.md), the ServicePrincipal needs
+both `operate` and `manage_automations` on the requested Agent, even to list
+jobs or read run history. The person issuing the key must have coverage for
+the ServicePrincipal's grants. The key does not grant access to the native
+browser UI.
+
 ## Revoke or rotate a service key
 
 To revoke the key in `OCC_SERVICE_KEY_FILE` with the administrator session:
@@ -114,6 +120,11 @@ Success returns HTTP `200` and `data.revoked: true`; subsequent use of the key
 returns `401`. To rotate without interrupting clients, issue a replacement to a
 new private file, switch the clients, verify access, then revoke the old key by
 its recorded ID. OCC does not rotate keys automatically.
+
+Revoking a service key blocks later API requests. It does not pause or delete
+[Agent automation jobs](../agent-automations.md) already saved in the Gateway.
+To stop future scheduled runs, use another authorized caller to pause or delete
+those jobs.
 
 ## Sign in as a human administrator
 

@@ -1,11 +1,14 @@
 import type { OccApiRoute, PermissionAction, ResourceKind } from "@openclaw-enterprise/contracts";
 
+import { isAgentAutomationOperation } from "./agent-automations.ts";
+
 export interface RequiredPermission {
   readonly phase?: "fresh_admission";
   readonly action: PermissionAction;
   readonly resourceKind: ResourceKind;
   readonly scope: "requested" | "installation" | "namespace" | "each_returned" | "request_body";
   readonly condition?:
+    | "service_api_key"
     | "associated_service_account"
     | "existing_namespace"
     | "directory_lookup"
@@ -55,6 +58,9 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
     condition?: RequiredPermission["condition"],
   ) => requirement(iamAction, resourceKind, scope, condition);
 
+  if (isAgentAutomationOperation(operationId)) {
+    return [primary(), requirement("manage_automations", "agent", "requested", "service_api_key")];
+  }
   switch (operationId) {
     case "getNamespaceAuditCapturePolicy":
     case "updateNamespaceAuditCapturePolicy":
@@ -373,6 +379,9 @@ function permissionDescription(
   const description = permissions
     .map(({ action, resourceKind, scope, condition }) => {
       const name = names[resourceKind];
+      if (condition === "service_api_key") {
+        return `A non-Agent ServicePrincipal using a service API key also needs ${action} permission on the requested ${name}.`;
+      }
       if (condition === "unless_consent_owner") {
         return "Requires delete permission on this CredentialSource unless the caller owns the saved connection.";
       }

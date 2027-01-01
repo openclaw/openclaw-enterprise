@@ -614,6 +614,7 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("administer"),
   Type.Literal("read_logs"),
   Type.Literal("manage_policy"),
+  Type.Literal("manage_automations"),
   Type.Literal("read_audit"),
   Type.Literal("publish_plugins"),
   Type.Literal("read_audit_content"),

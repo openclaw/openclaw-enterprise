@@ -1508,6 +1508,7 @@ export const PERMISSION_ACTIONS = Object.freeze([
   "administer",
   "read_logs",
   "manage_policy",
+  "manage_automations",
   "read_audit",
   "publish_plugins",
   "read_audit_content",
@@ -1516,13 +1517,13 @@ export const PERMISSION_ACTIONS = Object.freeze([
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
 
-/** Older Roles may contain unused action pairs. The new chat action is Agent-only. */
+/** Older Roles may contain unused action pairs. Chat and automation actions are Agent-only. */
 export function isKnownPermissionAction(
   action: string,
   resourceKind: string,
 ): action is PermissionAction {
   return (
-    (action !== "interact" || resourceKind === "agent") &&
+    ((action !== "interact" && action !== "manage_automations") || resourceKind === "agent") &&
     PERMISSION_ACTIONS.some((candidate) => candidate === action)
   );
 }
@@ -1553,6 +1554,7 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
     "administer",
     "read_logs",
     "manage_policy",
+    "manage_automations",
     "read_audit",
     "read_audit_content",
     "delete_audit",

@@ -106,6 +106,7 @@ import type {
   AuditEvent,
   Driver,
   DriverCapability,
+  IdentityKind,
   Installation,
   InstallationAuditCapturePolicy,
   InstallationCapabilities,
@@ -1330,6 +1331,20 @@ export class OpenClawController {
       namespaceId,
       agentId,
       "operate",
+    );
+  }
+
+  async getAgentAutomationRevision(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    callerKind: IdentityKind,
+  ): Promise<ActiveAgentRevisionSelection> {
+    return this.composition.agentQueries.getAuthorizedActiveAgentRevision(
+      principalId,
+      namespaceId,
+      agentId,
+      callerKind === "principal" ? "operate" : "service_automation",
     );
   }
 

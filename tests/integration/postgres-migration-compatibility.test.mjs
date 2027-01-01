@@ -1943,6 +1943,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preAgentAutomationPermission"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -4009,6 +4010,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preAgentAutomationPermission"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4644,7 +4646,33 @@ test(
           assert.ok(existingBindings.rows.every((row) => row.first_deployment_digest === null));
           await assertUpgradedAuthentication(db);
         };
-        if (history === "preOAuthSourcePublication") {
+        if (history === "preAgentAutomationPermission") {
+          const permissions = [
+            { resourceKind: "agent", action: "operate" },
+            { resourceKind: "agent", action: "administer" },
+          ];
+          const roleId = `role_${randomUUID()}`;
+          await db.migrator.query(
+            "INSERT INTO occ.iam_roles(id,permissions) VALUES($1,$2::jsonb)",
+            [roleId, JSON.stringify(permissions)],
+          );
+          await upgrade();
+          assert.deepEqual(
+            (await db.app.query("SELECT permissions FROM occ.iam_roles WHERE id=$1", [roleId]))
+              .rows,
+            [{ permissions }],
+          );
+          const insertDeny = (kind) =>
+            db.app.query(
+              "INSERT INTO occ.iam_restrictions(id,resource_kind,action) VALUES($1,$2,'manage_automations') RETURNING effect",
+              [`restriction_${randomUUID()}`, kind],
+            );
+          assert.deepEqual((await insertDeny("agent")).rows, [{ effect: "deny" }]);
+          await assert.rejects(insertDeny("credential_source"), {
+            code: "23514",
+            constraint: "iam_restrictions_action_valid",
+          });
+        } else if (history === "preOAuthSourcePublication") {
           await assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade);
         } else if (
           history === "preOAuthModelProviders" ||
@@ -7074,6 +7102,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preAgentAutomationPermission"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7331,6 +7360,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preAgentAutomationPermission"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -8191,6 +8221,7 @@ test(
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
       [162, "preRepositoryMetadataReads"],
+      [163, "preAgentAutomationPermission"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8271,6 +8302,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [163, "ALTER TABLE"],
                 [162, "CREATE FUNCTION"],
                 [161, "ALTER TABLE"],
                 [160, "GRANT"],
@@ -8446,7 +8478,10 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
-        } else if (history === "preRepositoryMetadataReads") {
+        } else if (
+          history === "preRepositoryMetadataReads" ||
+          history === "preAgentAutomationPermission"
+        ) {
           rollbackEvent = "ddl_command_end";
           failAt = "";
         } else if (history === "preAgentSystemPrompt") {

@@ -1,20 +1,21 @@
 ---
 created: "2026-11-23"
-updated: "2026-12-14"
-last_updated_session: "authoring-run/845a5b29-3170-4f79-bdf8-435ad743c16d"
+updated: "2026-12-28"
+last_updated_session: "authoring-run/2bb57bba-0eae-463f-b86c-8caab22cbe16"
 ---
 
 # Agent automation request flow
 
 ## Overview
 
-A person opens **Automations** on a running Agent or calls the automation API.
+A person opens **Automations** on a running Agent. A person or service can also call the API.
 OCC authorizes access to that Agent and forwards the request to native cron.
 The Gateway retains the job and its run history.
 
 ## Entry Points
 
 - Console tab from a readable Agent page with `operate` on that Agent.
+- API request with a human session or a non-Agent service API key.
 - Source `apps/controller/src/console/agents/automations.mts:renderAgentAutomations`.
 - API source `apps/controller/src/http/agent-automations.ts:relayAgentAutomation`.
 
@@ -22,11 +23,12 @@ The Gateway retains the job and its run history.
 
 ```mermaid
 graph TD
-  console["Console opens Automations"] --> api["OCC reads or changes the job"]
-  caller["API client sends request"] --> api
-  api --> check{"Caller can operate the running Agent?"}
-  check -->|Yes| cron["Gateway reads or saves the native job"]
-  check -->|No| refused["OCC returns the refusal"]
+  api["OCC verifies the caller"] -->|Human session| check{"Can operate the<br/>running Agent?"}
+  api -->|Service key| automation{"Non-Agent principal<br/>in scope with manage_automations?"}
+  automation -->|Yes| check
+  automation -->|No| refused["OCC refuses access"]
+  check -->|Yes| cron["Gateway reads or saves<br/>the native job"]
+  check -->|No| refused
   cron --> result["OCC returns the result"]
   cron --> native["Control UI reads the same job"]
 ```
@@ -59,12 +61,23 @@ access.
 
 ### 2. OCC dispatches the operation
 
+`apps/controller/src/auth/index.ts:verifyControllerRequest`
+`apps/controller/src/http/request-admission.ts:resolveIdentity`
 `apps/controller/src/http/agent-automations.ts:relayAgentAutomation`
 
-OCC authenticates the human and calls `getOperableActiveAgentRevision` to
-check `operate` and select the running revision. Mutation requests also pass
-Origin and CSRF checks. OCC asks the selected Compute Driver for the private
-Gateway route and loads the shared Gateway key.
+A human session must pass Origin and CSRF checks for mutations. A supplied
+`x-api-key` takes precedence over the cookie. OCC verifies the key and asks
+the selected IAM Driver for its current non-Agent ServicePrincipal. OCC checks
+the key's Namespace scope and rejects a missing or mismatched identity.
+
+The relay requires a verified key ID for a service key and passes the admitted
+caller kind to `packages/occ/src/controller.ts:getAgentAutomationRevision`.
+In `packages/occ/src/agent-queries.ts:authorizeAgentAccess`, OCC checks
+`manage_automations` for a service caller and `operate` for both callers before
+reading the Agent or its revision. A service caller missing either grant
+receives an authorization denial even when the Agent does not exist. After
+authorization, OCC selects the running revision, asks Compute for the private
+Gateway route, and loads the shared Gateway key.
 
 ### 3. The Gateway client calls native cron
 
@@ -82,8 +95,11 @@ execution, and run history.
 
 `apps/controller/src/http/agent-automations.ts:relayAgentAutomation`
 
-OCC decides which commands change a job and submits an audit event for
-each confirmed change. [Audit delivery](audit-ledger.md#1-the-api-attempts-observations-without-admitting-work-through-the-ledger)
+`apps/controller/src/http/request-audit.ts:event`
+
+OCC submits an audit event for each confirmed change. For service requests,
+the event and IAM denials name the acting principal and the non-secret key ID
+in `actorServiceKeyId`. [Audit delivery](audit-ledger.md#1-the-api-attempts-observations-without-admitting-work-through-the-ledger)
 runs in the background. A later delivery failure leaves the HTTP response
 unchanged.
 
@@ -102,7 +118,10 @@ The native Control UI reads the same job from the Gateway for administrators.
 
 ## Debugging and Verification
 
-- An HTTP 403 on the list means the caller lacks `operate` on the Agent.
+- For HTTP 403, check the key scope and the denied action in the audit event.
+  Service callers need both `manage_automations` and `operate` on the same Agent.
+- The [native Gateway test](../../tests/integration/workspace-files-native.test.ts)
+  exercises paused jobs and run history through both authentication paths.
 - An HTTP 409 on a mutation means the job revision changed. Read the job again.
 - The [OIDC browser scenario](../../tests/integration/oidc-agent-chat-k3d-real.test.ts)
   creates a paused job as a Console operator and checks its ID in the native
@@ -117,6 +136,7 @@ The native Control UI reads the same job from the Gateway for administrators.
 
 ## Changelog
 
+- 2026-12-28 16:01: Trace service API key admission, exact Agent checks and audit attribution. (authoring-run/2bb57bba-0eae-463f-b86c-8caab22cbe16 - 826c58775ee6ce27229cd377b94cef0a8155577f)
 - 2026-12-14 12:04: Document how OCC confirms the result of a job edit. (authoring-run/845a5b29-3170-4f79-bdf8-435ad743c16d - a1482108ff5b60bd3190ad8db567eafc012dd0e4)
 - 2026-12-14 12:01: Clarify startup retries, uncertain writes and background audit delivery. (authoring-run/5b72de32-cefe-4ca9-ac55-277d07fd8df3 - 905fe19052d3268e9cae36933910e213d2132c98)
 - 2026-12-14 11:33: Trace the private Gateway client and how OCC handles an unanswered write. (authoring-run/73e873f3-3588-4473-b46e-cfa083461f37 - 6fedb2914018eb286804de1d4ba5c7ce8543568e)

@@ -18,6 +18,7 @@ import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/ind
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { jsonRequestInit } from "../helpers/inject-json.ts";
+import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
@@ -444,6 +445,96 @@ test("service API keys authenticate scoped automation without replacing sessions
     });
     await assertServiceKeyManagementDenied(headers, issued, 403);
     policy.bindings.pop();
+  });
+
+  await t.test("cron checks service key grants before it discloses Agent state", async () => {
+    const configuration = await request("POST", `${path}/configurations`, {
+      body: { kind: "agent", values: {} },
+    });
+    assert.equal(configuration.status, 201);
+    const agent = await request("POST", `${path}/agents`, {
+      body: { name: "cron-target", configurationId: stringField(configuration.data, "id") },
+    });
+    assert.equal(agent.status, 201);
+    const id = stringField(agent.data, "id");
+    const base = `${path}/agents/${id}/automations`;
+    const job = `${base}/example`;
+    const create = {
+      name: "Paused job",
+      enabled: false,
+      schedule: { kind: "every", everyMs: 60_000 },
+      prompt: "This job stays disabled.",
+    };
+    const targets = [id, `agt_${randomUUID()}`];
+    async function assertCronDenied(
+      action: "manage_automations" | "operate",
+      credentials: Record<string, string>,
+      restrictionIds: string[],
+    ) {
+      for (const [method, url, payload] of [
+        ["GET", base],
+        ["GET", job],
+        ["GET", `${job}/runs`],
+        ["POST", base, create],
+        ["PATCH", job, { enabled: false, expectedConfigRevision: "revision" }],
+        ["DELETE", `${job}?expectedConfigRevision=revision`],
+      ] as const) {
+        const before = auditSink.events.length;
+        await assertSameAnswer(
+          (target) =>
+            request(method, url.replace(id, target), { headers: credentials, body: payload }),
+          targets,
+          { label: `${method} ${url}` },
+        );
+        const denials = auditSink.events
+          .slice(before)
+          .filter((event) => event.kind === "authorization_denial");
+        assert.equal(denials.length, targets.length);
+        for (const [index, denial] of denials.entries()) {
+          assert.equal(denial.actorId, principal.id);
+          assert.equal(denial.details?.actorServiceKeyId, stringField(issued.data, "id"));
+          const evidence = record(denial.details?.iamEvidence);
+          assert.equal(evidence.identityId, principal.id);
+          assert.deepEqual(evidence.restrictionIds, restrictionIds);
+          assert.deepEqual(denial.authorization, {
+            principalId: principal.id,
+            action,
+            resource: { kind: "agent", id: targets[index], namespaceId },
+          });
+        }
+      }
+    }
+    // An existing key with both administer and operate still needs explicit opt-in.
+    const legacy = grantRole(policy, principal.id, {
+      id: "cron-admin",
+      namespaceId,
+      permissions: { agent: ["administer"] },
+    });
+    try {
+      await assertCronDenied("manage_automations", { ...headers, cookie: session.cookie }, []);
+    } finally {
+      policy.bindings.splice(policy.bindings.indexOf(legacy.binding), 1);
+      policy.roles.splice(policy.roles.indexOf(legacy.role), 1);
+    }
+    assert.equal((await request("GET", base, { headers: {} })).status, 401);
+    const foreign = base.replace(namespaceId, stringField(tenantB.data, "id"));
+    assert.equal((await request("GET", foreign, { headers })).status, 403);
+    // A Namespace-wide grant makes the second authorization check apply to absent IDs too.
+    const { role, binding } = grantRole(policy, principal.id, {
+      id: "cron-management",
+      namespaceId,
+      permissions: { agent: ["manage_automations"] },
+    });
+    try {
+      assert.equal((await request("GET", base, { headers })).status, 503);
+      restrict(policy, "read", "agent", { namespaceId });
+      const restriction = restrict(policy, "operate", "agent", { namespaceId });
+      await assertCronDenied("operate", headers, [restriction.id]);
+    } finally {
+      policy.restrictions.length = 0;
+      policy.bindings.splice(policy.bindings.indexOf(binding), 1);
+      policy.roles.splice(policy.roles.indexOf(role), 1);
+    }
   });
 
   await t.test("service credentials cannot manage human accounts or bootstrap", async () => {

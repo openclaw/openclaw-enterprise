@@ -33867,6 +33867,7 @@
                                                 { "const": "administer", "type": "string" },
                                                 { "const": "read_logs", "type": "string" },
                                                 { "const": "manage_policy", "type": "string" },
+                                                { "const": "manage_automations", "type": "string" },
                                                 { "const": "read_audit", "type": "string" },
                                                 { "const": "publish_plugins", "type": "string" },
                                                 { "const": "read_audit_content", "type": "string" },
@@ -36787,7 +36788,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/automations": {
       "get": {
-        "description": "Requires operate permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "listAgentAutomations",
         "parameters": [
           {
@@ -36938,15 +36939,20 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "security": [{ "sessionCookie": [] }],
         "summary": "List an Agent's native cron automations",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
-          { "action": "operate", "resourceKind": "agent", "scope": "requested" }
+          { "action": "operate", "resourceKind": "agent", "scope": "requested" },
+          {
+            "action": "manage_automations",
+            "condition": "service_api_key",
+            "resourceKind": "agent",
+            "scope": "requested"
+          }
         ]
       },
       "post": {
-        "description": "Requires operate permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "createAgentAutomation",
         "parameters": [
           {
@@ -37173,17 +37179,22 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "security": [{ "sessionCookie": [] }],
         "summary": "Create a native cron automation for an Agent",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
-          { "action": "operate", "resourceKind": "agent", "scope": "requested" }
+          { "action": "operate", "resourceKind": "agent", "scope": "requested" },
+          {
+            "action": "manage_automations",
+            "condition": "service_api_key",
+            "resourceKind": "agent",
+            "scope": "requested"
+          }
         ]
       }
     },
     "/namespaces/{namespaceId}/agents/{agentId}/automations/{automationId}": {
       "delete": {
-        "description": "Requires operate permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "deleteAgentAutomation",
         "parameters": [
           {
@@ -37309,15 +37320,20 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "security": [{ "sessionCookie": [] }],
         "summary": "Delete a native cron automation",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
-          { "action": "operate", "resourceKind": "agent", "scope": "requested" }
+          { "action": "operate", "resourceKind": "agent", "scope": "requested" },
+          {
+            "action": "manage_automations",
+            "condition": "service_api_key",
+            "resourceKind": "agent",
+            "scope": "requested"
+          }
         ]
       },
       "get": {
-        "description": "Requires operate permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "getAgentAutomation",
         "parameters": [
           {
@@ -37462,15 +37478,20 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "security": [{ "sessionCookie": [] }],
         "summary": "Get a native cron automation",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
-          { "action": "operate", "resourceKind": "agent", "scope": "requested" }
+          { "action": "operate", "resourceKind": "agent", "scope": "requested" },
+          {
+            "action": "manage_automations",
+            "condition": "service_api_key",
+            "resourceKind": "agent",
+            "scope": "requested"
+          }
         ]
       },
       "patch": {
-        "description": "Requires operate permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "updateAgentAutomation",
         "parameters": [
           {
@@ -37704,17 +37725,22 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "security": [{ "sessionCookie": [] }],
         "summary": "Update a native cron automation",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
-          { "action": "operate", "resourceKind": "agent", "scope": "requested" }
+          { "action": "operate", "resourceKind": "agent", "scope": "requested" },
+          {
+            "action": "manage_automations",
+            "condition": "service_api_key",
+            "resourceKind": "agent",
+            "scope": "requested"
+          }
         ]
       }
     },
     "/namespaces/{namespaceId}/agents/{agentId}/automations/{automationId}/runs": {
       "get": {
-        "description": "Requires operate permission on the requested Agent.",
+        "description": "Requires operate permission on the requested Agent. A non-Agent ServicePrincipal using a service API key also needs manage_automations permission on the requested Agent.",
         "operationId": "listAgentAutomationRuns",
         "parameters": [
           {
@@ -37877,11 +37903,16 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "security": [{ "sessionCookie": [] }],
         "summary": "List native execution history for a cron automation",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
-          { "action": "operate", "resourceKind": "agent", "scope": "requested" }
+          { "action": "operate", "resourceKind": "agent", "scope": "requested" },
+          {
+            "action": "manage_automations",
+            "condition": "service_api_key",
+            "resourceKind": "agent",
+            "scope": "requested"
+          }
         ]
       }
     },
@@ -56560,6 +56591,7 @@
                                     { "const": "administer", "type": "string" },
                                     { "const": "read_logs", "type": "string" },
                                     { "const": "manage_policy", "type": "string" },
+                                    { "const": "manage_automations", "type": "string" },
                                     { "const": "read_audit", "type": "string" },
                                     { "const": "publish_plugins", "type": "string" },
                                     { "const": "read_audit_content", "type": "string" },
@@ -56733,6 +56765,7 @@
                             { "const": "administer", "type": "string" },
                             { "const": "read_logs", "type": "string" },
                             { "const": "manage_policy", "type": "string" },
+                            { "const": "manage_automations", "type": "string" },
                             { "const": "read_audit", "type": "string" },
                             { "const": "publish_plugins", "type": "string" },
                             { "const": "read_audit_content", "type": "string" },
@@ -56820,6 +56853,7 @@
                                   { "const": "administer", "type": "string" },
                                   { "const": "read_logs", "type": "string" },
                                   { "const": "manage_policy", "type": "string" },
+                                  { "const": "manage_automations", "type": "string" },
                                   { "const": "read_audit", "type": "string" },
                                   { "const": "publish_plugins", "type": "string" },
                                   { "const": "read_audit_content", "type": "string" },
@@ -57157,6 +57191,7 @@
                                   { "const": "administer", "type": "string" },
                                   { "const": "read_logs", "type": "string" },
                                   { "const": "manage_policy", "type": "string" },
+                                  { "const": "manage_automations", "type": "string" },
                                   { "const": "read_audit", "type": "string" },
                                   { "const": "publish_plugins", "type": "string" },
                                   { "const": "read_audit_content", "type": "string" },
