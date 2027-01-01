@@ -83,8 +83,8 @@ GET /namespaces/:namespaceId/agents/:agentId/deployments/:revisionId
 | `failed`    | Follow the next step in `error.message`. If it names an administrator or operator, give them the error code and version ID.    |
 | `succeeded` | The requested work completed; this does not establish live model availability. Verify a model response separately.             |
 
-For Kubernetes workload issues, see
-[Compute failure checks](../../reference/drivers/kubernetes-compute.md#failure-conditions).
+Check [Compute failures](../../reference/drivers/kubernetes-compute.md#failure-conditions)
+and [workspace storage topology](../deploy/workspace-storage.md#diagnose-a-pending-workspace).
 For `DEPENDENCY_UNAVAILABLE` or failed repair, check `worker.compute-prepare-failed`
 events (the Collector omits step and reason). For `KUBERNETES_CONFIGURATION_INVALID`
 at `gateway_config_map` naming 1 MiB, shorten the Configuration and redeploy

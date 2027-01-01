@@ -755,6 +755,10 @@
                     "label": "Private EKS Access"
                   },
                   {
+                    "page": "guides/deploy/workspace-storage",
+                    "label": "Workspace Storage"
+                  },
+                  {
                     "page": "guides/deploy/codex-sandbox",
                     "label": "Codex Sandbox"
                   },
