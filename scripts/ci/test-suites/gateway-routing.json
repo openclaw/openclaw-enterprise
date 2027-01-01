@@ -70,12 +70,14 @@
             "delegated-access": "drivers/iam/grant-access",
             "action-attribution": "observability/trace-audit"
           },
-          "two people share an embedded native Gateway with selective stream withdrawal": "drivers/iam/grant-access"
+          "two people share an embedded native Gateway with selective stream withdrawal": "drivers/iam/grant-access",
+          "an embedded Agent continues a restored standalone session after Gateway replacement": "agent/recover"
         }
       },
       "expectedTests": [
         "production native admin UI opens through OCC and preserves Agent boundaries",
-        "two people share an embedded native Gateway with selective stream withdrawal"
+        "two people share an embedded native Gateway with selective stream withdrawal",
+        "an embedded Agent continues a restored standalone session after Gateway replacement"
       ]
     },
     {

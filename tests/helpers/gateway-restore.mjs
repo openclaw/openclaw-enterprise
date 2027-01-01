@@ -217,74 +217,183 @@ export async function withRestoreFixture(
   return result;
 }
 
-// Separate claims protect the successful browser case from deliberate failures.
-export async function checkRefusedRestores(options) {
-  for (const [variant, reason] of [
-    ["approval", /stored approval/u],
-    ["plugin", /unbundled plugin/u],
-    ["interrupt", /kill restore Pod after marker/u],
-  ]) {
-    await withRestoreFixture(options, async ({ pod, volume, prefix }) => {
-      const name = prefix + "-refused";
-      await volume(name);
-      await pod("capture", undefined, variant);
-      await assert.rejects(pod("restore", name, variant), reason);
-      if (variant === "interrupt") {
-        // A new process must still see the partial marker. It cannot publish a receipt.
-        await assert.rejects(pod("inspect", name), /interrupted restore/u);
-      } else {
-        assert.deepEqual(await pod("inspect", name, "empty"), { empty: true });
-      }
-    });
-  }
+function claimName(agentId) {
+  return "gateway-state-" + createHash("sha256").update(agentId).digest("hex").slice(0, 12);
 }
 
-export async function restoreBeforeGateway(options) {
-  const { agentId, namespace, resource, resources, waitFor, applyManifest, kubectl } = options;
-  const suffix = createHash("sha256").update(agentId).digest("hex").slice(0, 12);
-  const name = "gateway-state-" + suffix;
+async function agentClaim({ agentId, resources, namespace, waitFor }) {
+  const name = claimName(agentId);
   const claim = await waitFor("test Agent Gateway claim", async () => {
     const list = await resources("pvc", namespace, "--field-selector", "metadata.name=" + name);
     return list[0];
   });
   assert.equal(claim.metadata.labels["openclaw.dev/agent"], agentId);
-  const expected = await withRestoreFixture(options, async ({ pod }) => {
-    // pod() waits for deletion, not just process exit. The source is gone
-    // before its matched local identity becomes available to the target.
+  assert.ok(claim.metadata.uid && !claim.metadata.deletionTimestamp);
+  return claim;
+}
+
+// Record the actual Pod result, never a predicted success. The worker checks the
+// same immutable result on retries. A new claim cannot inherit the old decision.
+async function publishResult(options, claim, archive, refusal) {
+  const { agentId, namespace, resource, resources, applyManifest, kubectl } = options;
+  const { name, uid } = claim.metadata;
+  assert.equal((await resource("pvc", name, namespace)).metadata.uid, uid);
+  assert.equal(
+    (await resources("deployments", namespace, "-l", "openclaw.dev/agent=" + agentId)).length,
+    0,
+    "workload started before the restore result",
+  );
+  await kubectl("annotate", "pvc", name, "-n", namespace, "test.openclaw.dev/archive=" + archive);
+  await applyManifest(
+    JSON.stringify({
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: { name: "verified-restore-" + name.slice("gateway-state-".length), namespace },
+      immutable: true,
+      data: { agentId, claimUid: uid, archive, ...(refusal ? { refusal } : {}) },
+    }),
+  );
+}
+
+async function observeFailure(topology, agentId, revisionId, reason) {
+  const path = "/namespaces/" + topology.namespaceId + "/agents/" + agentId;
+  const { kubectl, resources, namespace, waitFor } = topology;
+  await waitFor("failed restore deployment " + revisionId, async () => {
+    const status = await topology.request("GET", path + "/deployments/" + revisionId);
+    assert.equal(status.status, 200);
+    assert.notEqual(status.data.status, "succeeded");
+    return status.data.status === "failed";
+  });
+  const logs = await kubectl(
+    "logs",
+    "deployment/openclaw-enterprise-worker",
+    "-n",
+    topology.platformNamespace,
+    "-c",
+    "worker",
+  );
+  assert.ok(
+    logs.split("\n").some((line) => {
+      if (!line.includes("fixture.restore.refused")) {
+        return false;
+      }
+      const event = JSON.parse(line);
+      return (
+        event.revisionId === revisionId && event.agentId === agentId && event.reason === reason
+      );
+    }),
+    "missing worker refusal for " + revisionId,
+  );
+  const current = await topology.request("GET", path);
+  assert.equal(current.status, 200);
+  assert.ok(!current.data.activeRevisionId);
+  for (const kind of ["deployments", "pods"]) {
+    assert.equal(
+      (await resources(kind, namespace, "-l", "openclaw.dev/agent=" + agentId)).length,
+      0,
+    );
+  }
+}
+
+async function restartWorker({ resources, platformNamespace, kubectl, waitFor }) {
+  const workers = () =>
+    resources("pods", platformNamespace, "-l", "app.kubernetes.io/component=worker");
+  const before = await workers();
+  assert.equal(before.length, 1);
+  await kubectl(
+    "delete",
+    "pod",
+    before[0].metadata.name,
+    "-n",
+    platformNamespace,
+    "--wait=true",
+    "--timeout=120s",
+  );
+  await waitFor("replacement test worker", async () =>
+    (await workers()).some(
+      (pod) =>
+        pod.metadata.uid !== before[0].metadata.uid &&
+        pod.status.conditions?.some((c) => c.type === "Ready" && c.status === "True"),
+    ),
+  );
+}
+
+export async function checkRefusedRestores(options, topology) {
+  const { namespace, waitFor, resources } = options;
+  const { request, platformNamespace, namespaceId } = topology;
+  // The stream follows one Pod. After an intentional restart use deployment
+  // status and the replacement worker's own events, not the old stream.
+  await topology.stopWorkerObservation();
+  for (const [variant, reason] of [
+    ["approval", "stored approval"],
+    ["plugin", "unbundled plugin"],
+    ["interrupt", "interrupted restore"],
+  ]) {
+    const { agentId, revisionId } = await options.admitAnother(variant);
+    const path = "/namespaces/" + namespaceId + "/agents/" + agentId;
+    const target = { ...options, agentId, platformNamespace, request, namespaceId };
+    const claim = await agentClaim(target);
+    const name = claim.metadata.name;
+    const result = await withRestoreFixture(target, async ({ pod }) => {
+      const capture = await pod("capture", undefined, variant);
+      const refusal = await pod("restore", name, variant).then(
+        () => null,
+        (error) => error,
+      );
+      assert.ok(refusal instanceof Error, "unsafe archive reached publication");
+      let observed = refusal;
+      if (variant === "interrupt") {
+        assert.match(refusal.message, /kill restore Pod after marker/u);
+        observed = await pod("inspect", name).then(
+          () => null,
+          (error) => error,
+        );
+        assert.ok(observed instanceof Error);
+      } else {
+        assert.deepEqual(await pod("inspect", name, "empty"), { empty: true });
+      }
+      const category = ["stored approval", "unbundled plugin", "interrupted restore"].find(
+        (value) => observed.message.endsWith(value),
+      );
+      assert.equal(category, reason, observed.message);
+      return { archive: capture.archive, category };
+    });
+    await publishResult(target, claim, result.archive, result.category);
+    await observeFailure(target, agentId, revisionId, reason);
+    await restartWorker(target);
+    const retry = await request("POST", path + "/deploy", { development: true });
+    assert.equal(retry.status, 202);
+    assert.notEqual(retry.data.id, revisionId);
+    await observeFailure(target, agentId, retry.data.id, reason);
+    assert.equal((await request("DELETE", path)).status, 202);
+    await waitFor("Agent deletion removes the failed restore claim", async () => {
+      const agent = await request("GET", path);
+      return (
+        agent.status === 404 &&
+        !(await resources("pvc", namespace, "--field-selector", "metadata.name=" + name)).length
+      );
+    });
+  }
+}
+
+export async function restoreBeforeGateway(options) {
+  const claim = await agentClaim(options);
+  const name = claim.metadata.name;
+  return withRestoreFixture(options, async ({ pod }) => {
     const capture = await pod("capture");
     const published = await pod("restore", name);
     assert.equal(published.archive, capture.archive);
     assert.equal(published.credentialCheck, "clean");
     assert.deepEqual(await pod("mounted", name), { count: 2, clean: true });
-    const inspected = await pod("inspect", name);
-    assert.equal(inspected.archive, capture.archive);
-    return { ...capture, version: published.version };
+    assert.equal((await pod("inspect", name)).archive, capture.archive);
+    // Failure occurs in the real prepare-private-state init container, after
+    // completion. Do not change the Configuration or either SQLite database.
+    await pod("block-start", name);
+    await publishResult(options, claim, capture.archive);
+    const revision = await options.recoverStart(async () => {
+      await pod("unblock-start", name);
+      assert.equal((await pod("inspect", name)).archive, capture.archive);
+    });
+    return { ...capture, version: published.version, revision };
   });
-  assert.equal((await resource("pvc", name, namespace)).metadata.uid, claim.metadata.uid);
-  const deployments = await resources(
-    "deployments",
-    namespace,
-    "-l",
-    "openclaw.dev/agent=" + agentId,
-  );
-  assert.equal(deployments.length, 0, "Gateway workload must wait for verified state");
-  // A deployment may retry with a new revision. Never authorize a replacement PVC.
-  await kubectl(
-    "annotate",
-    "pvc",
-    name,
-    "-n",
-    namespace,
-    "test.openclaw.dev/archive=" + expected.archive,
-  );
-  await applyManifest(
-    JSON.stringify({
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: { name: "verified-restore-" + suffix, namespace },
-      immutable: true,
-      data: { agentId, claimUid: claim.metadata.uid, archive: expected.archive },
-    }),
-  );
-  return expected;
 }

@@ -14,7 +14,7 @@ import {
 } from "./ci-keycloak-realm.ts";
 import { tlsPeerCertificate } from "./tls-peer-certificate.ts";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -1916,6 +1916,21 @@ async function checkRestoredGateway(topology, pod, selected) {
   for(const scope of [[],['--agent','main']]){
     if(read(['models','auth','list',...scope]).profiles.length!==0)throw new Error('unexpected model sign-in');
   }
+  const auth=read(['models','status','--agent','main']).auth;
+  if(auth.oauth.profiles.length || auth.providersWithOAuth.length || auth.unusableProfiles.length){
+    throw new Error('unexpected stored OAuth or token profile');
+  }
+  const [expected]=auth.providers;
+  if(auth.providers.length!==1 || expected.provider!=='openai' || expected.effective.kind!=='env' ||
+     expected.profiles.count!==0 || expected.syntheticAuth || !expected.env?.source?.endsWith('OPENAI_API_KEY')){
+    throw new Error('unexpected provider credential source');
+  }
+  // The CLI masks models.json values, including references. Audit the persisted
+  // catalog and config independently of which credential wins at runtime.
+  const audit=read(['secrets','audit']);
+  if(audit.status!=='clean' || audit.findings.length!==0){
+    throw new Error('stored credential residue after Gateway start');
+  }
   if(read(['secrets','store','list']).length!==0||Object.keys(read(['channels','list']).chat).length!==0)throw new Error('restored secret or channel');
   const path='/home/node/.openclaw/workspace/';
   if(fs.existsSync(path+'not-selected.txt')||createHash('sha256').update(fs.readFileSync(path+'USER.md')).digest('hex')!==process.argv[1])throw new Error('workspace selection changed');
@@ -1938,9 +1953,11 @@ export async function runRestoreScenario(context) {
     nativeOptions: { controlUi: { enabled: true } },
     workspaceGateway: true,
     includeApprovedClient: false,
+    worker: { maxAttempts: 4 },
     restoreFixture: async (options) => {
       fixture = options;
       restored = await restoreBeforeGateway(options);
+      return restored.revision;
     },
   });
   assert.ok(restored);
@@ -1972,6 +1989,12 @@ export async function runRestoreScenario(context) {
     process.env.OPENAI_API_KEY,
   ]);
   await chat.screenshot({ path: join(media, "restored-session.png"), fullPage: true });
+  if (process.env.OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR) {
+    for (const extension of ["webm", "png"]) {
+      const artifact = await stat(join(media, "restored-session." + extension));
+      assert.ok(artifact.isFile() && artifact.size > 0, "missing restore browser " + extension);
+    }
+  }
   const old = topology.gatewayPod.metadata;
   await kubectl(
     "delete",
@@ -2023,7 +2046,7 @@ export async function runRestoreScenario(context) {
   await chat.reload({ waitUntil: "domcontentloaded" });
   await waitForStockUi(chat);
   await transcript.getByText(marker, { exact: true }).waitFor({ timeout: 60000 });
-  await checkRefusedRestores(fixture);
+  await checkRefusedRestores(fixture, topology);
 }
 
 // Sharing is independently useful on the supported embedded topology. Keep the

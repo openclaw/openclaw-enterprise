@@ -18,12 +18,12 @@ test(
 test(
   "two people share an embedded native Gateway with selective stream withdrawal",
   nativeAdminOptions,
-  async (context) => {
-    // The two worker entries must never consume work from the same installation concurrently.
-    await context.test("shared chat and withdrawal", runSharedNativeScenario);
-    await context.test(
-      "continue a restored session across Gateway replacement",
-      runRestoreScenario,
-    );
-  },
+  runSharedNativeScenario,
+);
+
+// Separate top-level cases keep the production and fixture workers sequential.
+test(
+  "an embedded Agent continues a restored standalone session after Gateway replacement",
+  nativeAdminOptions,
+  runRestoreScenario,
 );

@@ -317,6 +317,17 @@ try {
   mkdir(env.TMPDIR);
   if (action === "capture") {
     await capture();
+  } else if (action === "block-start" || action === "unblock-start") {
+    const media = join(claim, "media");
+    const id = readFileSync(completion, "utf8");
+    assert.equal(id, readFileSync(marker, "utf8"));
+    if (action === "block-start") {
+      writeFileSync(media, id, { flag: "wx" });
+    } else {
+      assert.equal(readFileSync(media, "utf8"), id);
+      rmSync(media);
+    }
+    console.log(JSON.stringify({ action }));
   } else if (action === "mounted") {
     env.HOME = "/home/node";
     env.OPENCLAW_HOME = env.HOME;

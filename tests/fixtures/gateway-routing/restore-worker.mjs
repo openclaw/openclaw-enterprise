@@ -76,6 +76,23 @@ async function beforeWorkloadStart(revision, _launch, signal) {
       assert.equal(receipt.data.agentId, revision.agentId);
       assert.equal(receipt.data.archive, claim.metadata.annotations["test.openclaw.dev/archive"]);
       assert.match(receipt.data.archive, /^[a-f0-9]{64}$/u);
+      if (receipt.data.refusal) {
+        assert.ok(
+          ["stored approval", "unbundled plugin", "interrupted restore"].includes(
+            receipt.data.refusal,
+          ),
+        );
+        console.log(
+          JSON.stringify({
+            service: "occ-worker",
+            event: "fixture.restore.refused",
+            reason: receipt.data.refusal,
+            agentId: revision.agentId,
+            revisionId: revision.id,
+          }),
+        );
+        throw new Error("Restore did not complete");
+      }
       return;
     }
     await delay(750, undefined, { signal });

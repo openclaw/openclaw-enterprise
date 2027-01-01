@@ -1805,6 +1805,9 @@ jobs:
               ;;
           esac
       - uses: ./.github/actions/run-ci-lane
+        id: restore-browser-lane
+        env:
+          OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR: ${{ runner.temp }}/native-browser-evidence
         with:
           lane: gateway-routing
           profile: full
@@ -1817,6 +1820,16 @@ jobs:
           runtime-artifact-source-sha: ${{ needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' && needs.full-runtime-artifact.outputs.source-sha || '' }}
           runtime-artifact-run-id: ${{ needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' && needs.full-runtime-artifact.outputs.run-id || '' }}
           runtime-artifact-attempt: ${{ needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' && needs.full-runtime-artifact.outputs.producer-attempt || '' }}
+      - name: Retain Gateway Routing browser evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-routing-browser-media-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-browser-evidence/native-restore-*/*.png
+            ${{ runner.temp }}/native-browser-evidence/native-restore-*/*.webm
+          if-no-files-found: ${{ steps.restore-browser-lane.outcome == 'success' && 'error' || 'warn' }}
+          retention-days: 7
 
   production-tui:
     permissions:

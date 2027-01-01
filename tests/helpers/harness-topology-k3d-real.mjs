@@ -2216,15 +2216,22 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       assert.equal(mode, "embedded");
       assert.ok(inClusterWorker);
       const path = "/namespaces/" + namespaceId + "/agents/" + agent.data.id;
-      const receipt = await request("POST", path + "/deploy-first", {
-        key: randomUUID(),
-        development: true,
-        expectedConfigurationId: configuration.data.id,
-        expectedGeneration: configuration.data.generation,
-      });
-      assert.equal(receipt.status, 202, JSON.stringify(receipt.error));
-      const revisionId = receipt.data.revisionId;
-      await options.restoreFixture({
+      const admit = async (agentId, config) => {
+        const receipt = await request(
+          "POST",
+          "/namespaces/" + namespaceId + "/agents/" + agentId + "/deploy-first",
+          {
+            key: randomUUID(),
+            development: true,
+            expectedConfigurationId: config.id,
+            expectedGeneration: config.generation,
+          },
+        );
+        assert.equal(receipt.status, 202, JSON.stringify(receipt.error));
+        return receipt.data.revisionId;
+      };
+      const revisionId = await admit(agent.data.id, configuration.data);
+      deployed = await options.restoreFixture({
         kubectl,
         applyManifest,
         resource,
@@ -2233,9 +2240,69 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         namespace: gatewayPlacement,
         image: gatewayImage,
         agentId: agent.data.id,
+        async admitAnother(variant) {
+          const config = await request("POST", "/namespaces/" + namespaceId + "/configurations", {
+            kind: "agent",
+            ...launch.configuration,
+          });
+          assert.equal(config.status, 201, JSON.stringify(config.error));
+          const draft = await request("POST", "/namespaces/" + namespaceId + "/agents", {
+            ...launch.agent,
+            name: "restore-" + variant + "-" + randomUUID(),
+            configurationId: config.data.id,
+          });
+          assert.equal(draft.status, 201, JSON.stringify(draft.error));
+          const agentId = draft.data.id;
+          await provisionAgentTransportSecret(directory, placement, agentId);
+          return { agentId, revisionId: await admit(agentId, config.data) };
+        },
+        async recoverStart(repair) {
+          const selector = "openclaw.dev/agent=" + agent.data.id;
+          // A file occupies the empty media directory. Require the actual init
+          // failure, not an API refusal, an image pull error or a timer expiring.
+          const failed = await waitFor("first Gateway init failure after restore", async () => {
+            const pods = await resources("pods", gatewayPlacement, "-l", selector);
+            return pods.find(
+              (pod) =>
+                gatewayConsumesRevision(pod, agent.data.id, revisionId) &&
+                pod.status.initContainerStatuses?.some(
+                  (c) =>
+                    c.name === "prepare-private-state" &&
+                    (c.state.terminated?.exitCode || c.lastState?.terminated?.exitCode),
+                ),
+            );
+          });
+          const logs = await kubectl(
+            "logs",
+            failed.metadata.name,
+            "-n",
+            gatewayPlacement,
+            "-c",
+            "prepare-private-state",
+          );
+          assert.match(logs, /EEXIST.*gateway-state\/media/u);
+          const current = await request("GET", path);
+          assert.equal(current.status, 200);
+          assert.ok(!current.data.activeRevisionId);
+          const stopped = await request("POST", path + "/stop");
+          assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
+          await waitFor("failed Gateway workload removed before repair", async () => {
+            for (const kind of ["deployments", "pods"]) {
+              if ((await resources(kind, gatewayPlacement, "-l", selector)).length) {
+                return false;
+              }
+            }
+            return true;
+          });
+          await repair();
+          const retry = await request("POST", path + "/deploy", { development: true });
+          assert.equal(retry.status, 202, JSON.stringify(retry.error));
+          assert.notEqual(retry.data.id, revisionId);
+          assert.equal(retry.data.configurationId, configuration.data.id);
+          assert.equal(retry.data.configurationGeneration, configuration.data.generation);
+          return retry;
+        },
       });
-      deployed = await request("GET", path + "/revisions/" + revisionId);
-      assert.equal(deployed.status, 200);
     } else {
       deployed = await request(
         "POST",
