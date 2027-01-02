@@ -5,6 +5,7 @@
   "fileConcurrency": 8,
   "parallelFiles": [
     "tests/browser/console-agent-presets.test.ts",
+    "tests/browser/console-agent-preset-configuration.test.ts",
     "tests/browser/console-agents.test.ts",
     "tests/integration/ci-impact.test.ts",
     "tests/browser/console-agent-draft-guards.test.ts",
@@ -296,14 +297,6 @@
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
-          "Preset string variables preserve multiline defaults, edits and restored drafts": "agent/manage-preset",
-          "Selecting an existing fallback keeps the referenced model catalog deployable": "agent/switch-model",
-          "Changing a Preset model keeps explicit and inherited roster selections deployable": "agent/manage-preset",
-          "Main-only Preset models create drafts through the regular Agent APIs": "agent/manage-preset",
-          "Model clearing preserves enumerable draft content": "agent/switch-model",
-          "Model edits preserve refusals for invalid Advanced JSON rosters": "agent/switch-model",
-          "Runtime-auth Presets retain OpenClaw when changing from Anthropic to OpenAI": "agent/manage-preset",
-          "Runtime-auth Presets are refused before anything is saved where Compute refuses them": "agent/manage-preset",
           "Create Agent selects a published skill on Codex with only the OCC Plugin Driver": "agent/install-skill",
           "Create Agent discovers public MCP tools on OpenClaw and saves per-tool approval": "drivers/plugin/approve-action",
           "generated: tests/browser/console-agent-presets.test.ts :: `Create Agent configures ${kind} with a Codex API key${fixedPreset ? \" from a Preset\" : \"\"}`": "drivers/plugin/use-tool",
@@ -356,6 +349,22 @@
           "the Preset chooser fills the form through Use Preset, and from the default Preset in one action": "agent/manage-preset",
           "Create Agent asks the reader to use or leave a chosen Preset before it creates": "agent/manage-preset",
           "Saving a service account token waits for an unused Preset choice": "drivers/service-account/connect"
+        }
+      }
+    },
+    {
+      "path": "tests/browser/console-agent-preset-configuration.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Preset string variables preserve multiline defaults, edits and restored drafts": "agent/manage-preset",
+          "Selecting an existing fallback keeps the referenced model catalog deployable": "agent/switch-model",
+          "Changing a Preset model keeps explicit and inherited roster selections deployable": "agent/manage-preset",
+          "Main-only Preset models create drafts through the regular Agent APIs": "agent/manage-preset",
+          "Model clearing preserves enumerable draft content": "agent/switch-model",
+          "Model edits preserve refusals for invalid Advanced JSON rosters": "agent/switch-model",
+          "Runtime-auth Presets retain OpenClaw when changing from Anthropic to OpenAI": "agent/manage-preset",
+          "Runtime-auth Presets are refused before anything is saved where Compute refuses them": "agent/manage-preset"
         }
       }
     },
