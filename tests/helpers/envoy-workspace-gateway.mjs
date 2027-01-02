@@ -384,40 +384,40 @@ export async function createEnvoyWorkspaceGatewayPlan(
             gatewayIdentityHeader,
           });
         },
-        async renewCertificate() {
+        async renewCertificate(verifyOcc) {
           const previous = await gatewayServedCertificate(probe, gatewayUrl);
+          const original = await gatewayLeafCertificate(platformNamespace, helpers);
+          assert.equal(previous.serialNumber, original.serialNumber);
+          // Change the requested lifetime from 90 to 60 days to trigger cert-manager
+          // reissuance. Deleting the live Secret withdraws Envoy's HTTPS listener.
           await helpers.kubectl(
-            "delete",
-            "secret",
+            "patch",
+            "certificate",
             tlsSecretName,
             "--namespace",
             platformNamespace,
-            "--ignore-not-found=true",
+            "--type=merge",
+            "--patch",
+            JSON.stringify({ spec: { duration: "1440h" } }),
           );
-          await helpers.waitFor(
+          await verifyOcc();
+          const issued = await helpers.waitFor(
             "cert-manager to write a renewed workspace Gateway leaf certificate",
             async () => {
-              try {
-                const candidate = await gatewayLeafCertificate(platformNamespace, helpers);
-                return candidate.serialNumber !== previous.serialNumber ? candidate : undefined;
-              } catch (error) {
-                if (/NotFound|not found/i.test(error.stderr ?? error.message)) {
-                  return undefined;
-                }
-                throw error;
-              }
+              const candidate = await gatewayLeafCertificate(platformNamespace, helpers);
+              assert.equal(
+                candidate.uid,
+                original.uid,
+                "renewal must update the TLS Secret in place",
+              );
+              return candidate.serialNumber !== previous.serialNumber ? candidate : undefined;
             },
           );
           const next = await helpers.waitFor(
             "Envoy data plane to serve the renewed workspace Gateway leaf certificate",
             async () => {
-              const candidate = await gatewayServedCertificate(probe, gatewayUrl).catch(
-                () => undefined,
-              );
-              return candidate?.serialNumber !== undefined &&
-                candidate.serialNumber !== previous.serialNumber
-                ? candidate
-                : undefined;
+              const candidate = await gatewayServedCertificate(probe, gatewayUrl);
+              return candidate.serialNumber === issued.serialNumber ? candidate : undefined;
             },
           );
           assert.equal(
@@ -664,7 +664,8 @@ async function waitForGatewayCertificate(platformNamespace, { resource, waitFor 
 async function gatewayLeafCertificate(platformNamespace, { resource }) {
   const secret = await resource("secret", tlsSecretName, platformNamespace);
   assert.ok(secret.data?.["tls.crt"], "Gateway TLS Secret must contain a leaf certificate");
-  return new X509Certificate(Buffer.from(secret.data["tls.crt"], "base64"));
+  const leaf = new X509Certificate(Buffer.from(secret.data["tls.crt"], "base64"));
+  return { uid: secret.metadata.uid, serialNumber: leaf.serialNumber };
 }
 
 async function waitForGatewayProgrammed(platformNamespace, { resource, waitFor }) {
