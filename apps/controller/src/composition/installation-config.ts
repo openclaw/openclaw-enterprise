@@ -39,6 +39,7 @@ import {
 import type { OpenShellSandboxDriverOptions } from "../drivers/sandbox/openshell/driver.ts";
 import { ChartListenerMismatchError, InstallationFieldError } from "./installation-fields.ts";
 import {
+  isGatewayConfigurationRecovery,
   requireConfiguration,
   serializeStartupConfiguration,
 } from "@openclaw-enterprise/contracts";
@@ -1965,6 +1966,12 @@ async function composeInstallationConfiguration(
           },
         )
       : createExternalDriver(configurationPackage.module, configured, "configuration");
+  if (
+    configurationDriver.gatewayImportRecovery !== undefined &&
+    !isGatewayConfigurationRecovery(configurationDriver.gatewayImportRecovery)
+  ) {
+    throw new Error("drivers.configuration factory returned incomplete Gateway import recovery.");
+  }
   const channelOptions = (compute.configuration as unknown as KubernetesComputeDriverOptions)
     .runtime?.channelEgress;
   const channelHost =

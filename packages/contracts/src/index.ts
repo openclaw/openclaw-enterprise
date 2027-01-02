@@ -1865,6 +1865,13 @@ export type {
   CredentialAttachmentStatus,
   AgentChatCompletionsEndpoint,
   AgentChatCompletionsResolution,
+  ComputeInitialStateReference,
+  ComputeImportPreview,
+  ComputeImportPreviewOwner,
+  ComputeImportPreviewTarget,
+  ComputeImportPreviewReservation,
+  ComputeImportPreviewFailure,
+  ComputeImportPreviewEvidence,
   ComputeRevisionContext,
   WorkloadLaunchContext,
   ComputeLifecycleHooks,
@@ -1890,7 +1897,10 @@ export type {
 export type {
   ConfigurationDriver,
   ConfigurationValidationOptions,
+  GatewayConfigurationOperation,
+  GatewayConfigurationRecovery,
 } from "./drivers/configuration/index.ts";
+export { isGatewayConfigurationRecovery } from "./drivers/configuration/index.ts";
 
 export type JSONSchema = Readonly<Record<string, unknown>>;
 

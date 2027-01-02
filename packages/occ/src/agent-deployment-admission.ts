@@ -90,6 +90,7 @@ import {
 import {
   agentRuntimeConfiguration,
   GATEWAY_MANAGED_MODE_UNSUPPORTED,
+  supportsGatewayManagedMode,
   requireDedicatedNativeSupport,
   requireSandboxExecutionMode,
   resolveAgentHarness,
@@ -1741,7 +1742,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           state,
           namespace.id,
           agent.id,
-          true,
+          principalId,
         );
       }
       const lockedAgent = await state.agents.lockAgent(namespace.id, agent.id);
@@ -1863,12 +1864,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         first !== undefined,
       );
       if (first !== undefined) {
-        await dependencies.provisioningWorker.guardAgentProvisioning(
-          state,
-          namespace.id,
-          agent.id,
-          true,
-        );
+        await dependencies.provisioningWorker.guardAgentProvisioning(state, namespace.id, agent.id);
       }
       const configured = resolveConfiguredHarness(
         configuration.values,
@@ -2394,10 +2390,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       if (delivery && credentialDeployment) {
         requireCredentialPolicySupport(delivery, credentialDeployment, revisionDraft);
       }
-      if (
-        revisionDraft.gatewayManagedMode === true &&
-        compute.supportsGatewayManagedMode !== true
-      ) {
+      if (revisionDraft.gatewayManagedMode === true && !supportsGatewayManagedMode(compute)) {
         throw new ConfigurationHarnessError(GATEWAY_MANAGED_MODE_UNSUPPORTED);
       }
       const assertRepositoryPolicyCurrent = () => {

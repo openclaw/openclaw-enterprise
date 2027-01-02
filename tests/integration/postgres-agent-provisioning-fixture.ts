@@ -151,7 +151,7 @@ const sessionResponse = Type.Object({
   meta: Meta,
 });
 
-function installationDrivers({
+export function provisioningFixtureDrivers({
   iam,
   computeDriver,
   configurationDriver,
@@ -310,7 +310,7 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
   const revokedBindings: RevokedBindingRow[] = [];
   const teardownCancellations: { namespaceId: string; agentId: string }[] = [];
   const teardownWorkCancellations: { workId: string; message: string }[] = [];
-  const drivers = installationDrivers({
+  const drivers = provisioningFixtureDrivers({
     iam: options.iam,
     computeDriver,
     configurationDriver,
@@ -472,7 +472,10 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
     }
   }
 
-  async function startWorker({ stopAtHandoff }: { stopAtHandoff?: string } = {}) {
+  async function startWorker({
+    stopAtHandoff,
+    runtimeDrivers = drivers,
+  }: { stopAtHandoff?: string; runtimeDrivers?: typeof drivers } = {}) {
     assert.equal(worker, undefined, "the fixture worker is already running");
     assert.equal(workerPool, undefined, "the fixture worker pool is already open");
     workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
@@ -481,7 +484,7 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
     }
     const started = createControllerWorker({
       pool: workerPool,
-      drivers,
+      drivers: runtimeDrivers,
       pollIntervalMs: 15,
       leaseDurationMs: options.leaseDurationMs ?? 30_000,
       maxAttempts: 3,
@@ -516,9 +519,13 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
 
   async function restartApi(
     overrides: Pick<PostgresDevelopmentConfig, "controlPlaneAuditEnabled"> = {},
+    readerDrivers: Partial<InstallationRuntimeDrivers> = {},
   ) {
     await app.close();
-    app = await composePostgresDevelopment({ ...settings, ...overrides }, drivers);
+    app = await composePostgresDevelopment(
+      { ...settings, ...overrides },
+      { ...drivers, ...readerDrivers },
+    );
   }
 
   // The signed-in administrator's Principal, whose subject is its account: a test may add
@@ -571,6 +578,8 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
     cancelProvisioningAtTeardown,
     cancelQueuedWorkAtTeardown,
     computeDriver,
+    sandboxDriver: drivers.sandboxDriver,
+    sandboxRegistration: drivers.sandboxRegistration,
     pool,
     configurationDriver,
     revokeCurrentPrincipal,

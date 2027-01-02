@@ -27,6 +27,7 @@ import {
   provisioningRow,
   requestAcceptedProvisioning,
   requestId,
+  storedProvisioningCounts,
 } from "./postgres-agent-provisioning-setup.ts";
 
 export function registerAdmissionCases() {
@@ -38,6 +39,56 @@ export function registerAdmissionCases() {
       const namespace = await fixture.bootstrapNamespace();
       const sourceId = await createModelSource(fixture, namespace.id);
       const body = provisioningBody(sourceId);
+
+      // Apply identifies reviewed state; the caller cannot replace frozen inputs, select
+      // another owner, submit file contents, or declare that restore already completed.
+      const apply = {
+        kind: "gatewayImport",
+        requestId: body.requestId,
+        previewId: randomUUID(),
+        inventoryDigest: "a".repeat(64),
+        optionIds: ["omit-1"],
+        development: false,
+      };
+      const path = `/namespaces/${namespace.id}/agents/provision`;
+      for (const [key, value] of Object.entries({
+        namespaceId: namespace.id,
+        actorId: "another-operator",
+        name: body.name,
+        configuration: body.configuration,
+        harnessAuth: body.harnessAuth,
+        archive: "opaque-archive",
+        path: "workspace/note.md",
+        initialWorkspaceFiles: {},
+        nativeAdmin: true,
+        complete: true,
+      })) {
+        const refused = await fixture.request("POST", path, { body: { ...apply, [key]: value } });
+        assertApiError(refused, 400, "INVALID_REQUEST", key);
+        assert.deepEqual(provisioningError(refused).details, [
+          { path: `/${key}`, code: "UNKNOWN_FIELD" },
+        ]);
+      }
+      for (const [key, value] of [
+        ["development", undefined],
+        ["development", "false"],
+        ["inventoryDigest", "not-a-digest"],
+        ["optionIds", ["omit-1", "omit-1"]],
+        ["optionIds", ["workspace/note.md"]],
+        ["previewId", ""],
+      ] as const) {
+        const refused = await fixture.request("POST", path, { body: { ...apply, [key]: value } });
+        assertApiError(refused, 400, "INVALID_REQUEST", key);
+        assert(
+          provisioningError(refused).details?.some(
+            ({ path: at }) => at === `/${key}` || at.startsWith(`/${key}/`),
+          ),
+        );
+      }
+      assert.deepEqual(await storedProvisioningCounts(fixture.pool, namespace.id), {
+        jobs: 0,
+        agents: 0,
+      });
 
       const nativeAdminRefused = await fixture.request(
         "POST",
@@ -191,6 +242,13 @@ export function registerAdmissionCases() {
       );
       assert.equal(otherStatus.status, 200);
       assert.deepEqual(otherStatus.data, otherJob);
+
+      // The six-field shape reaches regular replay admission. Its body cannot match
+      // the ordinary request that owns this key, even though no such preview exists.
+      const importReplay = await fixture.request("POST", path, {
+        body: { ...apply, optionIds: [] },
+      });
+      assertApiError(importReplay, 409, "RESOURCE_CONFLICT");
 
       const changed = {
         ...body,

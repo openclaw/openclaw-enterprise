@@ -153,6 +153,9 @@ export const platformReadMethods = deepFreeze({
     "listNamespaceAttempts",
   ],
   provisioning: [
+    "findGatewayRestoreBinding",
+    "findGatewayImportPreview",
+    "findConsumedGatewayImportDigest",
     "findByWorkId",
     "findWithWork",
     "hasPendingNamespaceProvisioning",

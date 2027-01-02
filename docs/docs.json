@@ -425,6 +425,7 @@
               "reference/security/runtime-isolation",
               "reference/agents",
               "reference/agents/workspace-files",
+              "reference/agents/gateway-import-preview",
               "reference/agent-plugins",
               "reference/namespace-plugin-releases",
               "reference/presets"
@@ -1471,6 +1472,7 @@
               "flows/agent-channel-ingress",
               "flows/agent-plugin-approvals",
               "flows/agent-provisioning",
+              "flows/gateway-import-preview",
               "flows/agent-native-admin",
               "flows/agent-automations",
               "flows/agent-http-chat",

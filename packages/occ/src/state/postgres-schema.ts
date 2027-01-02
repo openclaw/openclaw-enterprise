@@ -2083,6 +2083,54 @@ export const controllerWorkProgress = occSchema.table(
   ],
 );
 
+export const gatewayImportPreviews = occSchema.table(
+  "gateway_import_previews",
+  {
+    installationId: text("installation_id")
+      .notNull()
+      .references(() => installation.id, { onDelete: "cascade" }),
+    namespaceId: text("namespace_id")
+      .notNull()
+      .references(() => namespaces.id, { onDelete: "cascade" }),
+    actorId: text("actor_id").notNull(),
+    previewId: text("preview_id").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    stagingRetainedUntil: timestamp("staging_retained_until", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    name: text("name").notNull(),
+    configuration: jsonb("configuration").$type<Record<string, unknown>>().notNull(),
+    sourceId: text("source_id").notNull(),
+    modelProviderId: text("model_provider_id"),
+    computeId: text("compute_id").notNull(),
+    computeImplementation: text("compute_implementation").notNull(),
+    restoreId: text("restore_id").notNull(),
+    archiveDigest: text("archive_digest").notNull(),
+    imageDigest: text("image_digest").notNull(),
+    inventoryDigest: text("inventory_digest").notNull(),
+    destinationBindingDigest: text("destination_binding_digest"),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.installationId, table.namespaceId, table.actorId, table.previewId],
+    }),
+    check(
+      "gateway_import_preview_destination_binding",
+      sql`${table.destinationBindingDigest} IS NOT NULL AND ${table.destinationBindingDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "gateway_import_preview_shape",
+      sql`
+      ${table.previewId} ~ '^[A-Za-z0-9._:-]{1,128}$'
+      AND ${table.restoreId} ~ '^[A-Za-z0-9][A-Za-z0-9._~-]*$'
+      AND ${table.archiveDigest} ~ '^[a-f0-9]{64}$'
+      AND ${table.imageDigest} ~ '^sha256:[a-f0-9]{64}$'
+      AND ${table.inventoryDigest} ~ '^[a-f0-9]{64}$'
+      AND isfinite(${table.expiresAt}) AND isfinite(${table.stagingRetainedUntil})
+      AND jsonb_typeof(${table.configuration}) = 'object'`,
+    ),
+  ],
+);
+
 export const agentProvisioningWork = occSchema.table(
   "agent_provisioning_work",
   {
@@ -2153,6 +2201,16 @@ export const agentProvisioningWork = occSchema.table(
       "agent_provisioning_json_objects",
       sql`jsonb_typeof(${table.plan}) = 'object'
         AND jsonb_typeof(${table.progress}) = 'object'`,
+    ),
+    check(
+      "agent_provisioning_restore_plan",
+      sql`NOT (${table.plan} ? 'gatewayRestore') OR (
+      ${table.plan}->>'executionMode' = 'dedicated' AND NOT (${table.plan} ? 'initialWorkspaceFiles')
+      AND jsonb_typeof(${table.plan}->'gatewayRestore') = 'object'
+      AND (${table.plan}->'gatewayRestore') ?& ARRAY['previewId','restoreId','archiveDigest','imageDigest','inventoryDigest','workspaceManifestDigest','computeImplementation','deadlineAt']
+      AND (${table.plan}->'gatewayRestore') - ARRAY['previewId','restoreId','archiveDigest','imageDigest','inventoryDigest','workspaceManifestDigest','computeImplementation','deadlineAt'] = '{}'::jsonb
+      AND isfinite((${table.plan}->'gatewayRestore'->>'deadlineAt')::timestamptz)
+    ) IS TRUE`,
     ),
     check(
       "agent_provisioning_revision_requires_handoff",

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-15"
-last_updated_session: "authoring-run/4e009dd9-abb6-4072-8bb0-ca365deb9487"
+updated: "2026-12-28"
+last_updated_session: "authoring-run/34d26829-50b0-4a3f-820f-6d862299dc7b"
 ---
 
 # Console Agent editing and runtime requests
@@ -98,6 +98,7 @@ changes replace **View deployment**; otherwise focus stays.
 
 `agents/deployment-recovery.mts` places failure recovery above the summary;
 `deployment-failure-steps.ts` classifies `deploy-again`, `logs` or `change`.
+Held and unsupported Gateway restores require `change`. Retrying deployment cannot release the hold.
 Denied log/version reads hide Logs for this sign-in. **Open Configuration draft** requires
 Configuration `update`, exact bound Source `operate`, and no known read denial.
 Read-only **Open draft** and **Deploy again** (`deploy-again`) require `deploy` and readable
@@ -317,6 +318,8 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 16:12: Classify Gateway restore failures. (authoring-run/34d26829-50b0-4a3f-820f-6d862299dc7b - dbeca9fdd9c37af61013c8824d6cc548f7304d8b)
 
 - 2026-12-15 22:05: Clarify channel binding checks and directory lookup. (authoring-run/4e009dd9-abb6-4072-8bb0-ca365deb9487 - 64a231d0915e0f1e18587623aa224107433fa0bf)
 - 2026-12-14 16:56: Distinguish caller permission from Agent grants at deployment (authoring-run/0a00920a-4afc-4333-8e19-99553c425fe8 - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)

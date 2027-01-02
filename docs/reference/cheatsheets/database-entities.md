@@ -720,7 +720,7 @@ Deleting the revision removes its verifier.
 
 ### `controller_work`
 
-Queues and tracks controller work for Namespace and Agent lifecycle changes, Agent provisioning, and version deployments.
+Queues and tracks Namespace and Agent lifecycle changes, provisioning and deployments.
 
 - `work_kind`
 - `idempotency_key`
@@ -742,11 +742,21 @@ Queues and tracks controller work for Namespace and Agent lifecycle changes, Age
 - `created_at`
 - `updated_at`
 
+### `gateway_import_previews`
+
+Single-use, actor-scoped preview pins, not archives. Unbound rows support retirement only.
+
+- `installation_id`, `namespace_id`, `actor_id`, `preview_id`
+- `expires_at`, `staging_retained_until`, `consumed_at`
+- `name`, `configuration`, `source_id`, `model_provider_id`
+- `destination_binding_digest` (reviewed Sandbox identity and Source binding)
+- `compute_id`, `compute_implementation`, `restore_id`
+- `archive_digest`, `image_digest`, `inventory_digest`
+
 ### `agent_provisioning_work`
 
-Records one Agent provisioning request and its progress. Each row belongs to a
-`controller_work` row with `work_kind = 'provisioning'`. See the
-[Agent provisioning flow](../../flows/agent-provisioning.md).
+Records the [request and progress](../../flows/agent-provisioning.md) for each
+`controller_work` row with `work_kind = 'provisioning'`.
 
 - `work_id`
 - `namespace_id`

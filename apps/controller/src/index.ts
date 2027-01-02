@@ -45,7 +45,6 @@ import Fastify, {
   type FastifyRequest,
   type FastifySchema,
   type HTTPMethods,
-  type InjectOptions,
   type RouteGenericInterface,
 } from "fastify";
 import { randomUUID } from "node:crypto";
@@ -63,6 +62,8 @@ import type { ControllerWorkspaceFilesAccess } from "./gateway/contracts.ts";
 import type { NativeAdminAccessConfig } from "./gateway/native-admin.ts";
 import { isAgentAutomationOperation } from "./http/agent-automations.ts";
 import { AGENT_CHAT_BODY_LIMIT } from "./http/agent-chat.ts";
+import { createFetchAdapter, type PrepareFetchBody } from "./http/fetch-adapter.ts";
+import { gatewayImportHandlers, registerGatewayImportParser } from "./http/gateway-import.ts";
 import { createAgentHandlers } from "./http/agents.ts";
 import { isAuditOperation, registerAuditRoutes } from "./http/audit-routes.ts";
 import { registerScim } from "./auth/scim.ts";
@@ -226,6 +227,9 @@ const PRESET_BODY_LIMIT = 6 * PRESET_JSON_MAX_BYTES + 8 * 1024;
 // bindings, each a 253-character name and a reference: under 32 KiB), all written with
 // six-byte JSON escapes. Like Preset writes, these routes check the grant before the body.
 const CONFIGURATION_BODY_LIMIT = 6 * (1024 * 1024 + 32 * 1024);
+// Compressed Gateway archives have a separate transport budget from ordinary JSON.
+// Protected Compute custody can further reduce each reservation's quota.
+const GATEWAY_IMPORT_BODY_LIMIT = 64 * 1024 * 1024;
 const PLUGIN_RELEASE_BODY_LIMIT = 4 * Math.ceil((16 * 1024 * 1024) / 3) + 1024;
 // Path parameters such as IAM Role and AccessBinding IDs hold up to 200 characters (code
 // points). The router compares a parameter's decoded UTF-16 length, so 200 characters need
@@ -243,6 +247,8 @@ function routeBodyLimit(
     return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
   }
   switch (operation.operationId) {
+    case "createGatewayImportPreview":
+      return maxBodyBytes ?? GATEWAY_IMPORT_BODY_LIMIT;
     case "chatWithAgent":
       return AGENT_CHAT_BODY_LIMIT;
     case "putAgentWorkspaceFile":
@@ -274,6 +280,13 @@ function isJson(text: string): boolean {
 }
 
 export function createFastifyApp(options: ControllerAppOptions): FastifyInstance {
+  return buildFastifyApp(options);
+}
+
+function buildFastifyApp(
+  options: ControllerAppOptions,
+  prepareFetchBody?: PrepareFetchBody,
+): FastifyInstance {
   const development = Object.freeze({ ...options.development });
   const browserOrigin = developmentBrowserOrigin(development);
   if (
@@ -365,15 +378,19 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     },
   }).withTypeProvider<TypeBoxTypeProvider>();
 
+  if (prepareFetchBody) {
+    app.addHook("onRequest", prepareFetchBody);
+  }
+
   // Shutdown (app.close) drains admitted requests, but Node and Fastify close only the
   // keep-alive sockets that are idle when it starts. A socket whose response finishes during
   // the drain would stay open until the server's 72 s keep-alive timeout, past the API Pod's
   // 30 s termination grace. Mark those responses `Connection: close`, or close the socket
   // after a response whose headers were already sent, as Node does for `Connection: close`.
-  const openResponses = new Set<ServerResponse>();
-  app.server.on("request", (_request: IncomingMessage, response: ServerResponse) => {
-    openResponses.add(response);
-    response.once("close", () => openResponses.delete(response));
+  const listenerResponses = new Set<ServerResponse>();
+  app.server.prependListener("request", (_request: IncomingMessage, response: ServerResponse) => {
+    listenerResponses.add(response);
+    response.once("close", () => listenerResponses.delete(response));
   });
   let controller = options.controller;
   const installationId =
@@ -406,7 +423,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     markChatCheckUnavailable: requestAudit.markChatCheckUnavailable,
   });
   app.addHook("preClose", async () => {
-    for (const response of openResponses) {
+    for (const response of listenerResponses) {
       if (!response.headersSent) {
         response.setHeader("connection", "close");
       } else if (!response.writableFinished) {
@@ -607,6 +624,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     ...namespaceConnectionHandlers(connectionOrigin),
     ...resourceHandlers,
     ...sandboxPolicyHandlers,
+    ...gatewayImportHandlers((response) => listenerResponses.has(response)),
     ...createAgentHandlers({
       nativeAdmin: options.nativeAdmin,
       publicOrigin,
@@ -792,6 +810,17 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         schema,
         onRequest: async (request) => {
           await requestAdmission.admit(request, operation);
+          if (
+            operation.operationId === "createGatewayImportPreview" &&
+            (request.headers["content-type"]?.toLowerCase() !== "application/gzip" ||
+              request.headers["content-encoding"] !== undefined)
+          ) {
+            throw failure(
+              415,
+              "UNSUPPORTED_MEDIA_TYPE",
+              "Send the raw backup as application/gzip without Content-Encoding.",
+            );
+          }
           if (authorizesBeforeBody(operation)) {
             await requestAdmission.resolveIdentity(request, operation);
             await requestAdmission.authorizeBeforeBody(request, operation);
@@ -845,7 +874,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           return reply;
         },
       };
-      if (isPluginReleaseUpload(operation)) {
+      if (operation.operationId === "createGatewayImportPreview") {
+        void routes.register(async (upload) => {
+          registerGatewayImportParser(upload);
+          upload.route(route);
+        });
+      } else if (isPluginReleaseUpload(operation)) {
         const { method: _method, url: _url, handler, onRequest: _onRequest, ...shared } = route;
         routes.post<
           RouteGenericInterface,
@@ -898,37 +932,5 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 }
 
 export function createControllerApp(options: ControllerAppOptions): ControllerApp {
-  const app = createFastifyApp(options);
-  return {
-    async fetch(request: Request): Promise<Response> {
-      const url = new URL(request.url);
-      const headers: Record<string, string> = {};
-      request.headers.forEach((value, name) => {
-        headers[name] = value;
-      });
-      headers.host = url.host;
-      const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined;
-      const result = await app.inject({
-        method: request.method as NonNullable<InjectOptions["method"]>,
-        url: `${url.pathname}${url.search}`,
-        headers,
-        ...(body === undefined ? {} : { payload: body }),
-        remoteAddress: "127.0.0.1",
-      });
-      const convertedHeaders = new Headers();
-      for (const [name, value] of Object.entries(result.headers)) {
-        if (Array.isArray(value)) {
-          for (const entry of value) {
-            convertedHeaders.append(name, entry);
-          }
-        } else if (value !== undefined) {
-          convertedHeaders.set(name, String(value));
-        }
-      }
-      return new Response(result.statusCode === 204 ? null : new Uint8Array(result.rawPayload), {
-        status: result.statusCode,
-        headers: convertedHeaders,
-      });
-    },
-  };
+  return createFetchAdapter((prepareBody) => buildFastifyApp(options, prepareBody));
 }

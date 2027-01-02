@@ -9,23 +9,21 @@ A [Preset](presets.md) supplies draft launch settings.
 [versions](../guides/topics/agent-revisions.md), or
 [troubleshoot deployment](../guides/topics/agent-troubleshoot.md).
 
-Creation saves the identity and exact Namespace-owned Configuration with `active` status and `stopped` desired runtime state. Authorized [deployment](#identity-and-deployment) creates the first revision and starts the workload.
+Creation saves the identity and Namespace-owned Configuration. The Agent is `active` with desired runtime state `stopped`. Authorized [deployment](#identity-and-deployment) creates its first revision and starts it.
+
+[Standalone Gateway import preview](agents/gateway-import-preview.md).
 
 ## Supported operations
 
-Operations beneath `/namespaces/:namespaceId/agents` return `201` for creation,
-`200` for reads/updates, and `202` for deployment, stop, or deletion. Deployment
-returns the saved `AgentRevision`. Stop sets
-`desiredRuntimeState` to `stopped`. Lists require each Agent's exact `read`.
-See [API schemas, envelopes, and permissions](api.md).
+Under `/namespaces/:namespaceId/agents`, creation returns `201`, reads and updates `200`, and deployment, stop and deletion `202`. Deployment returns the saved `AgentRevision`; stop sets `desiredRuntimeState` to `stopped`. Lists require exact Agent `read`. See [API schemas and permissions](api.md).
 
-Set `platformDrivers` to select [Platform Drivers](drivers/platform.md) by ID. PATCH accepts this field alone.
+[Gateway import](../flows/agent-provisioning.md#2-occ-admits-one-job) requires a verified preview, unavailable with bundled Compute. Correct live choices. After preview loss or job expiry, use a new preview and request ID. Reusing a retained Agent’s name requires deletion.
+
+PATCH accepts `platformDrivers` alone to select [Platform Drivers](drivers/platform.md) by ID.
 
 An Agent can select a [Gateway channel Network proxy](agents/network-proxy.md) for its next deployment.
 
-Responses include immutable `servicePrincipalId` for
-[Namespace IAM bindings](authorization.md#manage-namespace-policy). Do not derive
-it from the Agent ID; create/update reject caller-supplied values.
+Use the immutable `servicePrincipalId` from responses for [Namespace IAM bindings](authorization.md#manage-namespace-policy). Do not derive it from the Agent ID; create/update reject caller-supplied values.
 
 Creation body:
 
