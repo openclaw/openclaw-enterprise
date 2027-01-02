@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { STATUS_CODES } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -286,6 +287,18 @@ function schemaTable(schema: unknown, document: unknown): string {
   const resolved = resolveSchema(schema, document);
   const rows = schemaRows(resolved, document);
   if (!rows.length) {
+    const condition = optionalField(resolved, "if");
+    const [key] = Object.keys(fields(optionalField(condition, "properties") ?? {}));
+    const supplied = optionalField(resolved, "then");
+    const absent = optionalField(resolved, "else");
+    if (
+      key &&
+      supplied &&
+      absent &&
+      isDeepStrictEqual(condition, { type: "object", properties: { [key]: {} }, required: [key] })
+    ) {
+      return `**Without \`${key}\`**\n\n${schemaTable(absent, document)}\n\n**With \`${key}\`**\n\n${schemaTable(supplied, document)}`;
+    }
     const variants = optionalField(resolved, "anyOf");
     if (
       Array.isArray(variants) &&

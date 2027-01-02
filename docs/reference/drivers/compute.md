@@ -81,6 +81,13 @@ gateway routing. A paired [Sandbox Driver](sandbox.md) can provision Harnesses.
 
 For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-owned `resolve(signal)` and `authorize(signal)` callbacks. Compute owns delivery, launch authorization and cleanup.
 
+`ComputeRevisionContext.initialState` carries the first bound revision’s restore reference, not bytes or grants.
+[Workspace selection](../../flows/agent-provisioning.md#2-occ-admits-one-job) returns a digest;
+[bundled Drivers refuse imports](../../flows/compute-driver-lifecycle-hooks.md#4-validate-launch-contributions-before-starting-a-workload).
+Compute verifies current Gateway and reserved Sandbox receipts before launch;
+[workers recheck before activation and release](../../flows/agent-provisioning.md#4-deployment-becomes-the-lifecycle-owner).
+After release, `verifyOnly` forbids staging reads or storage initialization.
+
 ### Properties
 
 | Property                                                                                  | Requirement | Value and meaning                                                                                                                                                               |

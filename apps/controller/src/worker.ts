@@ -211,6 +211,7 @@ import { DeploymentTimings } from "./worker/deployment-timing.ts";
 import { HarnessExposureSweep } from "./worker/harness-exposure-sweep.ts";
 import {
   createRevisionCredentialResolver,
+  revisionInitialState,
   resolveRevisionCredentialSource,
   resolveRevisionHarnessAuth,
   revisionHarnessSourceId,
@@ -2513,8 +2514,10 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
     effect: (committed: Promise<void>) => Promise<T>,
+    initialState?: ComputeRevisionContext["initialState"],
   ): Promise<T> {
     if (
+      initialState === undefined &&
       !isScopedDeployment(claim, revision) &&
       !needsNetworkAuthority(revision) &&
       !(this.repositoryAdmission?.live && revision.repositoryCredentials)
@@ -2522,7 +2525,7 @@ export class ControllerWorker {
       return this.withClaimHeartbeat(claim, () => effect(Promise.resolve()));
     }
     return this.withClaimHeartbeat(claim, (signal) =>
-      this.dispatchFencedRevisionWrite(claim, revision, effect, signal),
+      this.dispatchFencedRevisionWrite(claim, revision, effect, signal, undefined, initialState),
     );
   }
 
@@ -2536,10 +2539,13 @@ export class ControllerWorker {
       queue: Pick<PostgresWorkQueue, "repositoryExpiryState">,
       agent: Readonly<Agent>,
     ) => Promise<void>,
+    initialState?: ComputeRevisionContext["initialState"],
   ): Promise<T> {
     // Hand off under the same IAM, Namespace, Agent and claim locks as the
     // decision. Keep the Driver in its original context and await it after release.
-    const dispatch = AsyncLocalStorage.bind(async (committed: Promise<void>) => effect(committed));
+    const dispatch = AsyncLocalStorage.bind((committed: Promise<void>, expiry?: AbortSignal) =>
+      expiry ? withComputeAbortSignal(expiry, () => effect(committed)) : effect(committed),
+    );
     let pending: Promise<T> | undefined;
     try {
       // The callback awaits the fence before dispatch. Give the Driver this transaction's
@@ -2549,9 +2555,31 @@ export class ControllerWorker {
           const agent = await this.fenceScopedDeployment(unit, claim, revision);
           await check?.(unit, queue, agent);
           requireClaimRenewal(await queue.heartbeat(claim));
+          let expiry: AbortSignal | undefined;
+          if (initialState !== undefined) {
+            // Receipt verification and other authority checks may have waited. Read the
+            // Agent's current binding last, with the same locks used for dispatch.
+            const started = performance.now();
+            const restore = await revisionInitialState(unit, this.compute, revision);
+            if ("result" in restore || !isDeepStrictEqual(restore.initialState, initialState)) {
+              throw new DependencyUnavailableError(
+                "The Gateway restore no longer owns this revision.",
+              );
+            }
+            if (!("verifyOnly" in restore && restore.verifyOnly)) {
+              const remaining = "remainingMs" in restore ? restore.remainingMs : undefined;
+              const ms = Math.floor((remaining ?? 0) - (performance.now() - started));
+              if (!Number.isSafeInteger(ms) || ms <= 0) {
+                throw new DependencyUnavailableError(
+                  "The Gateway restore expired before dispatch.",
+                );
+              }
+              expiry = AbortSignal.timeout(Math.min(ms, 2_147_483_647));
+            }
+          }
           signal?.throwIfAborted();
           this.untouchedCandidate = undefined;
-          pending = dispatch(committed);
+          pending = dispatch(committed, expiry);
           // The Driver can reject while the transaction is finishing.
           void pending.catch(() => {});
         },
@@ -2572,6 +2600,7 @@ export class ControllerWorker {
     preparedSourceIds: ReadonlySet<string>,
     effect: (committed: Promise<void>) => Promise<T>,
     signal?: AbortSignal,
+    initialState?: ComputeRevisionContext["initialState"],
   ): Promise<T> {
     return this.dispatchFencedRevisionWrite(
       claim,
@@ -2641,6 +2670,7 @@ export class ControllerWorker {
           ),
         );
       },
+      initialState,
     );
   }
 
@@ -2658,6 +2688,26 @@ export class ControllerWorker {
       throw new Error(`The selected production Compute Driver requires ${operation}.`);
     }
     if (operation === "activateRevision") {
+      // A recovered publication can arrive without its preparation context. Absence is
+      // not permission to activate a first revision whose restore is still in custody.
+      const restore = await this.state.read((view) =>
+        revisionInitialState(view, this.compute, revision),
+      );
+      if ("result" in restore || !isDeepStrictEqual(restore.initialState, context?.initialState)) {
+        throw new DependencyUnavailableError(
+          "The Gateway restore binding changed before activation.",
+        );
+      }
+      if (restore.initialState !== undefined) {
+        const verify = this.compute.verifyInitialStateReceipts;
+        if (verify === undefined) {
+          throw new DependencyUnavailableError(
+            "The selected Compute Driver cannot verify the Gateway restore.",
+          );
+        }
+        await verify.call(this.compute, revision, restore.receiptReference, signal);
+        signal.throwIfAborted();
+      }
       if (revision.platform?.length && !context?.authorizePlatform) {
         throw new DependencyUnavailableError("Platform execution unavailable.");
       }
@@ -2707,18 +2757,21 @@ export class ControllerWorker {
                   preparedSourceIds,
                   () => send(),
                   signal,
+                  context.initialState,
                 );
               },
             },
           ),
         signal,
+        context?.initialState,
       );
     } else if (
       operation === "activateRevision" &&
-      (revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
+      (context?.initialState !== undefined ||
+        revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
         needsNetworkAuthority(revision))
     ) {
-      await this.withRevisionDispatch(claim, revision, () => applyStage());
+      await this.withRevisionDispatch(claim, revision, () => applyStage(), context?.initialState);
     } else {
       await applyStage();
     }
@@ -3347,25 +3400,30 @@ export class ControllerWorker {
       preparedSourceIds = mergeSourceIds(preparedSourceIds, authorized.sources.keys());
     }
     const prepare = () =>
-      this.withRevisionDispatch(claim, revision, (committed) => {
-        if (revision.credentialDeployment !== undefined) {
-          prepared = {
-            ...prepared,
-            configureCredentialDeployment: (expected, signal) =>
-              this.configureCredentialDeployment(
-                claim,
-                revision,
-                expected,
-                signal,
-                committed,
-                (sourceIds) => {
-                  preparedSourceIds = mergeSourceIds(preparedSourceIds, sourceIds);
-                },
-              ),
-          };
-        }
-        return this.compute.prepareRevision(revision, prepared);
-      });
+      this.withRevisionDispatch(
+        claim,
+        revision,
+        (committed) => {
+          if (revision.credentialDeployment !== undefined) {
+            prepared = {
+              ...prepared,
+              configureCredentialDeployment: (expected, signal) =>
+                this.configureCredentialDeployment(
+                  claim,
+                  revision,
+                  expected,
+                  signal,
+                  committed,
+                  (sourceIds) => {
+                    preparedSourceIds = mergeSourceIds(preparedSourceIds, sourceIds);
+                  },
+                ),
+            };
+          }
+          return this.compute.prepareRevision(revision, prepared);
+        },
+        context.initialState,
+      );
     this.preparedThisPass = revision.id;
     let observation = await prepare();
     if (!validRevisionObservation(observation, revision, this.compute)) {
@@ -3791,7 +3849,7 @@ export class ControllerWorker {
       ) {
         return { withdrawal: "pending" };
       }
-      const secrets = await this.resolveRevisionSecretContext(revision, "withdraw");
+      const secrets = await this.resolveRevisionSecretContext(revision, { kind: "withdraw" });
       if ("result" in secrets) {
         // Only the independently required Harness source produces this result. Optional
         // withdrawn sources remain detached and cannot require retirement of a healthy Agent.
@@ -6430,7 +6488,10 @@ export class ControllerWorker {
       }
       const secretContext = refusal
         ? { result: { outcome: "permanent", code: refusal } as const }
-        : await this.resolveRevisionSecretContext(revision, "reconcile");
+        : await this.resolveRevisionSecretContext(revision, {
+            kind: "reconcile",
+            withClaimHeartbeat: (verify) => this.withClaimHeartbeat(claim, verify),
+          });
       if ("result" in secretContext) {
         if (active) {
           await this.finalizeActiveRevision(claim, revision, secretContext.result.code);

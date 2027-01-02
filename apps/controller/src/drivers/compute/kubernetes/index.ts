@@ -2895,6 +2895,14 @@ export class PreprovisionedKubernetesNamespace {
   }
 
   async read(client: CoreV1Api, namespaceId: string): Promise<{ readonly name: string }> {
+    const { name } = await this.readIdentity(client, namespaceId);
+    return { name };
+  }
+
+  async readIdentity(
+    client: CoreV1Api,
+    namespaceId: string,
+  ): Promise<{ readonly name: string; readonly uid: string }> {
     if (namespaceId !== this.namespaceId) {
       throw new OwnershipFailure(
         "This Installation is bound to a different preprovisioned Namespace.",
@@ -2902,7 +2910,7 @@ export class PreprovisionedKubernetesNamespace {
     }
     const observed = await client.readNamespace({ name: this.name });
     this.verify(observed);
-    return { name: this.name };
+    return { name: this.name, uid: this.uid };
   }
 
   verify(observed: { metadata?: V1ObjectMeta; status?: { phase?: unknown } }): void {
@@ -3042,6 +3050,20 @@ export async function resolveKubernetesControlNamespace(
   namespaceId: string,
   stockNamespace?: StockKubernetesNamespace,
 ): Promise<{ readonly name: string }> {
+  const { name } = await resolveKubernetesControlNamespaceIdentity(
+    client,
+    namespaceId,
+    stockNamespace,
+  );
+  return { name };
+}
+
+/** The storage Namespace UID distinguishes a replacement Namespace or a different cluster. */
+export async function resolveKubernetesControlNamespaceIdentity(
+  client: CoreV1Api,
+  namespaceId: string,
+  stockNamespace?: StockKubernetesNamespace,
+): Promise<{ readonly name: string; readonly uid: string | undefined }> {
   const discovered = await client.listNamespace({
     labelSelector: `openclaw.dev/gateway-namespace=${namespaceId}`,
     timeoutSeconds: Math.ceil(REQUEST_TIMEOUT_MS / 1000),
@@ -3075,7 +3097,7 @@ export async function resolveKubernetesControlNamespace(
     // Its lifecycle guard must also protect the interval before the namespaced operation.
     stockNamespace.verify(namespaceId, await client.readNamespace({ name }));
   }
-  return { name };
+  return { name, uid: metadata?.uid };
 }
 
 function verifiedKubernetesNamespace(
@@ -7770,11 +7792,21 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
   }
 
+  // No shipped staging backend proves per-import encryption, quota, and key disposal.
+  private refuseUnsupportedInitialState(context?: ComputeRevisionContext): void {
+    if (context?.initialState !== undefined) {
+      throw new ConfigurationFailure(
+        "Kubernetes Compute does not have protected storage for Gateway initial-state restore.",
+      );
+    }
+  }
+
   private async prepareRevisionWorkloads(
     revision: AgentRevision,
     context?: ComputeRevisionContext,
     credentialActivationRequested = false,
   ): Promise<ComputeReadiness> {
+    this.refuseUnsupportedInitialState(context);
     this.validateHarnessStorage(revision);
     const execution = this.validateExecutionOrWithdrawPublicGithubRead(revision, context);
     this.lifecycleStarted = true;
@@ -9206,6 +9238,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     revision: AgentRevision,
     context?: ComputeRevisionContext,
   ): Promise<void> {
+    this.refuseUnsupportedInitialState(context);
     this.validateHarnessStorage(revision);
     const execution = this.validateExecutionOrWithdrawPublicGithubRead(revision, context);
     if (

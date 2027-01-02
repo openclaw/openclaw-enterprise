@@ -12,6 +12,8 @@
     "tests/integration/postgres-password-sign-in-limit.test.ts",
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
+    "tests/integration/postgres-agent-provisioning-import.test.ts",
+    "tests/integration/postgres-agent-provisioning-import-recovery.test.ts",
     "tests/integration/postgres-agent-provisioning-ownership.test.ts",
     "tests/integration/postgres-agent-provisioning-member.test.ts",
     "tests/integration/postgres-agent-provisioning-handoff.test.ts",
@@ -672,6 +674,71 @@
       }
     },
     {
+      "path": "tests/integration/postgres-agent-provisioning-import-recovery.test.ts",
+      "expectedTests": [
+        "Gateway import refuses an unsupported Configuration recovery owner before consuming its preview",
+        "a refused Gateway import selection leaves the preview available for corrected choices",
+        "Apply requires a new preview when the confirmation expired before lookup",
+        "Apply requires a new preview when staging expires during a refused selection",
+        "Apply requires a new preview when confirmation expires after successful selection",
+        "a refused in-flight selection replays the exact import committed by another Apply",
+        "expired import releases only the original definitely unsent Configuration create",
+        "expired import recovers only the original delayed Configuration after exhaustion",
+        "expired import retries interrupted Configuration compensation with its original receipt",
+        "expired import preserves a replacement and its original cleanup receipt",
+        "expired import status explains recovery before any external write",
+        "expired import never publishes after a delayed backend reservation",
+        "authorized retry removes only the unchanged confirmed import reservation",
+        "confirmed import reservation preserves edits and replacements but settles absence",
+        "only the initiator can authorize confirmed reservation cleanup during backoff",
+        "a racing worker claim refuses reservation cleanup permission and cancellation stays terminal",
+        "a lost reservation response authorizes neither deletion nor settlement on absence",
+        "lost import claim cannot record a late Configuration reply or compensate it",
+        "ordinary provisioning with import recovery still writes its Configuration once",
+        "initiator reads cleanup-only import status after Source retirement",
+        "initiator recovers the exact cleanup-only import handle after Source retirement",
+        "expired import retains an unconfigured pending transport without a third attempt",
+        "expired import retains an unreadable pending transport without a third attempt",
+        "expired import records its exact confirmed transport without resending or handing off",
+        "initiator reads an import expired before its first write after Source retirement",
+        "initiator replays an import expired before its first write after Source retirement",
+        "an earlier Compute refusal does not become a terminal expiry read when staging expires",
+        "expired import keeps its pending transport when Compute cannot resolve provisioning support",
+        "expired import keeps its pending transport when Compute has no status method",
+        "initiator reads and replays terminal transport expiry while Compute provisioning is absent",
+        "initiator reads and replays terminal transport expiry while Compute status is absent",
+        "terminal import reads and retry refusal do not require Compute plan validation",
+        "terminal import reads and retry refusal do not require Compute Harness authentication validation",
+        "terminal import reads and retry refusal require IAM grants but not policy writes",
+        "terminal import reads and retry refusal do not require Sandbox Harness provisioning",
+        "terminal import reads and retry refusal do not require Configuration recovery after cleanup"
+      ],
+      "ownership": {
+        "scenario": "agent/first-start"
+      }
+    },
+    {
+      "path": "tests/integration/postgres-agent-provisioning-import.test.ts",
+      "expectedTests": [
+        "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work",
+        "claimed Gateway repair keeps its lease during a slow receipt read",
+        "claimed Gateway repair refuses preparation when the receipts are rejected",
+        "claimed Gateway repair aborts a blocked receipt read when its database lease expires",
+        "claimed Gateway repair aborts a blocked receipt read on worker shutdown",
+        "expired Gateway import compensates a Configuration whose exact receipt was already settled"
+      ],
+      "ownership": {
+        "cases": {
+          "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work": "agent/first-start",
+          "claimed Gateway repair keeps its lease during a slow receipt read": "agent/deploy",
+          "claimed Gateway repair refuses preparation when the receipts are rejected": "agent/deploy",
+          "claimed Gateway repair aborts a blocked receipt read when its database lease expires": "agent/deploy",
+          "claimed Gateway repair aborts a blocked receipt read on worker shutdown": "agent/deploy",
+          "expired Gateway import compensates a Configuration whose exact receipt was already settled": "agent/first-start"
+        }
+      }
+    },
+    {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
       "expectedTests": [
         "provisioning API queues one job and replays only the exact same request",
@@ -709,7 +776,6 @@
           "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan": "agent/first-start",
           "a Plugin Driver switch before the worker runs rejects the provisioning work without retrying": "agent/first-start",
           "a new dedicated OpenClaw request without a provisioning Sandbox Driver is refused with a 409 naming it": "agent/first-start",
-          "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work": "agent/first-start",
           "losing the selected Sandbox before the worker runs leaves provisioning retryable without effects": "agent/first-start",
           "a permanent refusal after an unfinished Configuration write settles the write and rejects the work": "agent/first-start",
           "a refusal whose Configuration delete fails names the orphaned Configuration, and its retry deletes it": "agent/first-start",

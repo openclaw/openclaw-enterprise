@@ -316,6 +316,10 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "This Codex runtime’s managed permission policy does not allow the sandbox mode, named profile or human reviewer required by OpenShell. Ask the policy owner to verify compatibility, then deploy a new version.";
     case "RUNTIME_STARTUP_FAILED":
       return "Deployment runtime failed a startup check. Check this version's logs for the failed check and correct its cause, then deploy a new version.";
+    case "GATEWAY_RESTORE_HELD":
+      return "The Agent is reserved for its first Gateway restore. Recover the original import job; do not start a replacement revision.";
+    case "GATEWAY_RESTORE_UNSUPPORTED":
+      return "The selected Compute Driver cannot verify the Gateway restore receipts. The Agent stays held; keep the source backup for recovery.";
     // The runtime holds unready on check `gateway-state-lock`; its log names the holder. The
     // record does not say which workload holds, so the text names both log sources.
     case "RUNTIME_STATE_LOCK_UNVERIFIED":

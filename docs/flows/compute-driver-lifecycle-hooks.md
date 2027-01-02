@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: 2026-12-21
-last_updated_session: authoring-run/530e18ae-a142-4db8-81e3-b41bd7d1db80
+updated: 2026-12-28
+last_updated_session: authoring-run/7ade6dbf-8d60-4211-b8b0-85f8db2d658d
 ---
 
 # Compute Driver Lifecycle Hooks Flow
@@ -111,6 +111,16 @@ Installation namespace. Both deletion paths refuse the bound tenant. See the
 ### 4. Validate launch contributions before starting a workload
 
 `apps/controller/src/drivers/compute/lifecycle-hooks.ts:ComputeLifecycleDispatcher.beforeWorkloadStart`
+
+Before workload hooks, `DockerComputeDriver.prepareRevision` refuses Gateway restore
+without contacting the Docker Engine. `SshComputeDriver.validateWorkloadRevision`
+refuses preparation and activation before any host command.
+`KubernetesComputeDriver.refuseUnsupportedInitialState` blocks both before claim
+creation, Gateway start or staged Harness release. No bundled Driver prepares import storage.
+
+During repair of a released first revision, the worker renews its claim while
+Compute verifies the existing receipts. Lease loss or shutdown aborts verification;
+a late result cannot authorize repair. Verification never reopens staging.
 
 Kubernetes `prepareRevision` invokes selected workload hooks for initial embedded gateway creation
 and for dedicated Codex workload preparation. Before a dedicated Codex workload starts, preparation
@@ -270,6 +280,10 @@ See [Platform Driver verification](../testing/ci.md#platform-driver).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-28 16:12: Bind repair receipt verification to the work lease. (authoring-run/7ade6dbf-8d60-4211-b8b0-85f8db2d658d - dbeca9fdd)
+
+- 2026-12-28 06:38: Trace restore refusal before workload access. (authoring-run/57f584c3-13ac-4f35-b452-90c25099f2a5 - 826c58775)
 
 - 2026-12-21 14:22: Trace Worker preflight and deployment audit batches. (authoring-run/530e18ae-a142-4db8-81e3-b41bd7d1db80 - 45e861625)
 

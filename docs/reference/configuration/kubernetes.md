@@ -11,7 +11,7 @@ operator-owned `existingNamespace`. Only the two-cluster profile uses a separate
 control-cluster storage target. Wait for Namespace readiness and grant API ConfigMap access there
 before creating Configuration resources. The ConfigMap remains OCC-owned.
 See [namespace requirements](../drivers/kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation).
-Its data contains exactly one entry:
+A stored document has exactly one data entry:
 
 ```json
 {
@@ -34,6 +34,20 @@ generation difference of exactly one; the reverse direction is reserved for OCC
 rollback. Deletion checks ownership and uses the observed UID as a precondition
 when available. Missing objects, conflicts, or unavailable access fail without
 adopting another object.
+
+For [Gateway import recovery](../drivers/configuration.md#gateway-import-recovery),
+the Driver creates an empty ConfigMap to reserve the name. It uses the returned
+UID and resource version to write the document and record that UID in the same
+update. Inspection rejects a copy under a different UID, even when the copy
+has the same name, values and annotations. A crash before the update can leave
+an empty reservation. Without proof of storage, recovery leaves it in place;
+it does not send the create again.
+
+The receipt binds the original operation and document to the selected Driver,
+physical Namespace UID, ConfigMap UID and resource version. Cleanup rereads
+the object, requires both UID and resource version on the Kubernetes DELETE,
+then checks for absence. A finalizer or unavailable access can leave cleanup
+unconfirmed. These calls use the existing ConfigMap permissions below.
 
 PostgreSQL stores only server-owned Configuration metadata: its identifier,
 owning Namespace, immutable kind, current generation, and creation time. The

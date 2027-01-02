@@ -431,6 +431,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 162 && completedCount > 162) {
     return "preRepositoryMetadataReads";
   }
+  if (count === 163 && completedCount > 163) {
+    return "preGatewayImportPreviews";
+  }
   if (count === completedCount) {
     return "completed";
   }

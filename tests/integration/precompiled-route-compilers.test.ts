@@ -227,6 +227,7 @@ test("precompiled validators accept, reject and rewrite requests like run-time o
   let accepted = 0;
   let rejected = 0;
   const oneSided: string[] = [];
+  let provisioningCompared = false;
   const entries = generated.inputs.filter((entry) => entry.kind === "validator");
   for (const [index, entry] of entries.entries()) {
     const { externalSchemas, options, schema } = validatorSettings(entry);
@@ -248,7 +249,31 @@ test("precompiled validators accept, reject and rewrite requests like run-time o
     // ajv generates the same code in both modes; standalone only moves its helpers to require.
     assert.equal(precompiled.toString(), runtime.toString(), `${describe(entry)} source`);
     const outcomes = new Set<boolean>();
-    for (const value of corpus(entry, 1000 + index)) {
+    // The generic sampler cannot choose between the conditional request bodies.
+    // Check each branch against an independent verdict as well as its compiled twin.
+    const examples = new Map<unknown, boolean>();
+    if (method === "POST" && part === "body" && url?.endsWith("/agents/provision")) {
+      const requestId = "req_123e4567-e89b-42d3-a456-426614174000";
+      const ordinary = {
+        requestId,
+        name: "Documentation assistant",
+        configuration: { kind: "agent", values: {} },
+      };
+      const confirmed = {
+        kind: "gatewayImport",
+        requestId,
+        previewId: "preview:reviewed",
+        inventoryDigest: "a".repeat(64),
+        optionIds: ["omit:1"],
+        development: false,
+      };
+      examples.set(ordinary, true);
+      examples.set(confirmed, true);
+      examples.set({ ...ordinary, previewId: confirmed.previewId }, false);
+      examples.set({ ...confirmed, name: ordinary.name }, false);
+      provisioningCompared = true;
+    }
+    for (const value of [...examples.keys(), ...corpus(entry, 1000 + index)]) {
       const expected = validate(runtime, value);
       const actual = validate(precompiled, value);
       if (!isDeepStrictEqual(actual, expected)) {
@@ -256,6 +281,9 @@ test("precompiled validators accept, reject and rewrite requests like run-time o
           `${describe(entry)} differs for ${JSON.stringify(value)}:\n` +
             `run time ${JSON.stringify(expected)}\nprecompiled ${JSON.stringify(actual)}`,
         );
+      }
+      if (examples.has(value)) {
+        assert.equal(expected.valid, examples.get(value), "provisioning request shape");
       }
       outcomes.add(expected.valid);
       if (expected.valid) {
@@ -272,6 +300,7 @@ test("precompiled validators accept, reject and rewrite requests like run-time o
   t.diagnostic(
     `validators: ${accepted} accepted, ${rejected} rejected; one verdict only: ${oneSided.join(", ")}`,
   );
+  assert.ok(provisioningCompared, "both provisioning bodies reached the compiled validators");
   // The corpus must exercise both verdicts, or the comparison proves little.
   assert.ok(accepted > entries.length * 10, `${accepted} accepted`);
   assert.ok(rejected > entries.length * 10, `${rejected} rejected`);

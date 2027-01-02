@@ -686,6 +686,11 @@ export class DockerComputeDriver implements ComputeDriver {
     context?: ComputeRevisionContext,
   ): Promise<ComputeReadiness> {
     assertExecutionReleaseAllowed(revision);
+    if (context?.initialState !== undefined) {
+      throw new ConfigurationFailure(
+        "Docker Compute does not support Gateway initial-state restore.",
+      );
+    }
     if (revision.harnessAuth !== undefined) {
       this.validateHarnessAuth();
     }

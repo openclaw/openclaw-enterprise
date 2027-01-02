@@ -27,7 +27,78 @@ export interface ConfigurationValidationOptions {
   ) => "string" | "number" | "boolean" | "password" | undefined;
 }
 
+/** One provisioning job and its original Configuration create. Neither ID changes on inspection. */
+export interface GatewayConfigurationOperation {
+  readonly workId: string;
+  readonly operationId: string;
+  readonly configuration: Configuration;
+}
+
+interface StoredConfiguration {
+  readonly outcome: "stored";
+  /** Opaque nonsecret visible ASCII, 1 to 1024 characters. */
+  readonly receipt: string;
+}
+
+interface ReservedConfiguration {
+  readonly outcome: "reserved";
+  /** Cleanup only. The original reservation succeeded and no document write was issued. */
+  readonly receipt: string;
+}
+
+interface UnknownConfiguration {
+  readonly outcome: "unknown";
+}
+
+interface ChangedConfiguration {
+  readonly outcome: "changed";
+}
+
+interface UnsentConfiguration {
+  readonly outcome: "not-sent";
+}
+
+type ConfigurationCreateOutcome =
+  StoredConfiguration | ReservedConfiguration | UnsentConfiguration | UnknownConfiguration;
+type ConfigurationInspection = StoredConfiguration | UnknownConfiguration | ChangedConfiguration;
+
+export interface GatewayConfigurationRecovery {
+  /** First sender only. Report a confirmed reservation only when no document write was sent.
+   * Once a mutation might have landed without confirmation, its outcome is unknown. */
+  create(
+    operation: GatewayConfigurationOperation,
+    dispatch: {
+      /** The live claim's cancellation and a local performance.now() deadline conservatively
+       * derived from the database. Check both immediately before every mutating request. */
+      readonly signal: AbortSignal;
+      readonly until: number;
+    },
+  ): Promise<ConfigurationCreateOutcome>;
+  /** Inspect only. A missing object cannot exclude a late create. */
+  inspect(operation: GatewayConfigurationOperation): Promise<ConfigurationInspection>;
+  /** Verify the receipted document or empty reservation; delete only its unchanged identity and version. */
+  compensate(
+    operation: GatewayConfigurationOperation,
+    receipt: string,
+    signal: AbortSignal,
+  ): Promise<{ readonly outcome: "deleted" | "absent" | "changed" | "unknown" }>;
+}
+
+export function isGatewayConfigurationRecovery(
+  value: unknown,
+): value is GatewayConfigurationRecovery {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    ["create", "inspect", "compensate"].every(
+      (method) => typeof Reflect.get(value, method) === "function",
+    )
+  );
+}
+
 export interface ConfigurationDriver extends Driver {
+  readonly gatewayImportRecovery?: GatewayConfigurationRecovery;
   readonly capability: "configuration";
   /**
    * Side-effect-free admission of partial native values before Preset storage. `unresolved`

@@ -7,6 +7,7 @@ import {
   type AgentRevision,
   type OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
+import { initialStateReference } from "../helpers/compute-initial-state.ts";
 import { assertCleanupFailure } from "../helpers/compute-cleanup-failure.ts";
 import {
   sshGatewayPasswordRefusal,
@@ -269,7 +270,15 @@ test("SSH revisions fail closed on invalid identities and unsupported workload f
     name: "ConfigurationHarnessError",
     message: "Agent setting gatewayManagedMode is not supported on SSH Compute.",
   };
+  const importContext = {
+    harnessAuth: { method: "runtime" },
+    initialState: initialStateReference(tenant.id, rev.agentId),
+  } as const;
   const beforeManagedMode = f.calls.length;
+  // SSH has a separate start operation. Neither entry point may contact the host.
+  const unsupportedRestore = /SSH Compute does not support Gateway initial-state restore/;
+  await assert.rejects(f.driver.prepareRevision(rev, importContext), unsupportedRestore);
+  await assert.rejects(f.driver.activateRevision(rev, importContext), unsupportedRestore);
   await assert.rejects(f.driver.prepareRevision(managed), unsupportedManaged);
   await assert.rejects(f.driver.activateRevision(managed), unsupportedManaged);
   assert.equal(f.calls.length, beforeManagedMode);

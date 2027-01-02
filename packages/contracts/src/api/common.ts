@@ -883,6 +883,37 @@ export const ProvisionAgentBody = Type.Object(
   { additionalProperties: false },
 );
 
+// Preview and option IDs are opaque references, not paths or URLs.
+const gatewayImportId = Type.String({
+  minLength: 1,
+  maxLength: 128,
+  pattern: "^[A-Za-z0-9._:-]+$",
+});
+export const GatewayImportProvisionBody = Type.Object(
+  {
+    kind: Type.Literal("gatewayImport"),
+    requestId: RequestId,
+    previewId: gatewayImportId,
+    inventoryDigest: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+    optionIds: Type.Array(gatewayImportId, { uniqueItems: true }),
+    development: Type.Boolean(),
+  },
+  {
+    additionalProperties: false,
+    description:
+      "Apply a reviewed Gateway import. Submit the preview's inventory digest and selected option IDs. OCC resolves the Agent name, Configuration and credential bindings.",
+  },
+);
+
+// Ordinary provisioning has no kind. Validate only the selected shape so an
+// invalid ordinary request does not report missing import fields (and vice versa).
+export const ProvisionAgentRequestBody = Type.Dependent(
+  Type.Object({ kind: Type.Unknown() }),
+  GatewayImportProvisionBody,
+  ProvisionAgentBody,
+  { type: "object" },
+);
+
 export const ValidateAgentCreateBody = Type.Object(
   {
     development: Type.Optional(
@@ -1346,6 +1377,7 @@ export type CreateServiceAccountCredentialBody = Type.Static<
 >;
 export type CreateAgentBody = Type.Static<typeof CreateAgentBody>;
 export type ProvisionAgentBody = Type.Static<typeof ProvisionAgentBody>;
+export type GatewayImportProvisionBody = Type.Static<typeof GatewayImportProvisionBody>;
 export type UpdateAgentBody = Type.Static<typeof UpdateAgentBody>;
 export type ChannelDirectoryLookupBody = Type.Static<typeof ChannelDirectoryLookupBody>;
 export type UpdateWorkspaceFileBody = Type.Static<typeof UpdateWorkspaceFileBody>;
