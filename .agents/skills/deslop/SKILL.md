@@ -43,11 +43,10 @@ Keep real fail-closed checks, authorization and credential boundaries,
 configuration rejection, and attributable audit behavior. Redundancy alone is
 not evidence that a security check is removable.
 
-Preserve [deferred-work TODOs](../../../AGENTS.md#deferred-implementation) while
-the capability remains unimplemented. Preserve integration-test comments that
-explain scenarios, non-obvious setup, expected outcomes, or security invariants;
-remove only narration that contributes no such information. Do not label
-permanent security boundaries as temporary work.
+Follow [Deferred implementation](../../../AGENTS.md#deferred-implementation) and
+[Source comments](../../../AGENTS.md#source-comments) when removing `TODO` notes
+or explanatory test comments. Do not remove comments read by verified tools, and
+do not label permanent security boundaries as temporary work.
 
 Use [enterprise-testing](../enterprise-testing/SKILL.md) for proportional
 verification of edits and run `git diff --check`. If behavior neutrality cannot
